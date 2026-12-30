@@ -26,6 +26,7 @@ If the mod data lives elsewhere, set `D2RR_DATA` to that folder.
 |---|---|
 | `optimize_build` | Best gear for a skill under level, resistance, cast rate, life or rune limits |
 | `evaluate_build` | Damage and character sheet for gear you name |
+| `recommend_upgrades` | Ranked one-slot swaps, gains, stat tradeoffs and optional costs |
 | `search_items` | Uniques, sets and runewords by stat, slot, level, class, or runes you own |
 | `skill_info` | Damage at a level, synergies and formulas |
 | `search_recipes` | Horadric Cube recipes, with bulk stacking recipes hidden |
@@ -115,3 +116,13 @@ An optional `inventory` restricts the whole loadout, including locks. Omit it fo
     node dist/cli.mjs optimize '{"class":"Sorceress","level":80,"skill":"Fire Ball","inventory":{"items":["Magefist","The Stone of Jordan"],"runewords":[{"name":"Lore","base":"cap"}],"bases":[{"code":"crs","sockets":4}],"runes":["Tal","Thul","Ort","Amn"]},"restarts":0}'
 
 Use exact unique or set names in `items`. List finished runewords separately with their base codes. For crafting, give each base's code from the mod weapon or armor table and its actual socket count. The optimizer spends finished copies first and shares loose runes across slots. Inspect `inventoryUsed` for owned items and proposed crafts. No inventory is saved or changed. Existing rolls use the requested roll setting and unused sockets stay empty.
+
+## Find the next upgrade
+
+Supply current `gear` to `recommend_upgrades` or the CLI. Each result changes one slot independently and uses the baseline hard points and target. For example, compare two glove choices with 100 FCR from other sources:
+
+    node dist/cli.mjs upgrades '{"class":"Sorceress","level":80,"skill":"Fire Ball","gear":{},"objective":"dps","extraStats":{"item_fastercastrate":100},"slots":["gloves"],"inventory":{"items":["Burning Soul","Magefist"]}}'
+
+Read `baseline` for the modeled build and `recommendations` for gains and changes to the sheet. The default limit is 10. Use `constraints` for minimum stats. With IAS timing the hands stay fixed. Inventory must include the current gear. Without an inventory the tool considers catalog items and representative runeword bases. It chooses socket fillers and reallocates attributes under the same rules as evaluation.
+
+Optionally provide `"prices":{"Magefist":4,"Burning Soul":8},"budget":5` in your own units. Prices apply to item names across bases. A budget excludes unpriced swaps, even for owned items, so assign zero to free options. No market prices are inferred.

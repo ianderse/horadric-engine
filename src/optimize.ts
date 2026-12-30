@@ -1,3 +1,4 @@
+import { compareUpgrades, type UpgradeOptions } from "./upgrades.ts";
 import { Stock, type Inventory, type Consumption } from "./inventory.ts";
 import { throughput, type Timing } from "./throughput.ts";
 import { compile } from "./calc.ts";
@@ -286,12 +287,14 @@ export class Optimizer {
     }
   }
 
-  optimize(req: Request) {
+  optimize(req: Request, upgrades?: UpgradeOptions) {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r: Result) => r.damage);
     const stock = req.inventory === undefined ? undefined : new Stock(req.inventory, this.items, n => this.runeNumber(n));
     const cands = this.candidates(p, req, stock);
+    // Register all comparison stats and auras before binding the simulation.
+    const swaps = upgrades && this.candidates(p, { ...req, locked: undefined }, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === undefined) this.autoPoints(p, cands);
@@ -548,6 +551,20 @@ export class Optimizer {
     const res = evalState(best), miss = cons.filter(([k, v]) => res.sheet[k] < v).map(([k, v]) => `${k}: wanted ${v}, best found ${Math.round(res.sheet[k])}`);
     if (res.statPoints.short) miss.push(`${res.statPoints.short} stat points short of the gear's requirements`);
     if (!(res.damage > 0)) throw new Error(`${this.d.skillName(p.skill)} has no direct damage this engine can calculate against that target.`);
+    const comparison = upgrades && swaps && compareUpgrades(upgrades, res, SLOTS, best.c, swaps, (i, c) => {
+      const trial = copy(best);
+      trial.c[i] = c;
+      trial.f[i] = -1;
+      if (!legal(trial)) return;
+      if (c.sockets) bestFill(trial, i, -Infinity, state => {
+        const r = evalState(state);
+        return shortfall(r) ? -Infinity : metric(r);
+      });
+      const result = evalState(trial);
+      if (shortfall(result)) return;
+      const sockets = trial.f[i] < 0 ? undefined : `${c.sockets}x ${fillers[trial.f[i]].name}`;
+      return { result, sockets };
+    }, metric, req.timing?.stat === "ias");
     const without = SLOTS.map((_, i) => { const s = copy(best); s.c[i] = EMPTY; s.f[i] = -1; return legal(s) ? 1 - evalState(s).damage / Math.max(1e-9, res.damage) : 1; });
     // Next best choice in each slot, everything else unchanged.
     const baseV = score(best);
@@ -567,6 +584,7 @@ export class Optimizer {
     stock?.consume(best.c, consumption);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      ...(comparison ? { comparison } : {}),
       ...(stock ? { inventoryUsed: consumption } : {}),
       feasible: miss.length === 0, unmet: miss,
       averageDamagePerHit: round(res.damage), ...(speed ? { throughput: speed.report(res) } : {}),

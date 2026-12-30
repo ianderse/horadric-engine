@@ -469,6 +469,48 @@ var Items = class {
 };
 var sumMod = (m, s2) => m.filter((x) => x.stat === s2).reduce((a2, x) => a2 + x.max, 0);
 
+// src/upgrades.ts
+function compareUpgrades(options, baseline, slots, current, candidates, evaluate, metric, fixedHands) {
+  const { prices = {}, budget, limit = 10 } = options;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("limit must be 1 to 50");
+  if (options.slots && (!Array.isArray(options.slots) || options.slots.some((k) => !slots.includes(k))))
+    throw new Error("Unknown upgrade slot.");
+  const costs = new Map(Object.entries(prices).map(([k, v]) => [k.toLowerCase(), v]));
+  if ([...costs.values(), budget ?? 0].some((v) => !Number.isFinite(v) || v < 0))
+    throw new Error("Prices and budget must be nonnegative numbers.");
+  const before = metric(baseline);
+  const round2 = (v) => Math.round(v * 100) / 100;
+  const rows = [];
+  for (const [i, slot] of slots.entries()) {
+    if (options.slots && !options.slots.includes(slot)) continue;
+    if (fixedHands && (slot === "weapon" || slot === "offhand")) continue;
+    for (const c of candidates[slot]) {
+      if (!c.base || c.name === current[i].name && c.base === current[i].base) continue;
+      const cost = costs.get(c.name.toLowerCase());
+      if (budget !== void 0 && (cost === void 0 || cost > budget)) continue;
+      const swap = evaluate(i, c);
+      if (!swap) continue;
+      const after = metric(swap.result), gain = after - before;
+      if (round2(gain) <= 0) continue;
+      const changes = Object.entries(swap.result.sheet).map(([k, v]) => [k, round2(v - baseline.sheet[k])]);
+      rows.push({
+        slot,
+        replace: current[i].name,
+        item: c.name,
+        base: c.base.code,
+        sockets: swap.sockets,
+        cost: cost ?? null,
+        after: round2(after),
+        gain: round2(gain),
+        percent: round2(100 * gain / before),
+        sheetChanges: Object.fromEntries(changes.filter(([, v]) => v !== 0))
+      });
+    }
+  }
+  rows.sort((a2, b) => b.gain - a2.gain || (a2.cost ?? Infinity) - (b.cost ?? Infinity) || a2.item.localeCompare(b.item) || a2.slot.localeCompare(b.slot));
+  return { before: round2(before), recommendations: rows.slice(0, limit) };
+}
+
 // src/inventory.ts
 var Stock = class {
   counts = /* @__PURE__ */ new Map();
@@ -1208,12 +1250,13 @@ var Optimizer = class {
       left -= best.n;
     }
   }
-  optimize(req) {
+  optimize(req, upgrades) {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r) => r.damage);
     const stock = req.inventory === void 0 ? void 0 : new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
     const cands = this.candidates(p, req, stock);
+    const swaps = upgrades && this.candidates(p, { ...req, locked: void 0 }, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === void 0) this.autoPoints(p, cands);
@@ -1583,6 +1626,20 @@ var Optimizer = class {
     const res = evalState(best), miss = cons.filter(([k, v]) => res.sheet[k] < v).map(([k, v]) => `${k}: wanted ${v}, best found ${Math.round(res.sheet[k])}`);
     if (res.statPoints.short) miss.push(`${res.statPoints.short} stat points short of the gear's requirements`);
     if (!(res.damage > 0)) throw new Error(`${this.d.skillName(p.skill)} has no direct damage this engine can calculate against that target.`);
+    const comparison = upgrades && swaps && compareUpgrades(upgrades, res, SLOTS, best.c, swaps, (i, c) => {
+      const trial = copy(best);
+      trial.c[i] = c;
+      trial.f[i] = -1;
+      if (!legal(trial)) return;
+      if (c.sockets) bestFill(trial, i, -Infinity, (state) => {
+        const r = evalState(state);
+        return shortfall(r) ? -Infinity : metric(r);
+      });
+      const result = evalState(trial);
+      if (shortfall(result)) return;
+      const sockets = trial.f[i] < 0 ? void 0 : `${c.sockets}x ${fillers[trial.f[i]].name}`;
+      return { result, sockets };
+    }, metric, req.timing?.stat === "ias");
     const without = SLOTS.map((_, i) => {
       const s2 = copy(best);
       s2.c[i] = EMPTY;
@@ -1614,6 +1671,7 @@ var Optimizer = class {
     stock?.consume(best.c, consumption);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      ...comparison ? { comparison } : {},
       ...stock ? { inventoryUsed: consumption } : {},
       feasible: miss.length === 0,
       unmet: miss,
@@ -1839,11 +1897,16 @@ var Service = class {
   optimize(req) {
     return this.optimizer.optimize(req);
   }
-  evaluate(req) {
+  upgrades(req) {
+    if (!req.gear) throw new Error("Supply current gear by slot, or {} for an empty build.");
+    const { comparison, ...baseline } = this.evaluate(req, req);
+    return { objective: req.objective ?? "hit", baseline, ...comparison };
+  }
+  evaluate(req, upgrades) {
     const { gear = {}, ...rest } = req;
     checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s2) => [s2, gear[s2] ?? "empty"]));
-    const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });
+    const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 }, upgrades);
     return out;
   }
   monster(name, difficulty) {
@@ -1856,6 +1919,7 @@ var [cmd, json] = process.argv.slice(2);
 var s = new Service();
 var a = JSON.parse(json ?? "{}");
 var run = {
+  upgrades: () => s.upgrades(a),
   optimize: () => s.optimize(a),
   evaluate: () => s.evaluate(a),
   items: () => s.searchItems(a),

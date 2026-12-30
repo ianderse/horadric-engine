@@ -1,3 +1,4 @@
+import type { UpgradeOptions } from "./upgrades.ts";
 import { compile } from "./calc.ts";
 import { CLASS_NAMES, Data, findDataDir, num, parseClass, type Cls } from "./data.ts";
 import { Items, type Item, type Slot } from "./items.ts";
@@ -71,11 +72,16 @@ export class Service {
     return by;
   }
   optimize(req: Request) { return this.optimizer.optimize(req); }
-  evaluate(req: Request & { gear?: Partial<Record<SlotName, string>> }) {
+  upgrades(req: Request & UpgradeOptions & { gear: Partial<Record<SlotName, string>> }) {
+    if (!req.gear) throw new Error("Supply current gear by slot, or {} for an empty build.");
+    const { comparison, ...baseline } = this.evaluate(req, req);
+    return { objective: req.objective ?? "hit", baseline, ...comparison! };
+  }
+  evaluate(req: Request & { gear?: Partial<Record<SlotName, string>> }, upgrades?: UpgradeOptions) {
     const { gear = {}, ...rest } = req;
     checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s) => [s, gear[s] ?? "empty"])) as Record<SlotName, string>;
-    const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });
+    const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 }, upgrades);
     return out;
   }
   monster(name: string, difficulty: Difficulty) { return this.optimizer.monsterResists(name, difficulty); }

@@ -56,6 +56,16 @@ const optimizeShape = {
 
 server.registerTool("optimize_build", { description: "Find the gear that maximizes a skill's damage under level, stat and item constraints. Returns gear, skill points, character sheet and next-best alternatives per slot.", inputSchema: optimizeShape, annotations: { readOnlyHint: true } }, (a) => reply(() => svc.optimize(a as never)));
 server.registerTool("evaluate_build", { description: "Calculate damage and character sheet for specific gear. Sockets on unique and set items are filled with whatever helps most.", inputSchema: { ...target, gear: slotMap("Item names by slot; omitted slots are empty") }, annotations: { readOnlyHint: true } }, (a) => reply(() => svc.evaluate({ ...a, gear: a.gear ?? {} } as never)));
+server.registerTool("recommend_upgrades", {
+  description: "Rank independent one-slot improvements over current gear at fixed skill points. Inventory includes equipped items. Budget uses only supplied item prices.",
+  inputSchema: {
+    ...target, inventory, constraints: optimizeShape.constraints, maxRune: optimizeShape.maxRune,
+    kinds: optimizeShape.kinds, exclude: optimizeShape.exclude,
+    gear: slotMap("Current equipment by slot").unwrap(), slots: z.array(z.enum(SLOTS)).optional(),
+    prices: z.record(z.string(), z.number().nonnegative()).optional(), budget: z.number().nonnegative().optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  }, annotations: { readOnlyHint: true },
+}, (a) => reply(() => svc.upgrades(a as never)));
 server.registerTool("search_items", {
   description: "Search uniques, set items and runewords by name, stat text, slot, level, class or the runes you own. With stat, results are sorted by the biggest number on that line.",
   inputSchema: {

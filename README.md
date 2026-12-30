@@ -1,4 +1,4 @@
-# d2rr-optimizer
+# Horadric Engine
 
 A Path of Building style optimizer for the Diablo II Reimagined mod. It reads the mod's own tables and runs as an MCP server, so Claude, or a local model in any MCP client, can answer build questions with real numbers.
 
@@ -12,11 +12,11 @@ That downloads only the mod's tables (about 80 MB, not the 4 GB repo). Run it ag
 
 Claude Code:
 
-    claude mcp add d2rr -- node /full/path/to/d2rr-optimizer/dist/server.mjs
+    claude mcp add d2rr -- node /full/path/to/horadric-engine/dist/server.mjs
 
 Other MCP clients:
 
-    { "mcpServers": { "d2rr": { "command": "node", "args": ["/full/path/to/d2rr-optimizer/dist/server.mjs"] } } }
+    { "mcpServers": { "d2rr": { "command": "node", "args": ["/full/path/to/horadric-engine/dist/server.mjs"] } } }
 
 If the mod data lives elsewhere, set `D2RR_DATA` to that folder.
 
@@ -89,3 +89,7 @@ The optimizer is a heuristic search and takes around 6 to 9 seconds. Across five
 | Apocalypse | 96–120 | 108.0 |
 
 All five await in-game verification. Compare the displayed range first. The average uses unrounded endpoints and includes pierce and critical effects. Record the client version, gear rolls, hard points, target, screenshot and any difference before changing a fixture.
+
+## License
+
+Horadric Engine is an independent fan project. The original code and documentation are available under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for the bundled dependencies. Diablo II and Reimagined game data and assets belong to their respective owners. The setup script downloads mod tables separately from [D2R Reimagined](https://github.com/D2R-Reimagined/d2r-reimagined-mod).

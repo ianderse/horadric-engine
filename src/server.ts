@@ -5,7 +5,7 @@ import { SLOTS } from "./optimize.ts";
 import { Service } from "./service.ts";
 
 const svc = new Service();
-const server = new McpServer({ name: "d2rr-optimizer", version: "0.1.0" }, {
+const server = new McpServer({ name: "horadric-engine", version: "0.1.0" }, {
   instructions: "Theorycrafting for the Diablo II Reimagined mod, computed from the mod's own tables. Reimagined changes most items, runewords and synergies, so use these tools instead of recalling vanilla Diablo II numbers. Report the caveats that come back with damage results.",
 });
 const reply = (f: () => unknown) => {

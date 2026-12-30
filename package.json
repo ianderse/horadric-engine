@@ -1,11 +1,12 @@
 {
-  "name": "d2rr-optimizer",
+  "name": "horadric-engine",
   "version": "0.1.0",
   "description": "Path of Building style theorycrafting engine and MCP server for Diablo II Reimagined",
   "type": "module",
   "private": true,
   "bin": {
-    "d2rr-optimizer": "dist/server.mjs"
+    "d2rr-optimizer": "dist/server.mjs",
+    "horadric-engine": "dist/server.mjs"
   },
   "scripts": {
     "fetch-data": "sh scripts/fetch-data.sh",
@@ -21,5 +22,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"
-  }
+  },
+  "license": "MIT"
 }

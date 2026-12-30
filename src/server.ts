@@ -35,7 +35,14 @@ const target = {
   extraStats: ints("Flat stats from charms, jewels or buffs using itemstatcost names, e.g. {\"item_allskills\":3,\"item_fastercastrate\":10,\"fireresist\":40}"),
 };
 const STATS = "life, mana, strength, dexterity, vitality, energy, fireRes, coldRes, lightRes, poisonRes, fcr, ias, fhr, frw, mf, gf, xp, lifeSteal, manaSteal, damageReduction, cannotBeFrozen, allSkills, crushingBlow, openWounds";
+const inventory = z.strictObject({
+  items: z.array(z.string()).optional(),
+  runewords: z.array(z.strictObject({ name: z.string(), base: z.string() })).optional(),
+  bases: z.array(z.strictObject({ code: z.string(), sockets: z.number().int().positive() })).optional(),
+  runes: z.array(z.string()).optional(),
+}).optional().describe("Only use listed unique/set names, finished runewords, socketed base codes and rune names. Repeat entries for copies. Loose sockets remain empty.");
 const optimizeShape = {
+  inventory,
   ...target,
   constraints: ints(`Minimum character sheet values, e.g. {"fcr":105,"fireRes":75}. Stats: ${STATS}`),
   weights: ints("Value of each point of a sheet stat as percent damage, e.g. {\"life\":0.05}"),

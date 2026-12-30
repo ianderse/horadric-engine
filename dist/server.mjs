@@ -36759,6 +36759,200 @@ var StdioServerTransport = class {
   }
 };
 
+// src/data.ts
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+var num = (v, d = 0) => v === void 0 || v === "" || Number.isNaN(+v) ? d : +v;
+var CLASSES = ["ama", "sor", "nec", "pal", "bar", "dru", "ass", "war"];
+var CLASS_NAMES = {
+  ama: "Amazon",
+  sor: "Sorceress",
+  nec: "Necromancer",
+  pal: "Paladin",
+  bar: "Barbarian",
+  dru: "Druid",
+  ass: "Assassin",
+  war: "Warlock"
+};
+function parseClass(s) {
+  const q = s.trim().toLowerCase();
+  const c = CLASSES.find((k) => k === q || CLASS_NAMES[k].toLowerCase() === q);
+  if (!c) throw new Error(`Unknown class "${s}". Use one of: ${Object.values(CLASS_NAMES).join(", ")}`);
+  return c;
+}
+function findDataDir(explicit) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const tries = [explicit, process.env.D2RR_DATA, join(here, "../data"), "data"].filter(Boolean);
+  for (const t of tries) if (existsSync(join(t, "source/tables/skills.json"))) return resolve(t);
+  throw new Error("Mod data not found. Run `npm run fetch-data`, or set D2RR_DATA to a clone of d2r-reimagined-mod.");
+}
+var Data = class {
+  strings = /* @__PURE__ */ new Map();
+  skills = /* @__PURE__ */ new Map();
+  itemTypes = /* @__PURE__ */ new Map();
+  bases = /* @__PURE__ */ new Map();
+  props = /* @__PURE__ */ new Map();
+  statCost = /* @__PURE__ */ new Map();
+  gems = /* @__PURE__ */ new Map();
+  byId = /* @__PURE__ */ new Map();
+  cache = /* @__PURE__ */ new Map();
+  anc = /* @__PURE__ */ new Map();
+  skillPage = /* @__PURE__ */ new Map();
+  dir;
+  constructor(dir) {
+    this.dir = dir;
+    for (const f of readdirSync(join(dir, "source/strings"))) {
+      if (!f.endsWith(".json")) continue;
+      const j = JSON.parse(readFileSync(join(dir, "source/strings", f), "utf8"));
+      for (const r of j.records) if (r.translations?.enUS) this.strings.set(r.Key, r.translations.enUS);
+    }
+    for (const r of this.table("skills")) {
+      if (!r.skill) continue;
+      this.skills.set(r.skill.toLowerCase(), r);
+      if (r["*Id"]) this.byId.set(r["*Id"], r);
+    }
+    for (const r of this.table("itemtypes")) if (r.Code) this.itemTypes.set(r.Code, r);
+    for (const t of ["weapons", "armor", "misc"]) for (const r of this.table(t)) if (r.code) this.bases.set(r.code, { ...r, _table: t });
+    for (const r of this.table("properties")) if (r.code) this.props.set(r.code.toLowerCase(), r);
+    for (const r of this.table("itemstatcost")) if (r.Stat) this.statCost.set(r.Stat, r);
+    for (const r of this.table("gems")) if (r.code) this.gems.set(r.code, r);
+    for (const r of this.table("skilldesc")) if (r.skilldesc) this.skillPage.set(r.skilldesc.toLowerCase(), num(r.SkillPage));
+  }
+  table(name) {
+    let t = this.cache.get(name);
+    if (!t) {
+      t = JSON.parse(readFileSync(join(this.dir, "source/tables", name + ".json"), "utf8")).records.map((r) => r.fields);
+      this.cache.set(name, t);
+    }
+    return t;
+  }
+  text(key) {
+    if (!key) return "";
+    return (this.strings.get(key) ?? key).replace(/ÿc./g, "").split("\n").map((s) => s.trim()).filter(Boolean).reverse().join(" ");
+  }
+  skill(ref) {
+    if (!ref) return void 0;
+    return this.skills.get(ref.toLowerCase()) ?? this.byId.get(ref);
+  }
+  /** Display names (e.g. "Wake of Fire") differ from table names, so accept either. */
+  findSkill(name, cls) {
+    const q = name.trim().toLowerCase();
+    const all = [...this.skills.values()].filter((s) => s.charclass && (!cls || s.charclass === cls));
+    const hit = all.find((s) => s.skill.toLowerCase() === q) ?? all.find((s) => this.skillName(s).toLowerCase() === q) ?? all.find((s) => this.skillName(s).toLowerCase().includes(q) || s.skill.toLowerCase().includes(q));
+    if (!hit) throw new Error(`No${cls ? " " + CLASS_NAMES[cls] : ""} skill matches "${name}".`);
+    return hit;
+  }
+  descNames;
+  skillName(s) {
+    if (!this.descNames) {
+      this.descNames = /* @__PURE__ */ new Map();
+      for (const d of this.table("skilldesc")) if (d.skilldesc && d["str name"]) this.descNames.set(d.skilldesc.toLowerCase(), this.text(d["str name"]));
+    }
+    return this.descNames.get((s.skilldesc ?? "").toLowerCase()) || s.skill;
+  }
+  /** Skill tab id as the `skilltab` property uses it: 3 per class, in class order. */
+  skillTab(s) {
+    const c = CLASSES.indexOf(s.charclass);
+    const p = this.skillPage.get((s.skilldesc ?? "").toLowerCase()) ?? 0;
+    return c < 0 || !p ? -1 : c * 3 + p - 1;
+  }
+  tabName(tab) {
+    const row = this.table("charstats").find((r) => r.class === CLASS_NAMES[CLASSES[Math.floor(tab / 3)]]);
+    return this.text(row?.[`StrSkillTab${tab % 3 + 1}`]).replace(/^\+?%\+?d to /, "") + ` (${row?.class})`;
+  }
+  /** A type plus everything it inherits from. */
+  ancestors(type) {
+    if (!type) return /* @__PURE__ */ new Set();
+    let s = this.anc.get(type);
+    if (!s) {
+      s = /* @__PURE__ */ new Set();
+      const walk = (t) => {
+        if (!t || s.has(t)) return;
+        s.add(t);
+        const r = this.itemTypes.get(t);
+        walk(r?.Equiv1);
+        walk(r?.Equiv2);
+      };
+      walk(type);
+      this.anc.set(type, s);
+    }
+    return s;
+  }
+  baseTypes(b) {
+    return b.type2 ? /* @__PURE__ */ new Set([...this.ancestors(b.type), ...this.ancestors(b.type2)]) : this.ancestors(b.type);
+  }
+  /** Class that alone can wear this base, if any. */
+  baseClass(b) {
+    for (const t of this.baseTypes(b)) {
+      const c = this.itemTypes.get(t)?.Class;
+      if (c) return c;
+    }
+    return void 0;
+  }
+  baseName(code) {
+    const b = code ? this.bases.get(code) : void 0;
+    return b ? this.text(b.namestr || b.code) || b.name : code ?? "";
+  }
+};
+
+// src/inventory.ts
+var Stock = class {
+  counts = /* @__PURE__ */ new Map();
+  bases = /* @__PURE__ */ new Set();
+  constructor(input2, items, runeNumber) {
+    if (!input2 || typeof input2 !== "object" || Array.isArray(input2) || Object.entries(input2).some(([k, v]) => !["items", "runewords", "bases", "runes"].includes(k) || !Array.isArray(v)))
+      throw new Error("Inventory expects arrays of items, runewords, bases and runes.");
+    const add = (k) => this.counts.set(k, (this.counts.get(k) ?? 0) + 1);
+    const item = (name, word) => {
+      const matches = items.all.filter((i) => i.name.toLowerCase() === name.trim().toLowerCase() && !!i.runes === word);
+      if (matches.length !== 1) throw new Error(`Unknown or ambiguous inventory ${word ? "runeword" : "item"}: ${name}`);
+      return matches[0];
+    };
+    const base = (code, sockets) => {
+      const b = items.d.bases.get(code);
+      if (!b || b.spawnable !== "1" || !Number.isInteger(sockets) || sockets < 1 || sockets > Math.min(num(b.gemsockets), num(items.d.itemTypes.get(b.type)?.MaxSockets3)))
+        throw new Error(`Invalid socketed base: ${code} with ${sockets} sockets`);
+      this.bases.add(b);
+      return b;
+    };
+    for (const name of input2.items ?? []) add("item:" + item(name, false).name);
+    for (const { name, base: code } of input2.runewords ?? []) {
+      const it = item(name, true);
+      if (!items.fits(it, base(code, it.runes.length))) throw new Error(`${name} cannot use base ${code}`);
+      add(`word:${it.name}:${code}`);
+    }
+    for (const { code, sockets } of input2.bases ?? []) {
+      base(code, sockets);
+      add(`base:${code}:${sockets}`);
+    }
+    for (const name of input2.runes ?? []) add("r" + String(runeNumber(name)).padStart(2, "0"));
+  }
+  allows(it, base) {
+    return this.consume([{ item: it, base }]);
+  }
+  consume(gear, report) {
+    const spent = /* @__PURE__ */ new Map();
+    const take = (k) => {
+      const n = (spent.get(k) ?? 0) + 1;
+      if (n > (this.counts.get(k) ?? 0)) return false;
+      spent.set(k, n);
+      return true;
+    };
+    for (const c of gear) {
+      if (!c.item) continue;
+      const { name, runes } = c.item, base = c.base.code;
+      if (take(runes ? `word:${name}:${base}` : "item:" + name)) {
+        report?.push({ name, base, source: "owned" });
+      } else {
+        if (!runes || !take(`base:${base}:${runes.length}`) || !runes.every(take)) return false;
+        report?.push({ name, base, source: "craft", runes });
+      }
+    }
+    return true;
+  }
+};
+
 // src/throughput.ts
 function casting(skill) {
   const lightning = ["Lightning", "Chain Lightning"].includes(skill.skill);
@@ -36910,143 +37104,6 @@ function parse3(src) {
   if (i !== toks.length) throw new Error(`Formula "${src}": trailing ${toks[i]}`);
   return e;
 }
-
-// src/data.ts
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-var num = (v, d = 0) => v === void 0 || v === "" || Number.isNaN(+v) ? d : +v;
-var CLASSES = ["ama", "sor", "nec", "pal", "bar", "dru", "ass", "war"];
-var CLASS_NAMES = {
-  ama: "Amazon",
-  sor: "Sorceress",
-  nec: "Necromancer",
-  pal: "Paladin",
-  bar: "Barbarian",
-  dru: "Druid",
-  ass: "Assassin",
-  war: "Warlock"
-};
-function parseClass(s) {
-  const q = s.trim().toLowerCase();
-  const c = CLASSES.find((k) => k === q || CLASS_NAMES[k].toLowerCase() === q);
-  if (!c) throw new Error(`Unknown class "${s}". Use one of: ${Object.values(CLASS_NAMES).join(", ")}`);
-  return c;
-}
-function findDataDir(explicit) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const tries = [explicit, process.env.D2RR_DATA, join(here, "../data"), "data"].filter(Boolean);
-  for (const t of tries) if (existsSync(join(t, "source/tables/skills.json"))) return resolve(t);
-  throw new Error("Mod data not found. Run `npm run fetch-data`, or set D2RR_DATA to a clone of d2r-reimagined-mod.");
-}
-var Data = class {
-  strings = /* @__PURE__ */ new Map();
-  skills = /* @__PURE__ */ new Map();
-  itemTypes = /* @__PURE__ */ new Map();
-  bases = /* @__PURE__ */ new Map();
-  props = /* @__PURE__ */ new Map();
-  statCost = /* @__PURE__ */ new Map();
-  gems = /* @__PURE__ */ new Map();
-  byId = /* @__PURE__ */ new Map();
-  cache = /* @__PURE__ */ new Map();
-  anc = /* @__PURE__ */ new Map();
-  skillPage = /* @__PURE__ */ new Map();
-  dir;
-  constructor(dir) {
-    this.dir = dir;
-    for (const f of readdirSync(join(dir, "source/strings"))) {
-      if (!f.endsWith(".json")) continue;
-      const j = JSON.parse(readFileSync(join(dir, "source/strings", f), "utf8"));
-      for (const r of j.records) if (r.translations?.enUS) this.strings.set(r.Key, r.translations.enUS);
-    }
-    for (const r of this.table("skills")) {
-      if (!r.skill) continue;
-      this.skills.set(r.skill.toLowerCase(), r);
-      if (r["*Id"]) this.byId.set(r["*Id"], r);
-    }
-    for (const r of this.table("itemtypes")) if (r.Code) this.itemTypes.set(r.Code, r);
-    for (const t of ["weapons", "armor", "misc"]) for (const r of this.table(t)) if (r.code) this.bases.set(r.code, { ...r, _table: t });
-    for (const r of this.table("properties")) if (r.code) this.props.set(r.code.toLowerCase(), r);
-    for (const r of this.table("itemstatcost")) if (r.Stat) this.statCost.set(r.Stat, r);
-    for (const r of this.table("gems")) if (r.code) this.gems.set(r.code, r);
-    for (const r of this.table("skilldesc")) if (r.skilldesc) this.skillPage.set(r.skilldesc.toLowerCase(), num(r.SkillPage));
-  }
-  table(name) {
-    let t = this.cache.get(name);
-    if (!t) {
-      t = JSON.parse(readFileSync(join(this.dir, "source/tables", name + ".json"), "utf8")).records.map((r) => r.fields);
-      this.cache.set(name, t);
-    }
-    return t;
-  }
-  text(key) {
-    if (!key) return "";
-    return (this.strings.get(key) ?? key).replace(/ÿc./g, "").split("\n").map((s) => s.trim()).filter(Boolean).reverse().join(" ");
-  }
-  skill(ref) {
-    if (!ref) return void 0;
-    return this.skills.get(ref.toLowerCase()) ?? this.byId.get(ref);
-  }
-  /** Display names (e.g. "Wake of Fire") differ from table names, so accept either. */
-  findSkill(name, cls) {
-    const q = name.trim().toLowerCase();
-    const all = [...this.skills.values()].filter((s) => s.charclass && (!cls || s.charclass === cls));
-    const hit = all.find((s) => s.skill.toLowerCase() === q) ?? all.find((s) => this.skillName(s).toLowerCase() === q) ?? all.find((s) => this.skillName(s).toLowerCase().includes(q) || s.skill.toLowerCase().includes(q));
-    if (!hit) throw new Error(`No${cls ? " " + CLASS_NAMES[cls] : ""} skill matches "${name}".`);
-    return hit;
-  }
-  descNames;
-  skillName(s) {
-    if (!this.descNames) {
-      this.descNames = /* @__PURE__ */ new Map();
-      for (const d of this.table("skilldesc")) if (d.skilldesc && d["str name"]) this.descNames.set(d.skilldesc.toLowerCase(), this.text(d["str name"]));
-    }
-    return this.descNames.get((s.skilldesc ?? "").toLowerCase()) || s.skill;
-  }
-  /** Skill tab id as the `skilltab` property uses it: 3 per class, in class order. */
-  skillTab(s) {
-    const c = CLASSES.indexOf(s.charclass);
-    const p = this.skillPage.get((s.skilldesc ?? "").toLowerCase()) ?? 0;
-    return c < 0 || !p ? -1 : c * 3 + p - 1;
-  }
-  tabName(tab) {
-    const row = this.table("charstats").find((r) => r.class === CLASS_NAMES[CLASSES[Math.floor(tab / 3)]]);
-    return this.text(row?.[`StrSkillTab${tab % 3 + 1}`]).replace(/^\+?%\+?d to /, "") + ` (${row?.class})`;
-  }
-  /** A type plus everything it inherits from. */
-  ancestors(type) {
-    if (!type) return /* @__PURE__ */ new Set();
-    let s = this.anc.get(type);
-    if (!s) {
-      s = /* @__PURE__ */ new Set();
-      const walk = (t) => {
-        if (!t || s.has(t)) return;
-        s.add(t);
-        const r = this.itemTypes.get(t);
-        walk(r?.Equiv1);
-        walk(r?.Equiv2);
-      };
-      walk(type);
-      this.anc.set(type, s);
-    }
-    return s;
-  }
-  baseTypes(b) {
-    return b.type2 ? /* @__PURE__ */ new Set([...this.ancestors(b.type), ...this.ancestors(b.type2)]) : this.ancestors(b.type);
-  }
-  /** Class that alone can wear this base, if any. */
-  baseClass(b) {
-    for (const t of this.baseTypes(b)) {
-      const c = this.itemTypes.get(t)?.Class;
-      if (c) return c;
-    }
-    return void 0;
-  }
-  baseName(code) {
-    const b = code ? this.bases.get(code) : void 0;
-    return b ? this.text(b.namestr || b.code) || b.name : code ?? "";
-  }
-};
 
 // src/sim.ts
 var ELEMS = ["phys", "fire", "cold", "ltng", "pois", "mag"];
@@ -37543,7 +37600,7 @@ var Optimizer = class {
     }
     return [...out];
   }
-  candidates(p, req) {
+  candidates(p, req, stock) {
     const out = Object.fromEntries(SLOTS.map((s) => [s, []]));
     const ex = new Set((req.exclude ?? []).map((s) => s.toLowerCase()));
     const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
@@ -37554,8 +37611,10 @@ var Optimizer = class {
       const isLocked = lockedNames.has(it.name.toLowerCase());
       if (!isLocked && (!kinds.has(it.kind) || ex.has(it.name.toLowerCase()) || it.runes && !it.runes.every(p.maxRune))) continue;
       if (it.kind !== "runeword" && !it.slot) continue;
-      for (const base of it.kind === "runeword" ? this.bases(p, it) : [it.base]) {
+      for (const base of it.kind === "runeword" ? stock ? stock.bases : this.bases(p, it) : [it.base]) {
+        if (stock && (it.runes && !this.items.fits(it, base) || !stock.allows(it, base))) continue;
         const c = this.cand(p, it, base);
+        if (stock && c) c.sockets = 0;
         if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
         const slot = it.slot ?? this.items.slotOf(base);
         if (slot === "ring") {
@@ -37575,7 +37634,7 @@ var Optimizer = class {
           continue;
         }
         const q = want.toLowerCase(), hit = out[s].filter((c) => c.name.toLowerCase() === q);
-        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s} for this character (check the name, class and level).`);
+        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s} for this character (check the name, class, level and inventory).`);
         out[s] = hit;
       } else out[s].unshift(EMPTY);
     }
@@ -37682,7 +37741,8 @@ var Optimizer = class {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r) => r.damage);
-    const cands = this.candidates(p, req);
+    const stock = req.inventory === void 0 ? void 0 : new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
+    const cands = this.candidates(p, req, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === void 0) this.autoPoints(p, cands);
@@ -37710,6 +37770,7 @@ var Optimizer = class {
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
     const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s) => {
+      if (stock && !stock.consume(s.c)) return false;
       const w = s.c[W], o = s.c[O];
       if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
       if (o.base) {
@@ -37871,8 +37932,8 @@ var Optimizer = class {
       return { s, v: n > 1 ? score(s) : -Infinity };
     }).filter((x) => x.v > -Infinity).sort((a, z2) => z2.v - a.v).slice(0, 6);
     for (const x of setStarts) keep(x.s, ascend(x.s));
-    if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
-    const pruned = this.prune(cands, keys, (k) => {
+    if (!results.length) throw new Error("No legal gear combination found. Check inventory, weapon, offhand and skill compatibility.");
+    const pruned = stock ? cands : this.prune(cands, keys, (k) => {
       if (speed && k === keys.id(speed.column)) return true;
       for (const { s } of results.slice(0, 3)) {
         evalState(s);
@@ -38078,8 +38139,11 @@ var Optimizer = class {
     }));
     evalState(best);
     const hits = this.hitInfo(p, S);
+    const consumption = [];
+    stock?.consume(best.c, consumption);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      ...stock ? { inventoryUsed: consumption } : {},
       feasible: miss.length === 0,
       unmet: miss,
       averageDamagePerHit: round(res.damage),
@@ -38585,7 +38649,14 @@ var target = {
   extraStats: ints('Flat stats from charms, jewels or buffs using itemstatcost names, e.g. {"item_allskills":3,"item_fastercastrate":10,"fireresist":40}')
 };
 var STATS = "life, mana, strength, dexterity, vitality, energy, fireRes, coldRes, lightRes, poisonRes, fcr, ias, fhr, frw, mf, gf, xp, lifeSteal, manaSteal, damageReduction, cannotBeFrozen, allSkills, crushingBlow, openWounds";
+var inventory = external_exports.strictObject({
+  items: external_exports.array(external_exports.string()).optional(),
+  runewords: external_exports.array(external_exports.strictObject({ name: external_exports.string(), base: external_exports.string() })).optional(),
+  bases: external_exports.array(external_exports.strictObject({ code: external_exports.string(), sockets: external_exports.number().int().positive() })).optional(),
+  runes: external_exports.array(external_exports.string()).optional()
+}).optional().describe("Only use listed unique/set names, finished runewords, socketed base codes and rune names. Repeat entries for copies. Loose sockets remain empty.");
 var optimizeShape = {
+  inventory,
   ...target,
   constraints: ints(`Minimum character sheet values, e.g. {"fcr":105,"fireRes":75}. Stats: ${STATS}`),
   weights: ints('Value of each point of a sheet stat as percent damage, e.g. {"life":0.05}'),

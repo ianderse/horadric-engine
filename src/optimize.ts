@@ -1,3 +1,4 @@
+import { Stock, type Inventory, type Consumption } from "./inventory.ts";
 import { throughput, type Timing } from "./throughput.ts";
 import { compile } from "./calc.ts";
 import { num, parseClass, type Cls, type Data, type Row } from "./data.ts";
@@ -15,6 +16,7 @@ export function checkSlots(gear: Partial<Record<SlotName, string>>) {
 }
 
 export interface Request {
+  inventory?: Inventory;
   objective?: "hit" | "dps"; timing?: Timing;
   class: string; level: number; skill: string;
   difficulty?: Difficulty;
@@ -152,7 +154,7 @@ export class Optimizer {
     return [...out];
   }
 
-  candidates(p: ReturnType<Optimizer["prepare"]>, req: Request): Record<SlotName, Cand[]> {
+  candidates(p: ReturnType<Optimizer["prepare"]>, req: Request, stock?: Stock): Record<SlotName, Cand[]> {
     const out = Object.fromEntries(SLOTS.map((s) => [s, [] as Cand[]])) as Record<SlotName, Cand[]>;
     const ex = new Set((req.exclude ?? []).map((s) => s.toLowerCase()));
     const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
@@ -163,8 +165,10 @@ export class Optimizer {
       const isLocked = lockedNames.has(it.name.toLowerCase());
       if (!isLocked && (!kinds.has(it.kind) || ex.has(it.name.toLowerCase()) || (it.runes && !it.runes.every(p.maxRune)))) continue;
       if (it.kind !== "runeword" && !it.slot) continue;
-      for (const base of it.kind === "runeword" ? this.bases(p, it) : [it.base!]) {
+      for (const base of it.kind === "runeword" ? (stock ? stock.bases : this.bases(p, it)) : [it.base!]) {
+        if (stock && ((it.runes && !this.items.fits(it, base)) || !stock.allows(it, base))) continue;
         const c = this.cand(p, it, base);
+        if (stock && c) c.sockets = 0; // No implicit supply of loose fillers.
         if (!c || (!isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh"))) continue;
         const slot = (it.slot ?? this.items.slotOf(base)) as Slot;
         if (slot === "ring") { out.ring1.push(c); out.ring2.push(c); }
@@ -179,7 +183,7 @@ export class Optimizer {
       if (want) {
         if (want.toLowerCase() === "empty") { out[s] = [EMPTY]; continue; }
         const q = want.toLowerCase(), hit = out[s].filter((c) => c.name.toLowerCase() === q);
-        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s} for this character (check the name, class and level).`);
+        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s} for this character (check the name, class, level and inventory).`);
         out[s] = hit;
       } else out[s].unshift(EMPTY);
     }
@@ -286,7 +290,8 @@ export class Optimizer {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r: Result) => r.damage);
-    const cands = this.candidates(p, req);
+    const stock = req.inventory === undefined ? undefined : new Stock(req.inventory, this.items, n => this.runeNumber(n));
+    const cands = this.candidates(p, req, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === undefined) this.autoPoints(p, cands);
@@ -318,6 +323,7 @@ export class Optimizer {
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
     const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s: State): boolean => {
+      if (stock && !stock.consume(s.c)) return false;
       const w = s.c[W], o = s.c[O];
       // The simulator uses main-hand weapon damage. Shield skills require the offhand instead.
       if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
@@ -428,9 +434,9 @@ export class Optimizer {
       return { s, v: n > 1 ? score(s) : -Infinity };
     }).filter((x) => x.v > -Infinity).sort((a, z) => z.v - a.v).slice(0, 6);
     for (const x of setStarts) keep(x.s, ascend(x.s));
-    if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
+    if (!results.length) throw new Error("No legal gear combination found. Check inventory, weapon, offhand and skill compatibility.");
     // Drop items that another item in the slot beats or ties on everything that matters for this request.
-    const pruned = this.prune(cands, keys, (k) => {
+    const pruned = stock ? cands : this.prune(cands, keys, (k) => {
       if (speed && k === keys.id(speed.column)) return true;
       for (const { s } of results.slice(0, 3)) {
         evalState(s); const keepS = S.slice();
@@ -557,8 +563,11 @@ export class Optimizer {
     }));
     evalState(best);
     const hits = this.hitInfo(p, S);
+    const consumption: Consumption[] = [];
+    stock?.consume(best.c, consumption);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      ...(stock ? { inventoryUsed: consumption } : {}),
       feasible: miss.length === 0, unmet: miss,
       averageDamagePerHit: round(res.damage), ...(speed ? { throughput: speed.report(res) } : {}),
       caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),

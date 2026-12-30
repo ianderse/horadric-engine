@@ -469,6 +469,63 @@ var Items = class {
 };
 var sumMod = (m, s2) => m.filter((x) => x.stat === s2).reduce((a2, x) => a2 + x.max, 0);
 
+// src/inventory.ts
+var Stock = class {
+  counts = /* @__PURE__ */ new Map();
+  bases = /* @__PURE__ */ new Set();
+  constructor(input, items, runeNumber) {
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.entries(input).some(([k, v]) => !["items", "runewords", "bases", "runes"].includes(k) || !Array.isArray(v)))
+      throw new Error("Inventory expects arrays of items, runewords, bases and runes.");
+    const add = (k) => this.counts.set(k, (this.counts.get(k) ?? 0) + 1);
+    const item = (name, word) => {
+      const matches = items.all.filter((i) => i.name.toLowerCase() === name.trim().toLowerCase() && !!i.runes === word);
+      if (matches.length !== 1) throw new Error(`Unknown or ambiguous inventory ${word ? "runeword" : "item"}: ${name}`);
+      return matches[0];
+    };
+    const base = (code, sockets) => {
+      const b = items.d.bases.get(code);
+      if (!b || b.spawnable !== "1" || !Number.isInteger(sockets) || sockets < 1 || sockets > Math.min(num(b.gemsockets), num(items.d.itemTypes.get(b.type)?.MaxSockets3)))
+        throw new Error(`Invalid socketed base: ${code} with ${sockets} sockets`);
+      this.bases.add(b);
+      return b;
+    };
+    for (const name of input.items ?? []) add("item:" + item(name, false).name);
+    for (const { name, base: code } of input.runewords ?? []) {
+      const it = item(name, true);
+      if (!items.fits(it, base(code, it.runes.length))) throw new Error(`${name} cannot use base ${code}`);
+      add(`word:${it.name}:${code}`);
+    }
+    for (const { code, sockets } of input.bases ?? []) {
+      base(code, sockets);
+      add(`base:${code}:${sockets}`);
+    }
+    for (const name of input.runes ?? []) add("r" + String(runeNumber(name)).padStart(2, "0"));
+  }
+  allows(it, base) {
+    return this.consume([{ item: it, base }]);
+  }
+  consume(gear, report) {
+    const spent = /* @__PURE__ */ new Map();
+    const take = (k) => {
+      const n = (spent.get(k) ?? 0) + 1;
+      if (n > (this.counts.get(k) ?? 0)) return false;
+      spent.set(k, n);
+      return true;
+    };
+    for (const c of gear) {
+      if (!c.item) continue;
+      const { name, runes } = c.item, base = c.base.code;
+      if (take(runes ? `word:${name}:${base}` : "item:" + name)) {
+        report?.push({ name, base, source: "owned" });
+      } else {
+        if (!runes || !take(`base:${base}:${runes.length}`) || !runes.every(take)) return false;
+        report?.push({ name, base, source: "craft", runes });
+      }
+    }
+    return true;
+  }
+};
+
 // src/throughput.ts
 function casting(skill) {
   const lightning = ["Lightning", "Chain Lightning"].includes(skill.skill);
@@ -1014,7 +1071,7 @@ var Optimizer = class {
     }
     return [...out];
   }
-  candidates(p, req) {
+  candidates(p, req, stock) {
     const out = Object.fromEntries(SLOTS.map((s2) => [s2, []]));
     const ex = new Set((req.exclude ?? []).map((s2) => s2.toLowerCase()));
     const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
@@ -1025,8 +1082,10 @@ var Optimizer = class {
       const isLocked = lockedNames.has(it.name.toLowerCase());
       if (!isLocked && (!kinds.has(it.kind) || ex.has(it.name.toLowerCase()) || it.runes && !it.runes.every(p.maxRune))) continue;
       if (it.kind !== "runeword" && !it.slot) continue;
-      for (const base of it.kind === "runeword" ? this.bases(p, it) : [it.base]) {
+      for (const base of it.kind === "runeword" ? stock ? stock.bases : this.bases(p, it) : [it.base]) {
+        if (stock && (it.runes && !this.items.fits(it, base) || !stock.allows(it, base))) continue;
         const c = this.cand(p, it, base);
+        if (stock && c) c.sockets = 0;
         if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
         const slot = it.slot ?? this.items.slotOf(base);
         if (slot === "ring") {
@@ -1046,7 +1105,7 @@ var Optimizer = class {
           continue;
         }
         const q = want.toLowerCase(), hit = out[s2].filter((c) => c.name.toLowerCase() === q);
-        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s2} for this character (check the name, class and level).`);
+        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s2} for this character (check the name, class, level and inventory).`);
         out[s2] = hit;
       } else out[s2].unshift(EMPTY);
     }
@@ -1153,7 +1212,8 @@ var Optimizer = class {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r) => r.damage);
-    const cands = this.candidates(p, req);
+    const stock = req.inventory === void 0 ? void 0 : new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
+    const cands = this.candidates(p, req, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === void 0) this.autoPoints(p, cands);
@@ -1181,6 +1241,7 @@ var Optimizer = class {
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
     const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s2) => {
+      if (stock && !stock.consume(s2.c)) return false;
       const w = s2.c[W], o = s2.c[O];
       if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
       if (o.base) {
@@ -1342,8 +1403,8 @@ var Optimizer = class {
       return { s: s2, v: n > 1 ? score(s2) : -Infinity };
     }).filter((x) => x.v > -Infinity).sort((a2, z) => z.v - a2.v).slice(0, 6);
     for (const x of setStarts) keep(x.s, ascend(x.s));
-    if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
-    const pruned = this.prune(cands, keys, (k) => {
+    if (!results.length) throw new Error("No legal gear combination found. Check inventory, weapon, offhand and skill compatibility.");
+    const pruned = stock ? cands : this.prune(cands, keys, (k) => {
       if (speed && k === keys.id(speed.column)) return true;
       for (const { s: s2 } of results.slice(0, 3)) {
         evalState(s2);
@@ -1549,8 +1610,11 @@ var Optimizer = class {
     }));
     evalState(best);
     const hits = this.hitInfo(p, S);
+    const consumption = [];
+    stock?.consume(best.c, consumption);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      ...stock ? { inventoryUsed: consumption } : {},
       feasible: miss.length === 0,
       unmet: miss,
       averageDamagePerHit: round(res.damage),

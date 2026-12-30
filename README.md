@@ -107,3 +107,11 @@ For other direct hits, supply measured cycles for the exact setup. Example with 
     node dist/cli.mjs evaluate '{"class":"Paladin","level":80,"skill":"Zeal","gear":{"weapon":"The Gnasher"},"objective":"dps","timing":{"stat":"ias","breakpoints":[{"minimum":0,"frames":30},{"minimum":20,"frames":25}],"hitsPerCycle":5,"hitChance":0.8}}'
 
 Thresholds use total sheet IAS or FCR. Include cooldowns in the frame count. Use `locked` for both hands when optimizing IAS. The model holds timing inputs constant across candidate gear and assumes continuous attacks against one target. Summons, aura pulses and poison duration are unsupported.
+
+## Optimize from a stash
+
+An optional `inventory` restricts the whole loadout, including locks. Omit it for unrestricted search. An empty object means you have no gear. Repeat entries for duplicate copies.
+
+    node dist/cli.mjs optimize '{"class":"Sorceress","level":80,"skill":"Fire Ball","inventory":{"items":["Magefist","The Stone of Jordan"],"runewords":[{"name":"Lore","base":"cap"}],"bases":[{"code":"crs","sockets":4}],"runes":["Tal","Thul","Ort","Amn"]},"restarts":0}'
+
+Use exact unique or set names in `items`. List finished runewords separately with their base codes. For crafting, give each base's code from the mod weapon or armor table and its actual socket count. The optimizer spends finished copies first and shares loose runes across slots. Inspect `inventoryUsed` for owned items and proposed crafts. No inventory is saved or changed. Existing rolls use the requested roll setting and unused sockets stay empty.

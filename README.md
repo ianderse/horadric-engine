@@ -1,0 +1,67 @@
+# d2rr-optimizer
+
+A Path of Building style optimizer for the Diablo II Reimagined mod. It reads the mod's own tables and runs as an MCP server, so Claude, or a local model in any MCP client, can answer build questions with real numbers.
+
+## Set up
+
+Needs Node 20 or newer and git. There is nothing to install or compile to run it.
+
+    npm run fetch-data
+
+That downloads only the mod's tables (about 80 MB, not the 4 GB repo). Run it again whenever the mod updates.
+
+Claude Code:
+
+    claude mcp add d2rr -- node /full/path/to/d2rr-optimizer/dist/server.mjs
+
+Other MCP clients:
+
+    { "mcpServers": { "d2rr": { "command": "node", "args": ["/full/path/to/d2rr-optimizer/dist/server.mjs"] } } }
+
+If the mod data lives elsewhere, set `D2RR_DATA` to that folder.
+
+## Tools
+
+| Tool | Answers |
+|---|---|
+| `optimize_build` | Best gear for a skill under level, resistance, cast rate, life or rune limits |
+| `evaluate_build` | Damage and character sheet for gear you name |
+| `search_items` | Uniques, sets and runewords by stat, slot, level, class, or runes you own |
+| `skill_info` | Damage at a level, synergies and formulas |
+| `search_recipes` | Horadric Cube recipes, with bulk stacking recipes hidden |
+| `monster_info` | A monster's resistances |
+
+Without an MCP client:
+
+    node dist/cli.mjs optimize '{"class":"Assassin","level":59,"skill":"Blade Fury"}'
+
+## What the damage number means
+
+Average damage of one hit or missile after enemy resistance. It includes skill levels, synergies, masteries, resistance pierce, critical and deadly strike, strength and dexterity bonuses, set bonuses, sockets and auras from gear.
+
+When you don't name a target, enemies have the average resistance of killable, non-immune monsters at that difficulty.
+
+Not included:
+
+- Attack speed, cast rate, hit chance, crushing blow and open wounds. Set `ias` or `fcr` constraints for the breakpoints you want.
+- Skill auras and buffs you cast yourself. Add their effect with `extraStats`.
+- Charms, jewels, rare, crafted and corrupted items, mercenaries. Use `extraStats` for these too.
+- Attack rate of summons. Raven results are one hit from the whole flock.
+- Procs, and items with random skills or random property groups. Those carry a note.
+- Sockets added by quest or cube. Only sockets listed on the item are filled.
+
+Assumptions to check in game:
+
+- The mod's plugin code is not public, so any rule changed there is invisible here. Compare a few results with the in-game skill screen.
+- Vanilla rules are used where the tables are silent: quest rewards for each difficulty up to the one you're in, worth 10 resistance, 20 life, 4 skill points and 5 stat points apiece (`questsDone: false` removes them); a +3 cap on "any class" skills for their native class; and the order weapon damage bonuses are applied.
+
+## Search quality
+
+The optimizer is a heuristic search and takes around 6 to 9 seconds. Across five test builds, every seed finished within 2% of the best answer found by much longer runs. `thorough: true` also tries every pair of swaps, which takes longer.
+
+## Development
+
+    npm install
+    npm test
+    npm run typecheck
+    npm run build

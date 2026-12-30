@@ -1,0 +1,534 @@
+import { compile } from "./calc.ts";
+import { num, parseClass, type Cls, type Data, type Row } from "./data.ts";
+import { Items, type Item, type Slot, type Mod } from "./items.ts";
+import { ELEMS, Keys, Sim, toVec, type Build, type Difficulty, type Elem, type Result, type Roll, type Vec, type Weapon } from "./sim.ts";
+
+export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"] as const;
+export type SlotName = (typeof SLOTS)[number];
+
+export interface Request {
+  class: string; level: number; skill: string;
+  difficulty?: Difficulty;
+  /** hard points by skill name; omitted = chosen automatically */
+  skillPoints?: Record<string, number>;
+  constraints?: Record<string, number>;
+  /** percent of extra damage each point of a sheet stat is worth */
+  weights?: Record<string, number>;
+  locked?: Partial<Record<SlotName, string>>;
+  exclude?: string[];
+  kinds?: ("unique" | "set" | "runeword")[];
+  maxRune?: string;
+  roll?: Roll;
+  enemyResist?: Partial<Record<Elem | "all", number>>; monster?: string; sundered?: boolean; versus?: "demon" | "undead";
+  spareStats?: Build["spare"]; questsDone?: boolean;
+  /** flat extra stats from charms, jewels or buffs, by itemstatcost name */
+  extraStats?: Record<string, number>;
+  seed?: number; restarts?: number;
+  /** also try every pair of swaps on the winner; slow (tens of seconds) but catches what the quick search misses */
+  thorough?: boolean;
+}
+export interface Cand {
+  item?: Item; name: string; vec: Vec; base?: Row; types: Set<string>; twoHanded: boolean; sockets: number; apply: number;
+  reqStr: number; reqDex: number; ed: number; maxEd: number; eth: boolean; set?: string; bonuses: { need: number; vec: Vec }[]; levelReq: number;
+}
+interface Filler { code: string; name: string; vecs: Vec[]; eds: number[] }
+export interface Pick { slot: SlotName; name: string; kind: string; base: string; levelReq: number; sockets?: string; stats: string[]; notes?: string[]; damageLossWithout?: number }
+
+const EMPTY: Cand = { name: "(empty)", vec: [], types: new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
+
+export class Optimizer {
+  readonly d: Data; readonly items: Items;
+  constructor(d: Data, items: Items) { this.d = d; this.items = items; }
+
+  prepare(req: Request) {
+    const d = this.d, cls = parseClass(req.class);
+    if (!(req.level >= 1 && req.level <= 99)) throw new Error("level must be 1 to 99");
+    const skill = d.findSkill(req.skill, cls);
+    const difficulty = req.difficulty ?? "hell", roll = req.roll ?? "avg";
+    const enemyRes: Partial<Record<Elem, number>> = { ...this.typicalResists(difficulty) };
+    if (req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
+    for (const e of ELEMS) { const v = req.enemyResist?.[e] ?? req.enemyResist?.all; if (v !== undefined) enemyRes[e] = v; }
+    const b: Build = { cls, level: req.level, difficulty, points: new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: req.sundered ?? false, versus: req.versus };
+    const keys = new Keys();
+    const sim = new Sim(d, b, keys, skill);
+    if (num(skill.reqlevel) > req.level) throw new Error(`${d.skillName(skill)} needs level ${skill.reqlevel}.`);
+    const base = toVec(d, keys, Object.entries(req.extraStats ?? {}).map(([k, v]) => { const [stat, param] = k.split(":"); return { stat: stat!, param, min: v, max: v, code: "extra" } as Mod; }), req.level, roll);
+    const runeCap = req.maxRune ? this.runeNumber(req.maxRune) : 99;
+    const maxRune = (c: string) => !/^r\d\d$/.test(c) || +c.slice(1) <= runeCap;
+    return { d, cls, skill, b, keys, sim, base, roll, maxRune };
+  }
+  runeNumber(n: string): number {
+    const g = [...this.d.gems.values()].find((x) => x.name!.toLowerCase().replace(" rune", "") === n.trim().toLowerCase().replace(" rune", ""));
+    if (!g || !/^r\d\d$/.test(g.code!)) throw new Error(`Unknown rune "${n}"`);
+    return +g.code!.slice(1);
+  }
+  monsterResists(name: string, diff: Difficulty) {
+    const q = name.toLowerCase(), rows = this.d.table("monstats").filter((r) => r.Id);
+    const m = rows.find((r) => r.Id!.toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase().includes(q));
+    if (!m) throw new Error(`No monster matches "${name}".`);
+    const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
+    const c: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
+    return { id: m.Id!, name: this.d.text(m.NameStr), resists: Object.fromEntries(ELEMS.map((e) => [e, num(m[c[e] + x])])) as Record<Elem, number> };
+  }
+
+  /** Average resistance of non-immune monsters at this difficulty, used when no target is given. */
+  typicalResists(diff: Difficulty): Record<Elem, number> {
+    const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
+    const rows = this.d.table("monstats").filter((r) => r.Id && r.enabled === "1" && r.killable === "1" && r.npc !== "1");
+    const c: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
+    return Object.fromEntries(ELEMS.map((e) => { const v = rows.map((r) => num(r[c[e] + x])).filter((n) => n < 100); return [e, Math.round(v.reduce((a, n) => a + n, 0) / v.length)]; })) as Record<Elem, number>;
+  }
+  /** What the damage number leaves out for this particular skill. */
+  caveats(s: Row): string[] {
+    const out: string[] = [];
+    if (num(s.SrcDam)) out.push("Per hit, before hit chance. Attack speed, crushing blow and open wounds are not in the damage number.");
+    else out.push("Per hit or missile. Cast rate is not in the damage number, so set an fcr constraint for your breakpoint.");
+    if (s.summon) out.push("Summon or trap: this is the skill's own listed damage, not the minion's full attack.");
+    if (s.EType === "pois") out.push("Poison is total damage over the full duration.");
+    if (s.aura === "1") out.push("Aura: this is the damage per pulse.");
+    if (/^(Smite|Shield Throw)$/.test(s.skill!)) out.push("Shield base damage is not included.");
+    if (/kick|Dragon T/i.test(s.skill!)) out.push("Kick base damage is not included.");
+    return out;
+  }
+
+  private skillAllows(skill: Row, types: Set<string>): boolean {
+    const want = [skill.itypea1, skill.itypea2, skill.itypea3].filter(Boolean) as string[];
+    const not = [skill.etypea1, skill.etypea2].filter(Boolean) as string[];
+    return (!want.length || want.some((t) => types.has(t))) && !not.some((t) => types.has(t));
+  }
+  private cand(p: ReturnType<Optimizer["prepare"]>, it: Item, base: Row): Cand | undefined {
+    const { d, keys, roll, b } = p, isW = base._table === "weapons";
+    const wearer = d.baseClass(base);
+    if (wearer && wearer !== b.cls) return undefined;
+    const twoHanded = base["2handed"] === "1" && !(base["1or2handed"] === "1" && b.cls === "bar");
+    const apply = num(base.gemapplytype);
+    let mods = it.mods;
+    if (it.runes) mods = [...mods, ...it.runes.flatMap((r) => this.items.gemMods(r, apply))];
+    const levelReq = Math.max(it.levelReq, num(base.levelreq));
+    if (levelReq > b.level) return undefined;
+    const sum = (s: string) => mods.filter((m) => m.stat === s).reduce((a, m) => a + (roll === "min" ? m.min : roll === "max" ? m.max : (m.min + m.max) / 2), 0);
+    const eth = sum("ethereal") > 0, ease = 1 + sum("item_req_percent") / 100;
+    const all = toVec(d, keys, mods, b.level, roll);
+    const kEd = keys.id("damage_percent"), kMax = keys.id("maxdamage_percent");
+    const ed = isW ? all.find((x) => x[0] === kEd)?.[1] ?? 0 : 0, maxEd = isW ? all.find((x) => x[0] === kMax)?.[1] ?? 0 : 0;
+    const vec = isW ? all.filter((x) => x[0] !== kEd && x[0] !== kMax) : all;
+    const need = (r: string | undefined) => Math.max(0, Math.floor(num(r) * ease) - (eth ? 10 : 0));
+    return {
+      item: it, name: it.name, vec, base, types: d.baseTypes(base), twoHanded, apply, levelReq, eth, ed, maxEd, set: it.set,
+      sockets: it.kind === "runeword" ? 0 : Math.min(6, Math.floor(sum("item_numsockets"))),
+      reqStr: need(base.reqstr), reqDex: need(base.reqdex),
+      bonuses: (it.setBonuses ?? []).map((x) => ({ need: x.need, vec: toVec(d, keys, x.mods, b.level, roll) })),
+    };
+  }
+  /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */
+  private bases(p: ReturnType<Optimizer["prepare"]>, rw: Item): Row[] {
+    const n = rw.runes!.length, ok = [...this.d.bases.values()].filter((b) => {
+      if (num(b.gemsockets) < n || b.spawnable !== "1" || num(b.levelreq) > p.b.level || !this.items.fits(rw, b)) return false;
+      const c = this.d.baseClass(b);
+      if (c && c !== p.b.cls) return false;
+      const t = this.d.itemTypes.get(b.type!);
+      return num(t?.MaxSockets3) >= n;
+    });
+    const groups = new Map<string, Row[]>();
+    for (const b of ok) { const s = this.items.slotOf(b); if (s) { const g = s === "weapon" ? `${s}:${b["2handed"] === "1"}:${this.skillAllows(p.skill, this.d.baseTypes(b))}` : s; groups.set(g, [...(groups.get(g) ?? []), b]); } }
+    const out = new Set<Row>();
+    for (const g of groups.values()) {
+      const by = (f: (b: Row) => number, k: number) => [...g].sort((x, y) => f(y) - f(x)).slice(0, k).forEach((x) => out.add(x));
+      by((b) => -(num(b.reqstr) + num(b.reqdex)), 1);
+      if (g[0]._table === "weapons") { if (p.sim.isWeapon) by((b) => Math.max(num(b.mindam) + num(b.maxdam), num(b["2handmindam"]) + num(b["2handmaxdam"]), num(b.minmisdam) + num(b.maxmisdam)), 2); }
+      else by((b) => num(b.maxac), 1);
+    }
+    return [...out];
+  }
+
+  candidates(p: ReturnType<Optimizer["prepare"]>, req: Request): Record<SlotName, Cand[]> {
+    const out = Object.fromEntries(SLOTS.map((s) => [s, [] as Cand[]])) as Record<SlotName, Cand[]>;
+    const ex = new Set((req.exclude ?? []).map((s) => s.toLowerCase()));
+    const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
+    const lockedNames = new Set(Object.values(req.locked ?? {}).map((s) => s!.toLowerCase()));
+    const dual = (t: Set<string>, two: boolean) => !two && (p.cls === "ass" ? t.has("h2h") : p.cls === "bar" ? t.has("weap") && !t.has("miss") : false);
+    for (const it of this.items.all) {
+      const isLocked = lockedNames.has(it.name.toLowerCase());
+      if (!isLocked && (!kinds.has(it.kind) || ex.has(it.name.toLowerCase()) || (it.runes && !it.runes.every(p.maxRune)))) continue;
+      if (it.kind !== "runeword" && !it.slot) continue;
+      for (const base of it.kind === "runeword" ? this.bases(p, it) : [it.base!]) {
+        const c = this.cand(p, it, base);
+        if (!c || (!isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh"))) continue;
+        const slot = (it.slot ?? this.items.slotOf(base)) as Slot;
+        if (slot === "ring") { out.ring1.push(c); out.ring2.push(c); }
+        else {
+          out[slot].push(c);
+          if (slot === "weapon" && dual(c.types, c.twoHanded)) out.offhand.push(c);
+        }
+      }
+    }
+    for (const s of SLOTS) {
+      const want = req.locked?.[s];
+      if (want) {
+        if (want.toLowerCase() === "empty") { out[s] = [EMPTY]; continue; }
+        const q = want.toLowerCase(), hit = out[s].filter((c) => c.name.toLowerCase() === q);
+        if (!hit.length) throw new Error(`Locked item "${want}" can't go in ${s} for this character (check the name, class and level).`);
+        out[s] = hit;
+      } else out[s].unshift(EMPTY);
+    }
+    return out;
+  }
+
+  /** Puts skill points where they add the most damage, assuming +5 skills and a typical weapon. */
+  autoPoints(p: ReturnType<Optimizer["prepare"]>, cands: Record<SlotName, Cand[]>) {
+    const { sim, b, keys } = p, S = new Float64Array(2000);
+    S[keys.id("item_allskills")] = 5;
+    let w: Weapon | undefined;
+    if (sim.isWeapon) {
+      const c = cands.weapon.filter((x) => x.base && this.skillAllows(p.skill, x.types)).sort((x, y) => avgBase(y) - avgBase(x))[0];
+      if (c) w = { base: c.base!, types: c.types, twoHanded: c.twoHanded, ed: 200, maxEd: 0, ethereal: false };
+    }
+    let left = b.level - 1 + 4 * b.questTiers;
+    const cap = (s: Row) => Math.min(num(s.maxlvl, 20), b.level - num(s.reqlevel) + 1);
+    const cost = (s: Row, plan: Map<string, number>): boolean => {
+      for (const r of sim.prereqs(s)) if (!(b.points.get(r.skill!) || plan.get(r.skill!))) { if (cap(r) < 1 || !cost(r, plan)) return false; plan.set(r.skill!, 1); }
+      return true;
+    };
+    const pool = [p.skill, ...sim.synergies().map((n) => this.d.skill(n)!), ...sim.tree.filter((s) => s.passive === "1")];
+    const dmg = () => sim.run(S, w, 0, 0).damage;
+    const first = new Map<string, number>();
+    cost(p.skill, first); first.set(p.skill.skill!, 1);
+    for (const [k, v] of first) { b.points.set(k, v); left -= v; }
+    // The skill you asked about always gets maxed before its synergies.
+    const more = Math.max(0, Math.min(left, cap(p.skill) - 1));
+    b.points.set(p.skill.skill!, 1 + more); left -= more;
+    for (let guard = 0; left > 0 && guard < 300; guard++) {
+      const now = dmg();
+      let best: { gain: number; plan: Map<string, number>; n: number } | undefined;
+      for (const s of new Set(pool)) for (const step of [1, 5, 10]) {
+        const have = b.points.get(s.skill!) ?? 0, plan = new Map<string, number>();
+        if (have + step > cap(s) || !cost(s, plan)) continue;
+        plan.set(s.skill!, have + step);
+        const n = [...plan].reduce((a, [k, v]) => a + v - (b.points.get(k) ?? 0), 0);
+        if (n > left) continue;
+        const old = new Map(b.points);
+        for (const [k, v] of plan) b.points.set(k, v);
+        const gain = (dmg() - now) / n;
+        b.points.clear(); for (const [k, v] of old) b.points.set(k, v);
+        if (gain > 1e-9 && (!best || gain > best.gain)) best = { gain, plan, n };
+      }
+      if (!best) break;
+      for (const [k, v] of best.plan) b.points.set(k, v);
+      left -= best.n;
+    }
+    return left;
+  }
+
+  optimize(req: Request) {
+    const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
+    const cands = this.candidates(p, req);
+    let unspent = 0;
+    if (req.skillPoints) for (const [n, v] of Object.entries(req.skillPoints)) b.points.set(this.d.findSkill(n, p.cls).skill!, v);
+    else unspent = this.autoPoints(p, cands);
+    if (!(b.points.get(p.skill.skill!) ?? 0)) throw new Error(`skillPoints must include ${this.d.skillName(p.skill)}.`);
+
+    const fillers: Filler[] = [...this.d.gems.values()].filter((g) => g.code && p.maxRune(g.code) && num(this.d.bases.get(g.code)?.levelreq) <= b.level).map((g) => {
+      const kEd = keys.id("damage_percent");
+      const vs = [0, 1, 2].map((a) => toVec(this.d, keys, this.items.gemMods(g.code!, a), b.level, p.roll));
+      return { code: g.code!, name: g.name!, vecs: [vs[0].filter((x) => x[0] !== kEd), vs[1], vs[2]], eds: [vs[0].find((x) => x[0] === kEd)?.[1] ?? 0, 0, 0] };
+    });
+    const full = new Map([...this.items.setFull].map(([k, v]) => [k, v.map((x) => ({ need: x.need, vec: toVec(this.d, keys, x.mods, b.level, p.roll) }))]));
+    sim.bindAuras();
+    // Touch every lazily created column before sizing the array.
+    sim.run(new Float64Array(4000), undefined, 0, 0);
+    const N = 4000, S = new Float64Array(N);
+
+    interface State { c: Cand[]; f: number[] }
+    const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
+    const legal = (s: State): boolean => {
+      const w = s.c[W], o = s.c[O];
+      if (w.base && !this.skillAllows(p.skill, w.types) && !(o.base && this.skillAllows(p.skill, o.types))) return false;
+      if (o.base) {
+        if (o.types.has("bowq")) return w.types.has("bow");
+        if (o.types.has("xboq")) return w.types.has("xbow");
+        if (w.twoHanded) return false;
+        if (o.types.has("weap") && !w.base) return false;
+        if (o.types.has("h2h") && !w.types.has("h2h")) return false;
+      }
+      return true;
+    };
+    const evalState = (s: State): Result => {
+      S.fill(0);
+      for (const [k, v] of p.base) S[k] += v;
+      let rs = 0, rd = 0, ed = 0;
+      const sets = new Map<string, Set<string>>();
+      for (let i = 0; i < s.c.length; i++) {
+        const c = s.c[i];
+        if (!c.base) continue;
+        // The off-hand weapon's own damage doesn't add to main-hand hits.
+        const off = i === O && c.types.has("weap");
+        for (const [k, v] of c.vec) if (!(off && localDmg(k))) S[k] += v;
+        if (c.sockets && s.f[i] >= 0) {
+          const fl = fillers[s.f[i]];
+          for (const [k, v] of fl.vecs[c.apply] ?? []) if (!(off && localDmg(k))) S[k] += v * c.sockets;
+          if (i === W) ed += (fl.eds[c.apply] ?? 0) * c.sockets;
+        }
+        if (c.reqStr > rs) rs = c.reqStr;
+        if (c.reqDex > rd) rd = c.reqDex;
+        if (c.set) { let g = sets.get(c.set); if (!g) sets.set(c.set, (g = new Set())); g.add(c.name); }
+      }
+      for (const [name, g] of sets) {
+        for (const c of s.c) if (c.set === name) for (const x of c.bonuses) if (g.size >= x.need) for (const [k, v] of x.vec) S[k] += v;
+        for (const x of full.get(name) ?? []) if (g.size >= x.need) for (const [k, v] of x.vec) S[k] += v;
+      }
+      const w = s.c[W];
+      return sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed + ed, maxEd: w.maxEd, ethereal: w.eth } : undefined, rs, rd);
+    };
+    const kMin = keys.id("mindamage"), kMaxd = keys.id("maxdamage"), kDmgP = keys.id("damage_percent");
+    const localDmg = (k: number) => k === kMin || k === kMaxd || k === kDmgP;
+
+    const cons = Object.entries(req.constraints ?? {}), wts = Object.entries(req.weights ?? {});
+    const probe = evalState({ c: SLOTS.map(() => EMPTY), f: SLOTS.map(() => -1) });
+    for (const [k] of [...cons, ...wts]) if (!(k in probe.sheet)) throw new Error(`Unknown stat "${k}". Use: ${Object.keys(probe.sheet).join(", ")}`);
+    const shortfall = (r: Result, mu?: number[]) => {
+      let a = (r.statPoints.short / 20) * (mu ? mu[cons.length] : 1);
+      for (let i = 0; i < cons.length; i++) { const m = cons[i][1] - r.sheet[cons[i][0]]; if (m > 0) a += (m / Math.max(10, Math.abs(cons[i][1]))) * (mu ? mu[i] : 1); }
+      return a;
+    };
+    let evals = 0;
+    /** Higher is better. Damage on a log scale, small tiebreaks for survivability, strong push toward the constraints. */
+    const score = (s: State, lambda = 25, mu?: number[]): number => {
+      if (!legal(s)) return -Infinity;
+      evals++;
+      const r = evalState(s), sh = r.sheet;
+      let v = Math.log(1 + r.damage) + 0.00002 * sh.life + 0.0001 * (sh.fireRes + sh.coldRes + sh.lightRes + sh.poisonRes);
+      for (const [k, w] of wts) v += (w / 100) * sh[k];
+      return v - lambda * shortfall(r, mu);
+    };
+    let seed = req.seed ?? 1;
+    const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const pickOne = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
+    const bestFill = (s: State, i: number, cur: number, f0: (s: State) => number): number => {
+      if (!s.c[i].sockets) { s.f[i] = -1; return cur; }
+      let b0 = cur, bf = s.f[i];
+      for (let f = 0; f < fillers.length; f++) { s.f[i] = f; const v = f0(s); if (v > b0) { b0 = v; bf = f; } }
+      s.f[i] = bf;
+      return b0;
+    };
+    const ascend = (s: State, lists = cands, f0: (s: State) => number = (x) => score(x)): number => {
+      let cur = f0(s);
+      for (let pass = 0; pass < 8; pass++) {
+        const before = cur;
+        for (let i = 0; i < SLOTS.length; i++) {
+          let bc = s.c[i], bf = s.f[i];
+          const o0 = s.c[O], fo = s.f[O];
+          let dropOff = false;
+          for (const c of lists[SLOTS[i]]) {
+            s.c[i] = c; s.f[i] = c.sockets ? (bf >= 0 ? bf : 0) : -1;
+            const drop = i === W && c.twoHanded && !!o0.base && !req.locked?.offhand;
+            if (drop) { s.c[O] = EMPTY; s.f[O] = -1; }
+            const v = f0(s);
+            if (v > cur + 1e-12) { cur = v; bc = c; bf = s.f[i]; dropOff = drop; }
+            if (drop) { s.c[O] = o0; s.f[O] = fo; }
+          }
+          s.c[i] = bc; s.f[i] = bc.sockets ? bf : -1;
+          if (dropOff) { s.c[O] = EMPTY; s.f[O] = -1; }
+          cur = bestFill(s, i, f0(s), f0);
+        }
+        if (cur - before < 1e-9) break;
+      }
+      return cur;
+    };
+    const copy = (s: State): State => ({ c: [...s.c], f: [...s.f] });
+    const start = (): State => ({ c: SLOTS.map((n) => cands[n][0]), f: SLOTS.map(() => -1) });
+    const results: { s: State; v: number }[] = [];
+    const keep = (s: State, v: number) => { if (v > -Infinity) results.push({ s: copy(s), v }); };
+
+    { const s = start(); keep(s, ascend(s)); }
+    // Whole sets are hard to reach one swap at a time, so try the promising ones as starting points.
+    const setStarts = [...this.items.setFull.keys()].map((name) => {
+      const s = results[0] ? copy(results[0].s) : start();
+      const used = new Set<string>();
+      let n = 0;
+      SLOTS.forEach((sl, i) => { if (req.locked?.[sl]) return; const c = cands[sl].find((x) => x.set === name && !used.has(x.name)); if (c) { used.add(c.name); s.c[i] = c; s.f[i] = c.sockets ? 0 : -1; n++; } });
+      if (s.c[W].twoHanded && !s.c[O].types.has("bowq") && !s.c[O].types.has("xboq")) { s.c[O] = cands.offhand[0]; s.f[O] = -1; }
+      return { s, v: n > 1 ? score(s) : -Infinity };
+    }).filter((x) => x.v > -Infinity).sort((a, z) => z.v - a.v).slice(0, 6);
+    for (const x of setStarts) keep(x.s, ascend(x.s));
+    // Drop items that another item in the slot beats or ties on everything that matters for this request.
+    const pruned = this.prune(cands, keys, (k) => {
+      for (const { s } of results.slice(0, 3)) {
+        evalState(s); const keepS = S.slice();
+        const at = (d: number) => { S.set(keepS); S[k] += d; const w = s.c[W]; const r = sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed, maxEd: w.maxEd, ethereal: w.eth } : undefined, 0, 0); return [r.damage, ...cons.map(([n]) => r.sheet[n]), ...wts.map(([n]) => r.sheet[n]), r.statPoints.short]; };
+        const x = at(0), y = at(20), z = at(-20);
+        if (x.some((v, i) => Math.abs(v - y[i]) > 1e-9 || Math.abs(v - z[i]) > 1e-9)) return true;
+      }
+      return false;
+    }, !!req.versus);
+    // Annealing with a soft penalty lets the search overspend on a constraint in one slot and make it up in another.
+    // Items are drawn with a bias toward ones that score well next to the current best gear.
+    const restarts = req.restarts ?? 16, steps = 20000, SOFT = [2, 5, 1, 10, 3, 1.5];
+    const rank = (from: State) => SLOTS.map((sl, i) => {
+      const q = copy(from), f0 = q.f[i];
+      return pruned[sl].map((c) => {
+        q.c[i] = c; q.f[i] = c.sockets ? Math.max(0, f0) : -1;
+        const o = q.c[O], fo = q.f[O];
+        if (i === W && c.twoHanded) { q.c[O] = EMPTY; q.f[O] = -1; }
+        const v = score(q, 1); q.c[O] = o; q.f[O] = fo; return { c, v };
+      }).sort((a, z) => z.v - a.v).map((x) => x.c);
+    });
+    // The weapon decides what the rest of the gear should be, so audition many weapons, each with gear built around it.
+    const auditions: { c: Cand; s: State; v: number }[] = [];
+    if (restarts > 0 && !req.locked?.weapon) {
+      const names = new Set<string>(), from = copy(results.reduce((a, z) => (z.v > a.v ? z : a)).s);
+      const one = (c: Cand) => {
+        const s = copy(from), lists = { ...pruned, weapon: [c] };
+        s.c[W] = c; s.f[W] = c.sockets ? 0 : -1;
+        if (!legal(s)) { s.c[O] = cands.offhand[0]; s.f[O] = -1; }
+        ascend(s, lists, (x) => score(x, 2));
+        const v = ascend(s, lists);
+        keep(s, v); auditions.push({ c, s: copy(s), v });
+      };
+      for (const twoHanded of [true, false]) {
+        let n = 0;
+        const base = copy(from); base.c[O] = EMPTY; base.f[O] = -1;
+        const ranked = pruned.weapon.filter((c) => c.base && c.twoHanded === twoHanded).map((c) => { base.c[W] = c; base.f[W] = c.sockets ? 0 : -1; return { c, v: score(base, 1) }; }).sort((a, z) => z.v - a.v);
+        for (const { c, v } of ranked) { if (v === -Infinity || names.has(c.name)) continue; names.add(c.name); one(c); if (++n >= 24) break; }
+      }
+      auditions.sort((a, z) => z.v - a.v);
+    }
+    const leader = () => results.reduce((a, z) => (z.v > a.v ? z : a));
+    for (let r = 0; r < restarts; r++) {
+      const lead = leader(), aud = r % 2 ? auditions[(r - 1) / 2] : undefined, s = copy(aud ? aud.s : lead.s), lists = rank(s), soft = SOFT[r % SOFT.length];
+      if (aud) lists[W] = [aud.c];
+      let cur = score(s, soft), top = -Infinity, topS = copy(s);
+      for (let k = 0; k < steps; k++) {
+        const x = k / steps, T = 0.3 * (1 - x) ** 2 + 0.002, lam = soft * (1 + 6 * x * x);
+        if (k % 3000 === 2999) cur = score(s, lam);
+        const oc = [...s.c], of = [...s.f];
+        for (let m = rnd() < 0.4 ? 2 : 1; m > 0; m--) {
+          const i = Math.floor(rnd() * SLOTS.length);
+          if (s.c[i].sockets && rnd() < 0.4) { s.f[i] = Math.floor(rnd() * fillers.length); continue; }
+          s.c[i] = lists[i][Math.floor(lists[i].length * rnd() ** 2.2)];
+          s.f[i] = s.c[i].sockets ? Math.floor(rnd() * fillers.length) : -1;
+        }
+        if (s.c[W].twoHanded && !req.locked?.offhand && s.c[O].base && !s.c[O].types.has("bowq") && !s.c[O].types.has("xboq")) { s.c[O] = EMPTY; s.f[O] = -1; }
+        const v = score(s, lam);
+        if (v >= cur || rnd() < Math.exp((v - cur) / T)) {
+          cur = v;
+          if (v > top - (cons.length ? 0.5 : 0)) { const h = cons.length ? score(s) : v; if (h > top) { top = h; topS = copy(s); } }
+        } else { s.c = oc; s.f = of; }
+      }
+      keep(topS, ascend(topS, pruned));
+      if (cons.length) keep(s, ascend(s, pruned));
+    }
+    // Two-slot swaps over the shortlisted items catch trades that one swap at a time can't make.
+    if (restarts > 0) for (let round = 0; round < 4; round++) {
+      const top = results.reduce((a, z) => (z.v > a.v ? z : a)), s = copy(top.s);
+      let found = top.v, fs: State | undefined;
+      const lists = SLOTS.map((sl, i) => pruned[sl].map((c) => {
+        const c0 = s.c[i], f0 = s.f[i]; s.c[i] = c; s.f[i] = c.sockets ? Math.max(0, f0) : -1;
+        const v = score(s, 1); s.c[i] = c0; s.f[i] = f0; return { c, v };
+      }).sort((a, z) => z.v - a.v).slice(0, 40).map((x) => x.c));
+      for (let i = 0; i < SLOTS.length; i++) for (let j = i + 1; j < SLOTS.length; j++) {
+        const ci = s.c[i], cj = s.c[j], fi = s.f[i], fj = s.f[j];
+        for (const x of lists[i]) for (const y of lists[j]) {
+          s.c[i] = x; s.c[j] = y; s.f[i] = x.sockets ? Math.max(0, fi) : -1; s.f[j] = y.sockets ? Math.max(0, fj) : -1;
+          const v = score(s);
+          if (v > found + 1e-9) { found = v; fs = copy(s); }
+        }
+        s.c[i] = ci; s.c[j] = cj; s.f[i] = fi; s.f[j] = fj;
+      }
+      if (!fs) break;
+      keep(fs, ascend(fs));
+    }
+    if (req.thorough && results.length) {
+      let top = results.reduce((a, z) => (z.v > a.v ? z : a));
+      for (let round = 0; round < 5; round++) {
+        const s = copy(top.s); let found = top.v, fs: State | undefined;
+        for (let i = 0; i < SLOTS.length; i++) for (let j = i + 1; j < SLOTS.length; j++) {
+          const ci = s.c[i], cj = s.c[j], fi = s.f[i], fj = s.f[j];
+          for (const x of cands[SLOTS[i]]) for (const y of cands[SLOTS[j]]) {
+            s.c[i] = x; s.c[j] = y; s.f[i] = x.sockets ? Math.max(0, fi) : -1; s.f[j] = y.sockets ? Math.max(0, fj) : -1;
+            const v = score(s);
+            if (v > found + 1e-9) { found = v; fs = copy(s); }
+          }
+          s.c[i] = ci; s.c[j] = cj; s.f[i] = fi; s.f[j] = fj;
+        }
+        if (!fs) break;
+        const v = ascend(fs); top = { s: copy(fs), v }; results.push(top);
+      }
+    }
+    if (!results.length) throw new Error("No legal gear combination found.");
+    results.sort((a, z) => z.v - a.v);
+    const best = results[0].s, res = evalState(best), miss = cons.filter(([k, v]) => res.sheet[k] < v).map(([k, v]) => `${k}: wanted ${v}, best found ${Math.round(res.sheet[k])}`);
+    if (res.statPoints.short) miss.push(`${res.statPoints.short} stat points short of the gear's requirements`);
+    if (!(res.damage > 0)) throw new Error(`${this.d.skillName(p.skill)} has no direct damage this engine can calculate against that target.`);
+    const without = SLOTS.map((_, i) => { const s = copy(best); s.c[i] = EMPTY; s.f[i] = -1; return legal(s) ? 1 - evalState(s).damage / Math.max(1e-9, res.damage) : 1; });
+    // Next best choice in each slot, everything else unchanged.
+    const baseV = score(best);
+    const alternatives = Object.fromEntries(SLOTS.map((sl, i) => {
+      const seen = new Set([best.c[i].name]);
+      const list = cands[sl].filter((c) => c.base).map((c) => {
+        const s = copy(best); s.c[i] = c; s.f[i] = c.sockets ? Math.max(0, best.f[i]) : -1;
+        const v = score(s); return { c, v, dmg: v > -Infinity ? evalState(s).damage : 0 };
+      }).filter((x) => x.v > baseV - 3).sort((a, z) => z.v - a.v);
+      const out: string[] = [];
+      for (const x of list) { if (seen.has(x.c.name)) continue; seen.add(x.c.name); out.push(`${x.c.name} (${pct(x.dmg / res.damage - 1)} damage)`); if (out.length === 3) break; }
+      return [sl, out];
+    }));
+    evalState(best);
+    const hits = this.hitInfo(p, S);
+    return {
+      character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
+      feasible: miss.length === 0, unmet: miss,
+      averageDamagePerHit: round(res.damage), caveats: this.caveats(p.skill),
+      enemyResists: b.enemyRes,
+      damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v![0])}-${Math.round(v![1])}`])),
+      critChance: sim.isWeapon ? `${(res.crit * 100).toFixed(1)}%` : undefined,
+      skillLevel: res.skillLevel, ...(res.flock ? { ravens: res.flock.count, hitsPerRavenBeforeItLeaves: res.flock.hits, note: "averageDamagePerHit is one hit from every raven together" } : {}), ...hits,
+      skillPoints: Object.fromEntries([...b.points].map(([k, v]) => [this.d.skillName(this.d.skill(k)!), v])), unspentSkillPoints: unspent,
+      attributePoints: res.statPoints, sheet: Object.fromEntries(Object.entries(res.sheet).map(([k, v]) => [k, round(v)])),
+      gear: SLOTS.map((sl, i): Pick => {
+        const c = best.c[i];
+        if (!c.base) return { slot: sl, name: "(empty)", kind: "", base: "", levelReq: 0, stats: [] };
+        return {
+          slot: sl, name: c.name, kind: c.item!.kind + (c.item!.runes ? `: ${c.item!.runes.map((r) => this.d.gems.get(r)!.name!.replace(" Rune", "")).join(" ")}` : c.set ? ` (${this.d.text(c.set)})` : ""),
+          base: this.d.baseName(c.base.code), levelReq: c.levelReq,
+          ...(c.sockets && best.f[i] >= 0 ? { sockets: `${c.sockets}x ${fillers[best.f[i]].name}` } : {}),
+          stats: this.items.lines(c.item!.mods), ...(c.item!.notes.length ? { notes: [...new Set(c.item!.notes)] } : {}),
+          damageLossWithout: Math.round(without[i] * 100),
+        };
+      }),
+      alternatives, search: { shortlist: Object.fromEntries(SLOTS.map((x) => [x, pruned[x].length])), evaluations: evals, milliseconds: Date.now() - t0 },
+    };
+  }
+  private prune(cands: Record<SlotName, Cand[]>, keys: Keys, matters: (k: number) => boolean, versus: boolean): Record<SlotName, Cand[]> {
+    const memo = new Map<number, boolean>(), attrs = new Set(["strength", "dexterity"].map((s) => keys.id(s)));
+    const rel = (k: number) => { let v = memo.get(k); if (v === undefined) { v = attrs.has(k) || matters(k); memo.set(k, v); } return v; };
+    // Conviction and other auras only show up at whole levels, so always keep them in view.
+    for (const [n, id] of keys.ids) if (n.startsWith("item_aura:") || (versus && /demondamage|undeaddamage/.test(n))) memo.set(id, true);
+    return Object.fromEntries(SLOTS.map((sl) => {
+      const list = cands[sl], vecs = list.map((c) => new Map(c.vec.filter(([k]) => rel(k))));
+      const kind = (c: Cand) => c.base?._table === "weapons" ? `${c.base.code}` : c.types.has("bowq") ? "bow" : c.types.has("xboq") ? "xbow" : "any";
+      const beats = (a: number, b: number) => {
+        const A = list[a], B = list[b];
+        if (!A.base || (B.set && A.set !== B.set) || (B.base && kind(A) !== kind(B)) || A.sockets < B.sockets || A.apply !== B.apply || A.reqStr > B.reqStr || A.reqDex > B.reqDex || A.ed < B.ed || A.maxEd < B.maxEd || (B.eth && !A.eth)) return false;
+        for (const [k, v] of vecs[b]) if ((vecs[a].get(k) ?? 0) < v) return false;
+        for (const [k, v] of vecs[a]) if (v < 0 && (vecs[b].get(k) ?? 0) > v) return false;
+        return true;
+      };
+      return [sl, list.filter((c, j) => !c.base || c.set || !list.some((_, i) => i !== j && beats(i, j) && (!beats(j, i) || i < j)))];
+    })) as Record<SlotName, Cand[]>;
+  }
+  private hitInfo(p: ReturnType<Optimizer["prepare"]>, S: Float64Array) {
+    const out: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const lab = p.skill[`*calc${i} desc`] ?? "";
+      if (/^# ?(of)? ?(hits|missiles|bolt missiles|blade missiles|target jump|holy bolt|furylightning)/i.test(lab) && !/trigger/i.test(lab)) {
+        try { const v = evalCalc(p.sim, p.skill, S, p.skill[`calc${i}`]); out.push(`${lab.replace(/"/g, "")}: ${v}`); } catch { /* informational only */ }
+      }
+    }
+    return out.length ? { hitCounts: out } : {};
+  }
+}
+const evalCalc = (sim: Sim, s: Row, S: Float64Array, f?: string) => compile(f)(sim.ctx(s, S));
+const avgBase = (c: Cand) => Math.max(num(c.base?.mindam) + num(c.base?.maxdam), num(c.base?.["2handmindam"]) + num(c.base?.["2handmaxdam"]));
+const round = (n: number) => Math.round(n * 10) / 10;
+const pct = (n: number) => `${n >= 0 ? "+" : ""}${(n * 100).toFixed(1)}%`;
+export type { Cls };

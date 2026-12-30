@@ -15,6 +15,12 @@ const reply = (f: () => unknown) => {
 const slotMap = (what: string) => z.strictObject(Object.fromEntries(SLOTS.map((s) => [s, z.string().optional()]))).optional().describe(what);
 const ints = (what: string) => z.record(z.string(), z.number()).optional().describe(what);
 const target = {
+  objective: z.enum(["hit", "dps"]).optional().describe("Default hit. DPS uses estimated Sorceress timing for Fire Ball, Lightning or Chain Lightning, otherwise provide timing."),
+  timing: z.strictObject({
+    stat: z.enum(["ias", "fcr"]),
+    breakpoints: z.array(z.object({ minimum: z.number().int(), frames: z.number().int().positive() })).min(1),
+    hitsPerCycle: z.number().positive().optional(), hitChance: z.number().positive().max(1).optional(),
+  }).optional().describe("Measured frames by sheet stat starting at zero. IAS requires fixed hands. Hit probability and hits per cycle default to one."),
   class: z.string().describe("Amazon, Sorceress, Necromancer, Paladin, Barbarian, Druid, Assassin or Warlock"),
   level: z.number().int().min(1).max(99), skill: z.string().describe("Main damage skill"),
   difficulty: z.enum(["normal", "nightmare", "hell"]).optional().describe("Default hell. Sets the character's resistance penalty and typical enemy resistances"),

@@ -93,3 +93,17 @@ All five await in-game verification. Compare the displayed range first. The aver
 ## License
 
 Horadric Engine is an independent fan project. The original code and documentation are available under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for the bundled dependencies. Diablo II and Reimagined game data and assets belong to their respective owners. The setup script downloads mod tables separately from [D2R Reimagined](https://github.com/D2R-Reimagined/d2r-reimagined-mod).
+
+## Damage per second
+
+Use `"objective":"dps"` with either build tool to report expected damage per second and rank gear by that value. The default remains average damage per hit. Slot removal percentages always refer to damage per hit.
+
+    node dist/cli.mjs evaluate '{"class":"Sorceress","level":80,"skill":"Fire Ball","objective":"dps","extraStats":{"item_fastercastrate":105}}'
+
+Fire Ball uses the [standard D2R Sorceress FCR table](https://d2algebra.com/breakpoints/sorceress/). Lightning and Chain Lightning use the lightning table. These estimates assume 25 frames per second and one successful hit per cast. Reimagined animation changes have not been verified.
+
+For other direct hits, supply measured cycles for the exact setup. Example with illustrative IAS thresholds for a fixed weapon and empty offhand, assuming five hits attempted per sequence and 80% hit chance:
+
+    node dist/cli.mjs evaluate '{"class":"Paladin","level":80,"skill":"Zeal","gear":{"weapon":"The Gnasher"},"objective":"dps","timing":{"stat":"ias","breakpoints":[{"minimum":0,"frames":30},{"minimum":20,"frames":25}],"hitsPerCycle":5,"hitChance":0.8}}'
+
+Thresholds use total sheet IAS or FCR. Include cooldowns in the frame count. Use `locked` for both hands when optimizing IAS. The model holds timing inputs constant across candidate gear and assumes continuous attacks against one target. Summons, aura pulses and poison duration are unsupported.

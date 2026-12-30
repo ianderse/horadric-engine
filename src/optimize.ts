@@ -1,3 +1,4 @@
+import { throughput, type Timing } from "./throughput.ts";
 import { compile } from "./calc.ts";
 import { num, parseClass, type Cls, type Data, type Row } from "./data.ts";
 import { Items, type Item, type Slot, type Mod } from "./items.ts";
@@ -14,6 +15,7 @@ export function checkSlots(gear: Partial<Record<SlotName, string>>) {
 }
 
 export interface Request {
+  objective?: "hit" | "dps"; timing?: Timing;
   class: string; level: number; skill: string;
   difficulty?: Difficulty;
   /** hard points by skill name; omitted = chosen automatically */
@@ -282,7 +284,11 @@ export class Optimizer {
 
   optimize(req: Request) {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
+    const speed = throughput(req, p.skill);
+    const metric = speed?.dps ?? ((r: Result) => r.damage);
     const cands = this.candidates(p, req);
+    if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
+      throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === undefined) this.autoPoints(p, cands);
     else {
       if (!req.skillPoints || typeof req.skillPoints !== "object" || Array.isArray(req.skillPoints)) {
@@ -368,7 +374,7 @@ export class Optimizer {
       if (!legal(s)) return -Infinity;
       evals++;
       const r = evalState(s), sh = r.sheet;
-      let v = Math.log(1 + r.damage) + 0.00002 * sh.life + 0.0001 * (sh.fireRes + sh.coldRes + sh.lightRes + sh.poisonRes);
+      let v = Math.log(1 + metric(r)) + 0.00002 * sh.life + 0.0001 * (sh.fireRes + sh.coldRes + sh.lightRes + sh.poisonRes);
       for (const [k, w] of wts) v += (w / 100) * sh[k];
       return v - lambda * shortfall(r, mu);
     };
@@ -425,6 +431,7 @@ export class Optimizer {
     if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
     // Drop items that another item in the slot beats or ties on everything that matters for this request.
     const pruned = this.prune(cands, keys, (k) => {
+      if (speed && k === keys.id(speed.column)) return true;
       for (const { s } of results.slice(0, 3)) {
         evalState(s); const keepS = S.slice();
         const at = (d: number) => { S.set(keepS); S[k] += d; const w = s.c[W]; const r = sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed, maxEd: w.maxEd, ethereal: w.eth } : undefined, 0, 0); return [r.damage, ...cons.map(([n]) => r.sheet[n]), ...wts.map(([n]) => r.sheet[n]), r.statPoints.short]; };
@@ -542,10 +549,10 @@ export class Optimizer {
       const seen = new Set([best.c[i].name]);
       const list = cands[sl].filter((c) => c.base).map((c) => {
         const s = copy(best); s.c[i] = c; s.f[i] = c.sockets ? Math.max(0, best.f[i]) : -1;
-        const v = score(s); return { c, v, dmg: v > -Infinity ? evalState(s).damage : 0 };
+        const v = score(s); return { c, v, dmg: v > -Infinity ? metric(evalState(s)) : 0 };
       }).filter((x) => x.v > baseV - 3).sort((a, z) => z.v - a.v);
       const out: string[] = [];
-      for (const x of list) { if (seen.has(x.c.name)) continue; seen.add(x.c.name); out.push(`${x.c.name} (${pct(x.dmg / res.damage - 1)} damage)`); if (out.length === 3) break; }
+      for (const x of list) { if (seen.has(x.c.name)) continue; seen.add(x.c.name); out.push(`${x.c.name} (${pct(x.dmg / metric(res) - 1)} ${speed ? "DPS" : "damage"})`); if (out.length === 3) break; }
       return [sl, out];
     }));
     evalState(best);
@@ -553,7 +560,8 @@ export class Optimizer {
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
       feasible: miss.length === 0, unmet: miss,
-      averageDamagePerHit: round(res.damage), caveats: this.caveats(p.skill),
+      averageDamagePerHit: round(res.damage), ...(speed ? { throughput: speed.report(res) } : {}),
+      caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,
       damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v![0])}-${Math.round(v![1])}`])),
       critChance: sim.isWeapon ? `${(res.crit * 100).toFixed(1)}%` : undefined,

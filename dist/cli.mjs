@@ -469,6 +469,56 @@ var Items = class {
 };
 var sumMod = (m, s2) => m.filter((x) => x.stat === s2).reduce((a2, x) => a2 + x.max, 0);
 
+// src/throughput.ts
+function casting(skill) {
+  const lightning = ["Lightning", "Chain Lightning"].includes(skill.skill);
+  if (skill.charclass !== "sor" || !lightning && skill.skill !== "Fire Ball") {
+    throw new Error("No default DPS timing for this skill. Supply timing with measured breakpoints.");
+  }
+  const thresholds = lightning ? [0, 7, 15, 23, 35, 52, 78, 117, 194] : [0, 9, 20, 37, 63, 105, 200];
+  return { stat: "fcr", breakpoints: thresholds.map((minimum, i) => ({ minimum, frames: (lightning ? 19 : 13) - i })) };
+}
+function throughput(req, skill) {
+  if ((req.objective ?? "hit") === "hit") {
+    if (req.timing) throw new Error("Set objective to dps to use timing.");
+    return;
+  }
+  if (req.objective !== "dps") throw new Error("objective must be hit or dps");
+  if (skill.summon || skill.aura === "1" || skill.EType === "pois") throw new Error("DPS requires a direct hit skill.");
+  const { stat, breakpoints, hitsPerCycle = 1, hitChance = 1 } = req.timing ?? casting(skill);
+  if (stat !== "ias" && stat !== "fcr") throw new Error("Timing stat must be ias or fcr.");
+  if (stat === "ias" && (!req.locked?.weapon || !req.locked.offhand)) {
+    throw new Error('IAS timing requires fixed weapon and offhand slots. Use "empty" for an unused hand.');
+  }
+  if (!Number.isFinite(hitsPerCycle) || hitsPerCycle <= 0 || !Number.isFinite(hitChance) || hitChance <= 0 || hitChance > 1)
+    throw new Error("Use positive hitsPerCycle and hitChance in (0, 1].");
+  if (!Array.isArray(breakpoints) || breakpoints[0]?.minimum !== 0 || breakpoints.some((b, i) => !Number.isSafeInteger(b?.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 || i > 0 && (b.minimum <= breakpoints[i - 1].minimum || b.frames >= breakpoints[i - 1].frames)))
+    throw new Error("Breakpoints must start at zero with increasing integer minimums and decreasing positive integer frames.");
+  const index = (r) => {
+    let i = 0;
+    while (i + 1 < breakpoints.length && r.sheet[stat] >= breakpoints[i + 1].minimum) i++;
+    return i;
+  };
+  const dps = (r) => r.damage * 25 * hitsPerCycle * hitChance / breakpoints[index(r)].frames;
+  return {
+    column: stat === "ias" ? "item_fasterattackrate" : "item_fastercastrate",
+    dps,
+    report(r) {
+      const i = index(r), frames = breakpoints[i].frames;
+      return {
+        source: req.timing ? "User-supplied timing" : "D2R Sorceress estimate, unverified in Reimagined",
+        stat,
+        frames,
+        cyclesPerSecond: 25 / frames,
+        hitsPerCycle,
+        hitChance,
+        nextBreakpoint: breakpoints[i + 1]?.minimum ?? null,
+        expectedDps: Math.round(dps(r) * 10) / 10
+      };
+    }
+  };
+}
+
 // src/sim.ts
 var ELEMS = ["phys", "fire", "cold", "ltng", "pois", "mag"];
 var LONG = { phys: "", fire: "fire", cold: "cold", ltng: "light", pois: "poison", mag: "magic" };
@@ -1101,7 +1151,11 @@ var Optimizer = class {
   }
   optimize(req) {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
+    const speed = throughput(req, p.skill);
+    const metric = speed?.dps ?? ((r) => r.damage);
     const cands = this.candidates(p, req);
+    if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
+      throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
     if (req.skillPoints === void 0) this.autoPoints(p, cands);
     else {
       if (!req.skillPoints || typeof req.skillPoints !== "object" || Array.isArray(req.skillPoints)) {
@@ -1188,7 +1242,7 @@ var Optimizer = class {
       if (!legal(s2)) return -Infinity;
       evals++;
       const r = evalState(s2), sh = r.sheet;
-      let v = Math.log(1 + r.damage) + 2e-5 * sh.life + 1e-4 * (sh.fireRes + sh.coldRes + sh.lightRes + sh.poisonRes);
+      let v = Math.log(1 + metric(r)) + 2e-5 * sh.life + 1e-4 * (sh.fireRes + sh.coldRes + sh.lightRes + sh.poisonRes);
       for (const [k, w] of wts) v += w / 100 * sh[k];
       return v - lambda * shortfall(r, mu);
     };
@@ -1290,6 +1344,7 @@ var Optimizer = class {
     for (const x of setStarts) keep(x.s, ascend(x.s));
     if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
     const pruned = this.prune(cands, keys, (k) => {
+      if (speed && k === keys.id(speed.column)) return true;
       for (const { s: s2 } of results.slice(0, 3)) {
         evalState(s2);
         const keepS = S.slice();
@@ -1481,13 +1536,13 @@ var Optimizer = class {
         s2.c[i] = c;
         s2.f[i] = c.sockets ? Math.max(0, best.f[i]) : -1;
         const v = score(s2);
-        return { c, v, dmg: v > -Infinity ? evalState(s2).damage : 0 };
+        return { c, v, dmg: v > -Infinity ? metric(evalState(s2)) : 0 };
       }).filter((x) => x.v > baseV - 3).sort((a2, z) => z.v - a2.v);
       const out = [];
       for (const x of list) {
         if (seen.has(x.c.name)) continue;
         seen.add(x.c.name);
-        out.push(`${x.c.name} (${pct(x.dmg / res.damage - 1)} damage)`);
+        out.push(`${x.c.name} (${pct(x.dmg / metric(res) - 1)} ${speed ? "DPS" : "damage"})`);
         if (out.length === 3) break;
       }
       return [sl, out];
@@ -1499,7 +1554,8 @@ var Optimizer = class {
       feasible: miss.length === 0,
       unmet: miss,
       averageDamagePerHit: round(res.damage),
-      caveats: this.caveats(p.skill),
+      ...speed ? { throughput: speed.report(res) } : {},
+      caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,
       damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v[0])}-${Math.round(v[1])}`])),
       critChance: sim.isWeapon ? `${(res.crit * 100).toFixed(1)}%` : void 0,
@@ -1720,7 +1776,7 @@ var Service = class {
     return this.optimizer.optimize(req);
   }
   evaluate(req) {
-    const { gear, ...rest } = req;
+    const { gear = {}, ...rest } = req;
     checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s2) => [s2, gear[s2] ?? "empty"]));
     const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });

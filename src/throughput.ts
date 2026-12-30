@@ -1,0 +1,56 @@
+import type { Row } from "./data.ts";
+import type { Request } from "./optimize.ts";
+import type { Result } from "./sim.ts";
+
+export interface Timing {
+  stat: "ias" | "fcr";
+  breakpoints: { minimum: number; frames: number }[];
+  hitsPerCycle?: number;
+  hitChance?: number;
+}
+
+// D2R reference only. https://d2algebra.com/breakpoints/sorceress/
+function casting(skill: Row): Timing {
+  const lightning = ["Lightning", "Chain Lightning"].includes(skill.skill!);
+  if (skill.charclass !== "sor" || (!lightning && skill.skill !== "Fire Ball")) {
+    throw new Error("No default DPS timing for this skill. Supply timing with measured breakpoints.");
+  }
+  const thresholds = lightning ? [0, 7, 15, 23, 35, 52, 78, 117, 194] : [0, 9, 20, 37, 63, 105, 200];
+  return { stat: "fcr", breakpoints: thresholds.map((minimum, i) => ({ minimum, frames: (lightning ? 19 : 13) - i })) };
+}
+
+export function throughput(req: Request, skill: Row) {
+  if ((req.objective ?? "hit") === "hit") {
+    if (req.timing) throw new Error("Set objective to dps to use timing.");
+    return;
+  }
+  if (req.objective !== "dps") throw new Error("objective must be hit or dps");
+  if (skill.summon || skill.aura === "1" || skill.EType === "pois") throw new Error("DPS requires a direct hit skill.");
+  const { stat, breakpoints, hitsPerCycle = 1, hitChance = 1 } = req.timing ?? casting(skill);
+  if (stat !== "ias" && stat !== "fcr") throw new Error("Timing stat must be ias or fcr.");
+  if (stat === "ias" && (!req.locked?.weapon || !req.locked.offhand)) {
+    throw new Error('IAS timing requires fixed weapon and offhand slots. Use "empty" for an unused hand.');
+  }
+  if (!Number.isFinite(hitsPerCycle) || hitsPerCycle <= 0 || !Number.isFinite(hitChance) || hitChance <= 0 || hitChance > 1)
+    throw new Error("Use positive hitsPerCycle and hitChance in (0, 1].");
+  if (!Array.isArray(breakpoints) || breakpoints[0]?.minimum !== 0 || breakpoints.some((b, i) =>
+    !Number.isSafeInteger(b?.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 ||
+    (i > 0 && (b.minimum <= breakpoints[i-1].minimum || b.frames >= breakpoints[i-1].frames))))
+    throw new Error("Breakpoints must start at zero with increasing integer minimums and decreasing positive integer frames.");
+  const index = (r: Result) => {
+    let i = 0;
+    while (i + 1 < breakpoints.length && r.sheet[stat] >= breakpoints[i+1].minimum) i++;
+    return i;
+  };
+  const dps = (r: Result) => r.damage * 25 * hitsPerCycle * hitChance / breakpoints[index(r)].frames;
+  return {
+    column: stat === "ias" ? "item_fasterattackrate" : "item_fastercastrate",
+    dps,
+    report(r: Result) {
+      const i = index(r), frames = breakpoints[i].frames;
+      return { source: req.timing ? "User-supplied timing" : "D2R Sorceress estimate, unverified in Reimagined",
+        stat, frames, cyclesPerSecond: 25 / frames, hitsPerCycle, hitChance,
+        nextBreakpoint: breakpoints[i+1]?.minimum ?? null, expectedDps: Math.round(dps(r) * 10) / 10 };
+    },
+  };
+}

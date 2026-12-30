@@ -71,8 +71,8 @@ export class Service {
     return by;
   }
   optimize(req: Request) { return this.optimizer.optimize(req); }
-  evaluate(req: Request & { gear: Partial<Record<SlotName, string>> }) {
-    const { gear, ...rest } = req;
+  evaluate(req: Request & { gear?: Partial<Record<SlotName, string>> }) {
+    const { gear = {}, ...rest } = req;
     checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s) => [s, gear[s] ?? "empty"])) as Record<SlotName, string>;
     const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });

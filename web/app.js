@@ -109,7 +109,7 @@ function gear() {
     })
     .join("");
 }
-function tree() {
+function tree(keepEditor = false) {
   const tabs = [...new Set(cat.skills.map((s) => s.tab))];
   $("tabs").innerHTML = tabs
     .map(
@@ -140,7 +140,7 @@ function tree() {
   $("tree").innerHTML =
     `<svg aria-hidden="true" class="links" viewBox="0 0 300 ${Math.max(...nodes.map((s) => s.row)) * 100 || 100}" preserveAspectRatio="none">${lines.join("")}</svg>` +
     cells.join("");
-  editor();
+  if (!keepEditor) editor();
 }
 function editor() {
   const s = skill(selected);
@@ -167,16 +167,18 @@ const labels = {
   mf: "Magic find",
   lightRes: "Lightning res",
 };
-function sheet() {
-  const balance = total() - sum(d.ranks),
-    unit = d.objective === "hit" ? "per hit" : "DPS";
+function pointSummary() {
+  const balance = total() - sum(d.ranks);
   $("priorities").innerHTML = Object.entries(d.keep)
     .map(([id, n]) => `<button data-jump="${esc(id)}">◆ ${esc(showName(id))} ≥ ${n}</button>`)
     .join("");
   $("focus").textContent = showName(d.skill) || "Select a primary";
   $("budget").textContent = balance + " free · " + (reservation?.reserved ?? "—") + " reserved";
-  $("damage").textContent = fmt(value(result)) + " " + unit;
   $("spent").textContent = sum(d.ranks) + " / " + total() + " spent";
+}
+function sheet() {
+  pointSummary();
+  $("damage").textContent = fmt(value(result)) + (d.objective === "hit" ? " per hit" : " DPS");
   $("stats").innerHTML =
     `<div class="readout"><small>${d.objective === "hit" ? "Average damage per hit" : "Expected DPS"}</small><strong>${fmt(value(result))}</strong><span>${esc(showName(d.skill))} ${result ? " · Rank " + result.skillLevel : ""}</span></div>` +
     (result?.throughput
@@ -215,12 +217,14 @@ function restoreFocus(focus) {
       );
   target?.focus({ preventScroll: true });
 }
-async function refresh(reload = false) {
+async function refresh(reload = false, pointsOnly = false) {
   const v = ++version,
     focus = document.activeElement;
   clearTimeout(timer);
   stop();
-  result = reservation = conflict = manualError = preview = null;
+  preview = null;
+  $("stats").removeAttribute("aria-busy");
+  if (!pointsOnly) result = reservation = conflict = manualError = null;
   $("undo").disabled = !undo;
   if (reload) {
     $("columns").inert = true;
@@ -241,16 +245,22 @@ async function refresh(reload = false) {
   $("columns").inert = false;
   if (!skill(selected)) selected = skill(d.skill)?.id || cat.skills[0].id;
   tab = skill(selected).tab;
-  settings();
-  gear();
-  tree();
-  sheet();
-  restoreFocus(focus);
+  if (pointsOnly) {
+    // Preserve the active stepper and the last sheet's geometry through the debounce.
+    tree(true);
+    pointSummary();
+  } else {
+    settings();
+    gear();
+    tree();
+    sheet();
+    restoreFocus(focus);
+  }
   if (!d.skill) {
     status("Choose a primary skill to calculate damage.");
     return;
   }
-  status("Evaluating…");
+  $("stats").setAttribute("aria-busy", "true");
   timer = setTimeout(async () => {
     try {
       const a = await post("inspect", d);
@@ -262,13 +272,18 @@ async function refresh(reload = false) {
       const msg = [...new Set([conflict, manualError, ...(result?.unmet || [])].filter(Boolean))].join(" · ");
       if (!search) status(msg, !!msg);
       sheet();
-      if (!$("editor").contains(document.activeElement)) editor();
-      else if (skill(selected)) {
+      if (skill(selected)) {
         const n = (result?.effectiveSkills[selected] || 0) - (d.ranks[selected] || 0);
         $("bonus").textContent = n > 0 ? " · +" + n + " bonus" : "";
       }
     } catch (e) {
-      if (v === version) status(e.message, true);
+      if (v !== version) return;
+      result = reservation = null;
+      sheet();
+      $("bonus").textContent = "";
+      status(e.message, true);
+    } finally {
+      if (v === version) $("stats").removeAttribute("aria-busy");
     }
   }, 80);
 }
@@ -285,7 +300,8 @@ function rank(field, n) {
   const value = Math.min(skill(selected).max, Math.max(0, Math.trunc(n)));
   if (value) map[selected] = value;
   else delete map[selected];
-  refresh();
+  $(field).value = value;
+  refresh(false, true);
 }
 function open(title, html) {
   $("title").textContent = title;

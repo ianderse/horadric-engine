@@ -41,7 +41,10 @@ const inventory = z.strictObject({
   bases: z.array(z.strictObject({ code: z.string(), sockets: z.number().int().positive() })).optional(),
   runes: z.array(z.string()).optional(),
 }).optional().describe("Only use listed unique/set names, finished runewords, socketed base codes and rune names. Repeat entries for copies. Loose sockets remain empty.");
+const exactGear = z.partialRecord(z.enum(SLOTS), z.strictObject({ id: z.string(), base: z.string(), filler: z.string().optional() })).optional();
 const optimizeShape = {
+  minimumSkillPoints: ints("Hard rank floors, including utility skills. Adds prerequisites, then optimizes ranks and gear. Omit skillPoints."),
+  exactGear,
   inventory,
   ...target,
   constraints: ints(`Minimum character sheet values, e.g. {"fcr":105,"fireRes":75}. Stats: ${STATS}`),
@@ -55,7 +58,7 @@ const optimizeShape = {
 };
 
 server.registerTool("optimize_build", { description: "Find the gear that maximizes a skill's damage under level, stat and item constraints. Returns gear, skill points, character sheet and next-best alternatives per slot.", inputSchema: optimizeShape, annotations: { readOnlyHint: true } }, (a) => reply(() => svc.optimize(a as never)));
-server.registerTool("evaluate_build", { description: "Calculate damage and character sheet for specific gear. Sockets on unique and set items are filled with whatever helps most.", inputSchema: { ...target, gear: slotMap("Item names by slot; omitted slots are empty") }, annotations: { readOnlyHint: true } }, (a) => reply(() => svc.evaluate({ ...a, gear: a.gear ?? {} } as never)));
+server.registerTool("evaluate_build", { description: "Calculate damage and character sheet for specific gear. Sockets on unique and set items are filled with whatever helps most.", inputSchema: { ...target, exactGear, gear: slotMap("Item names by slot; omitted slots are empty") }, annotations: { readOnlyHint: true } }, (a) => reply(() => svc.evaluate({ ...a, gear: a.gear ?? {} } as never)));
 server.registerTool("recommend_upgrades", {
   description: "Rank independent one-slot improvements over current gear at fixed skill points. Inventory includes equipped items. Budget uses only supplied item prices.",
   inputSchema: {

@@ -1,10 +1,29 @@
 # Horadric Engine
 
-A Path of Building style optimizer for the Diablo II Reimagined mod. It reads the mod's own tables and runs as an MCP server, so Claude, or a local model in any MCP client, can answer build questions with real numbers.
+Build a Diablo II Reimagined character by hand and optimize around the skills and gear you want to keep. Horadric Engine reads the mod's own tables and runs locally as a browser planner, command-line tool or MCP server.
 
-## Set up
+## Launch the planner
 
-Needs Node 20 or newer and git. There is nothing to install or compile to run it.
+Use Node 24 or newer, npm and Git. From the repository root run
+
+    npm ci
+    npm run fetch-data
+    npm run planner
+
+Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editable level 30 Sorceress. Choose **New build** for an empty character. Drafts live in the current page and reset on reload. The server listens on loopback only.
+
+![Horadric Engine with equipment, the Fire skill tree and the character sheet](docs/planner.png)
+
+1. Pick a primary damage skill. Select a skill in its tree to adjust **Hard points**. The sheet updates without spending any other points.
+2. Set **Keep at least** on skills you want to preserve. For example, keep one Teleport and three Warmth with Fire Ball primary. Including Telekinesis and Fire Bolt, that reserves seven points. At level 30 in Normal with quest rewards, 26 points remain available to the optimizer.
+3. Pick equipment and lock any slots you want to keep. Locking an empty offhand keeps it empty. Use **Settings** for minimum stats, target, roll policy, inventory and custom timing.
+4. Choose **Optimize**. Compare changes to items, skills and stats before applying. Discard the proposal or undo an applied build. Editing during a search cancels the old result.
+
+The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support one filler type per item. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
+
+## CLI and MCP setup
+
+The bundled CLI and MCP server need Node 20 or newer and Git. They run without installing dependencies. Fetch the tables once if you skipped the planner setup.
 
     npm run fetch-data
 
@@ -46,6 +65,12 @@ This plan leaves 13 skill points unspent, or 9 with `"questsDone":false`. Both b
 
 Incompatible equipment choices return an error. Check `feasible` and `unmet` for attribute deficits and missed stat targets. Strength and dexterity include the entire loadout. The model cannot tell whether you can equip those items in sequence without temporary bonuses.
 
+For joint search, pass `minimumSkillPoints` to `optimize_build` instead of an exact `skillPoints` map. Use an empty minimum map to allow all legal transfers.
+
+    node dist/cli.mjs optimize '{"class":"Sorceress","level":30,"difficulty":"normal","skill":"Fire Ball","minimumSkillPoints":{"Teleport":1,"Warmth":3},"locked":{"gloves":"Magefist"},"restarts":2}'
+
+For exact replay, map each equipped slot to its returned `exact` object in `exactGear` and pass the returned hard points as `skillPoints`. Each object identifies the item, base code and optional socket filler code. Omitting the filler leaves those sockets empty. In optimization, exact entries lock their slots.
+
 ## What the damage number means
 
 Average damage of one hit or missile after enemy resistance. It includes skill levels, synergies, masteries, resistance pierce, critical and deadly strike, strength and dexterity bonuses, set bonuses, sockets and auras from gear.
@@ -72,10 +97,10 @@ The optimizer is a heuristic search and takes around 6 to 9 seconds. Across five
 
 ## Development
 
-    npm install
-    npm test
-    npm run typecheck
+    npm ci
     npm run build
+    npm run typecheck
+    npm test
 
 ## Damage references
 
@@ -101,7 +126,7 @@ Use `"objective":"dps"` with either build tool to report expected damage per sec
 
     node dist/cli.mjs evaluate '{"class":"Sorceress","level":80,"skill":"Fire Ball","objective":"dps","extraStats":{"item_fastercastrate":105}}'
 
-Fire Ball uses the [standard D2R Sorceress FCR table](https://d2algebra.com/breakpoints/sorceress/). Lightning and Chain Lightning use the lightning table. These estimates assume 25 frames per second and one successful hit per cast. Reimagined animation changes have not been verified.
+Fire Ball uses the [standard D2R Sorceress FCR table](https://d2algebra.com/breakpoints/sorceress/). Lightning and Chain Lightning use the lightning table. These estimates assume 25 frames per second and one successful hit per cast. Both sets of thresholds match the [Reimagined breakpoint panel](https://github.com/D2R-Reimagined/d2r-reimagined-mod/blob/f47a4405c6d0c594809671a9044622c0277d0cd4/data/global/ui/layouts/breakpointspanelhd.json). Actual frame counts remain unverified in game.
 
 For other direct hits, supply measured cycles for the exact setup. Example with illustrative IAS thresholds for a fixed weapon and empty offhand, assuming five hits attempted per sequence and 80% hit chance:
 

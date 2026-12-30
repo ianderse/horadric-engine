@@ -1,3 +1,4 @@
+import { improveRanks, spent } from "./allocation.ts";
 import { compareUpgrades, type UpgradeOptions } from "./upgrades.ts";
 import { Stock, type Inventory, type Consumption } from "./inventory.ts";
 import { throughput, type Timing } from "./throughput.ts";
@@ -16,7 +17,11 @@ export function checkSlots(gear: Partial<Record<SlotName, string>>) {
   }
 }
 
+export interface ExactItem { id: string; base: string; filler?: string }
+export type Equipment = Partial<Record<SlotName, ExactItem>>;
 export interface Request {
+  exactGear?: Equipment;
+  minimumSkillPoints?: Record<string, number>;
   inventory?: Inventory;
   objective?: "hit" | "dps"; timing?: Timing;
   class: string; level: number; skill: string;
@@ -40,11 +45,11 @@ export interface Request {
   thorough?: boolean;
 }
 export interface Cand {
-  item?: Item; name: string; vec: Vec; base?: Row; types: Set<string>; twoHanded: boolean; sockets: number; apply: number;
+  fixedSockets?: number; item?: Item; name: string; vec: Vec; base?: Row; types: Set<string>; twoHanded: boolean; sockets: number; apply: number;
   reqStr: number; reqDex: number; ed: number; maxEd: number; eth: boolean; set?: string; bonuses: { need: number; vec: Vec }[]; levelReq: number;
 }
 interface Filler { code: string; name: string; vecs: Vec[]; eds: number[] }
-export interface Pick { slot: SlotName; name: string; kind: string; base: string; levelReq: number; sockets?: string; stats: string[]; notes?: string[]; damageLossWithout?: number }
+export interface Pick { exact?: ExactItem; slot: SlotName; name: string; kind: string; base: string; levelReq: number; sockets?: string; stats: string[]; notes?: string[]; damageLossWithout?: number }
 
 const EMPTY: Cand = { name: "(empty)", vec: [], types: new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
 
@@ -135,7 +140,7 @@ export class Optimizer {
     };
   }
   /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */
-  private bases(p: ReturnType<Optimizer["prepare"]>, rw: Item): Row[] {
+  private bases(p: ReturnType<Optimizer["prepare"]>, rw: Item, all = false): Row[] {
     const n = rw.runes!.length, ok = [...this.d.bases.values()].filter((b) => {
       if (num(b.gemsockets) < n || b.spawnable !== "1" || num(b.levelreq) > p.b.level || !this.items.fits(rw, b)) return false;
       const c = this.d.baseClass(b);
@@ -143,6 +148,7 @@ export class Optimizer {
       const t = this.d.itemTypes.get(b.type!);
       return num(t?.MaxSockets3) >= n;
     });
+    if (all) return ok;
     const groups = new Map<string, Row[]>();
     for (const b of ok) { const s = this.items.slotOf(b); if (s) { const g = s === "weapon" ? `${s}:${b["2handed"] === "1"}:${this.skillAllows(p.skill, this.d.baseTypes(b))}` : s; groups.set(g, [...(groups.get(g) ?? []), b]); } }
     const out = new Set<Row>();
@@ -155,18 +161,19 @@ export class Optimizer {
     return [...out];
   }
 
-  candidates(p: ReturnType<Optimizer["prepare"]>, req: Request, stock?: Stock): Record<SlotName, Cand[]> {
+  candidates(p: ReturnType<Optimizer["prepare"]>, req: Request, stock?: Stock, catalog = false): Record<SlotName, Cand[]> {
     const out = Object.fromEntries(SLOTS.map((s) => [s, [] as Cand[]])) as Record<SlotName, Cand[]>;
     const ex = new Set((req.exclude ?? []).map((s) => s.toLowerCase()));
     const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
     if (req.locked) checkSlots(req.locked);
     const lockedNames = new Set(Object.values(req.locked ?? {}).map((s) => s!.toLowerCase()));
+    const exactIds = new Set(Object.values(req.exactGear ?? {}).map(item => item.id));
     const dual = (t: Set<string>, two: boolean) => !two && (p.cls === "ass" ? t.has("h2h") : p.cls === "bar" ? t.has("weap") && !t.has("miss") : false);
     for (const it of this.items.all) {
-      const isLocked = lockedNames.has(it.name.toLowerCase());
+      const isLocked = catalog || exactIds.has(it.id) || lockedNames.has(it.name.toLowerCase());
       if (!isLocked && (!kinds.has(it.kind) || ex.has(it.name.toLowerCase()) || (it.runes && !it.runes.every(p.maxRune)))) continue;
       if (it.kind !== "runeword" && !it.slot) continue;
-      for (const base of it.kind === "runeword" ? (stock ? stock.bases : this.bases(p, it)) : [it.base!]) {
+      for (const base of it.kind === "runeword" ? (stock ? stock.bases : this.bases(p, it, catalog || exactIds.has(it.id))) : [it.base!]) {
         if (stock && ((it.runes && !this.items.fits(it, base)) || !stock.allows(it, base))) continue;
         const c = this.cand(p, it, base);
         if (stock && c) c.sockets = 0; // No implicit supply of loose fillers.
@@ -180,6 +187,14 @@ export class Optimizer {
       }
     }
     for (const s of SLOTS) {
+      const exact = req.exactGear?.[s];
+      if (exact) {
+        const match = out[s].find(c => c.item?.id === exact.id && c.base?.code === exact.base);
+        if (!match) throw new Error(`Invalid item or base for ${s}. Check level, class and inventory.`);
+        if (exact.filler && !match.sockets) throw new Error(`No available sockets on ${s}.`);
+        out[s] = [{ ...match, fixedSockets: match.sockets, sockets: 0 }];
+        continue;
+      }
       const want = req.locked?.[s];
       if (want) {
         if (want.toLowerCase() === "empty") { out[s] = [EMPTY]; continue; }
@@ -238,8 +253,36 @@ export class Optimizer {
     return budget - spent;
   }
 
+  reservation(req: Request) {
+    const p = this.prepare(req), points = this.floors(p, req.minimumSkillPoints);
+    return { total: this.budget(p.b), reserved: spent(points), points: Object.fromEntries(points) };
+  }
+
+  private floors(p: ReturnType<Optimizer["prepare"]>, minimum: Request["minimumSkillPoints"]) {
+    const plan = new Map<string, number>(), seen = new Set<string>();
+    const include = (row: Row, n: number) => {
+      if (n > this.cap(p.b, row)) throw new Error(`${this.d.skillName(row)} needs level ${row.reqlevel ?? 1} and allows ${this.cap(p.b, row)} ranks at this level.`);
+      plan.set(row.skill!, Math.max(plan.get(row.skill!) ?? 0, n));
+      for (const r of this.prerequisites(row)) {
+        if (this.cap(p.b, r) < 1) throw new Error(`${row.skill} requires ${r.skill} at level ${r.reqlevel}.`);
+        if (!plan.has(r.skill!)) plan.set(r.skill!, 1);
+      }
+    };
+    include(p.skill, 1);
+    if (minimum !== undefined && (!minimum || typeof minimum !== "object" || Array.isArray(minimum))) throw new Error("Invalid minimumSkillPoints.");
+    for (const [name,n] of Object.entries(minimum ?? {})) {
+      const row = this.d.findSkill(name,p.cls);
+      if (![row.skill!, this.d.skillName(row)].some(k => k.toLowerCase() === name.trim().toLowerCase()) ||
+          seen.has(row.skill!) || !Number.isInteger(n) || n < 0) throw new Error(`Invalid or duplicate minimum for ${name}.`);
+      seen.add(row.skill!);
+      if (n) include(row,n);
+    }
+    if (spent(plan) > this.budget(p.b)) throw new Error(`Priorities need ${spent(plan)} skill points with ${this.budget(p.b)} available.`);
+    return plan;
+  }
+
   /** Puts skill points where they add the most damage, assuming +5 skills and a typical weapon. */
-  autoPoints(p: ReturnType<Optimizer["prepare"]>, cands: Record<SlotName, Cand[]>) {
+  autoPoints(p: ReturnType<Optimizer["prepare"]>, cands: Record<SlotName, Cand[]>, first: Map<string, number>) {
     const { sim, b, keys } = p, S = new Float64Array(2000);
     S[keys.id("item_allskills")] = 5;
     let w: Weapon | undefined;
@@ -258,14 +301,10 @@ export class Optimizer {
     };
     const pool = [p.skill, ...sim.synergies().map((n) => this.d.skill(n)!), ...sim.tree.filter((s) => s.passive === "1")];
     const dmg = () => sim.run(S, w, 0, 0).damage;
-    const first = new Map<string, number>();
-    if (!cost(p.skill, first)) throw new Error(`Level too low for prerequisites of ${this.d.skillName(p.skill)}.`);
-    first.set(p.skill.skill!, 1);
-    if (first.size > left) throw new Error(`${this.d.skillName(p.skill)} and prerequisites need ${first.size} skill points with ${left} available.`);
-    for (const [k, v] of first) { b.points.set(k, v); left -= v; }
-    // The skill you asked about always gets maxed before its synergies.
-    const more = Math.max(0, Math.min(left, cap(p.skill) - 1));
-    b.points.set(p.skill.skill!, 1 + more); left -= more;
+    for (const [k,v] of first) { b.points.set(k, v); left -= v; }
+    const primary = first.get(p.skill.skill!)!;
+    const more = Math.max(0, Math.min(left, cap(p.skill) - primary));
+    b.points.set(p.skill.skill!, primary + more); left -= more;
     for (let guard = 0; left > 0 && guard < 300; guard++) {
       const now = dmg();
       let best: { gain: number; plan: Map<string, number>; n: number } | undefined;
@@ -288,6 +327,14 @@ export class Optimizer {
   }
 
   optimize(req: Request, upgrades?: UpgradeOptions) {
+    if (req.exactGear) {
+      const locked = { ...req.locked };
+      for (const [slot, item] of Object.entries(req.exactGear)) {
+        if (!SLOTS.includes(slot as SlotName) || !item?.id || !item.base) throw new Error(`Invalid exact slot ${slot}`);
+        locked[slot as SlotName] = item.id;
+      }
+      req = { ...req, locked };
+    }
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r: Result) => r.damage);
@@ -297,7 +344,10 @@ export class Optimizer {
     const swaps = upgrades && this.candidates(p, { ...req, locked: undefined }, stock);
     if (req.timing?.stat === "ias" && (cands.weapon.length !== 1 || cands.offhand.length !== 1))
       throw new Error("IAS timing requires unambiguous weapon and offhand bases.");
-    if (req.skillPoints === undefined) this.autoPoints(p, cands);
+    if (req.minimumSkillPoints !== undefined && req.skillPoints !== undefined)
+      throw new Error("Use either skillPoints or minimumSkillPoints, never both.");
+    const floors = req.skillPoints === undefined ? this.floors(p, req.minimumSkillPoints) : undefined;
+    if (floors) this.autoPoints(p, cands, floors);
     else {
       if (!req.skillPoints || typeof req.skillPoints !== "object" || Array.isArray(req.skillPoints)) {
         throw new Error("skillPoints must map skill names to hard point counts.");
@@ -309,13 +359,23 @@ export class Optimizer {
         b.points.set(key, count);
       }
     }
-    const unspent = this.validatePoints(b, p.skill);
+    let unspent = this.validatePoints(b, p.skill);
 
     const fillers: Filler[] = [...this.d.gems.values()].filter((g) => g.code && p.maxRune(g.code) && num(this.d.bases.get(g.code)?.levelreq) <= b.level).map((g) => {
       const kEd = keys.id("damage_percent");
       const vs = [0, 1, 2].map((a) => toVec(this.d, keys, this.items.gemMods(g.code!, a), b.level, p.roll));
       return { code: g.code!, name: g.name!, vecs: [vs[0].filter((x) => x[0] !== kEd), vs[1], vs[2]], eds: [vs[0].find((x) => x[0] === kEd)?.[1] ?? 0, 0, 0] };
     });
+    // Fold fixed socket effects into this slot only, outside the filler search.
+    for (const slot of SLOTS) {
+      const exact = req.exactGear?.[slot];
+      if (!exact?.filler) continue;
+      const f = fillers.find(x => x.code === exact.filler), c = cands[slot][0];
+      if (!f || !f.vecs[c.apply]) throw new Error(`Invalid socket filler for ${slot}`);
+      const count = c.fixedSockets!;
+      c.vec = [...c.vec, ...f.vecs[c.apply].map(([k,v]): [number, number] => [k,v*count])];
+      if (slot === "weapon") c.ed += count * f.eds[c.apply];
+    }
     const full = new Map([...this.items.setFull].map(([k, v]) => [k, v.map((x) => ({ need: x.need, vec: toVec(this.d, keys, x.mods, b.level, p.roll) }))]));
     sim.bindAuras();
     // Touch every lazily created column before sizing the array.
@@ -544,7 +604,36 @@ export class Optimizer {
       }
     }
     results.sort((a, z) => z.v - a.v);
-    const best = results[0].s;
+    let best = results[0].s;
+    if (floors && req.minimumSkillPoints !== undefined) {
+      const pool = [p.skill, ...sim.synergies().map(k => this.d.skill(k)!), ...sim.tree.filter(r => r.passive === "1")];
+      let ranks = new Map(b.points), highest = score(best);
+      // Compare the leading loadout and distinct weapon choices. Revisit the full
+      // gear list after changing points, since previous dominance may no longer hold.
+      const weapons = cands.weapon.map(c => {
+        const trial = copy(best);
+        trial.c[W] = c; trial.f[W] = -1;
+        if (c.twoHanded && !req.locked?.offhand && !legal(trial)) trial.c[O] = EMPTY;
+        return { trial, value: score(trial) };
+      }).filter(x => Number.isFinite(x.value)).sort((a,b) => b.value-a.value);
+      const seeds = [best, ...weapons.slice(0, 6).map(x => x.trial)];
+      for (const seed of seeds) {
+        const trial = copy(seed);
+        b.points = new Map(ranks);
+        for (let round = 0; round < 2; round++) {
+          const plan = improveRanks(b.points, floors, this.budget(b), pool, r => this.cap(b,r),
+            r => this.prerequisites(r), points => { b.points = points; return score(trial); });
+          b.points = plan;
+          const fixed = score(trial);
+          if (fixed > highest) { highest = fixed; ranks = plan; best = copy(trial); }
+          const v = ascend(trial);
+          if (v > highest) { highest = v; ranks = plan; best = copy(trial); }
+          if (v <= fixed + 1e-10) break;
+        }
+      }
+      b.points = ranks;
+      unspent = this.validatePoints(b, p.skill);
+    }
     if (!legal(best) || SLOTS.some((slot, i) => !cands[slot].includes(best.c[i]))) {
       throw new Error("No legal gear combination found for the requested slots.");
     }
@@ -593,12 +682,15 @@ export class Optimizer {
       damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v![0])}-${Math.round(v![1])}`])),
       critChance: sim.isWeapon ? `${(res.crit * 100).toFixed(1)}%` : undefined,
       skillLevel: res.skillLevel, ...(res.flock ? { ravens: res.flock.count, hitsPerRavenBeforeItLeaves: res.flock.hits, note: "averageDamagePerHit is one hit from every raven together" } : {}), ...hits,
+      effectiveSkills: Object.fromEntries(sim.tree.map(r => [r.skill!, sim.effLevel(r, S)])),
       skillPoints: Object.fromEntries([...b.points].map(([k, v]) => [this.d.skillName(this.d.skill(k)!), v])), unspentSkillPoints: unspent,
       attributePoints: res.statPoints, sheet: Object.fromEntries(Object.entries(res.sheet).map(([k, v]) => [k, round(v)])),
       gear: SLOTS.map((sl, i): Pick => {
         const c = best.c[i];
         if (!c.base) return { slot: sl, name: "(empty)", kind: "", base: "", levelReq: 0, stats: [] };
         return {
+          exact: { id: c.item!.id, base: c.base.code!, filler: req.exactGear?.[sl]?.filler ?? (c.sockets && best.f[i] >= 0 ? fillers[best.f[i]].code : undefined) },
+          ...(req.exactGear?.[sl]?.filler ? { sockets: `${c.fixedSockets}x ${this.d.gems.get(req.exactGear[sl]!.filler!)!.name}` } : {}),
           slot: sl, name: c.name, kind: c.item!.kind + (c.item!.runes ? `: ${c.item!.runes.map((r) => this.d.gems.get(r)!.name!.replace(" Rune", "")).join(" ")}` : c.set ? ` (${this.d.text(c.set)})` : ""),
           base: this.d.baseName(c.base.code), levelReq: c.levelReq,
           ...(c.sockets && best.f[i] >= 0 ? { sockets: `${c.sockets}x ${fillers[best.f[i]].name}` } : {}),

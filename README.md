@@ -75,3 +75,17 @@ The optimizer is a heuristic search and takes around 6 to 9 seconds. Across five
     npm test
     npm run typecheck
     npm run build
+
+## Damage references
+
+[Five replayable builds](test/reference.test.ts) use mod revision `f47a440`, level 80, minimum rolls and zero target resistance. The tests compare independent table arithmetic with source and bundled CLI output. Run `npm run build` after edits before testing the bundle.
+
+| Skill | Displayed range before resistance | Expected average per hit |
+|---|---|---|
+| Fire Ball | 7–17 | 12.0 |
+| Zeal | 10–20 | 23.0 including 50% deadly strike |
+| Blade Fury | 10–24 | 17.9 |
+| Raven | 13–19 per bird | 50.4 for three birds |
+| Apocalypse | 96–120 | 108.0 |
+
+All five await in-game verification. Compare the displayed range first. The average uses unrounded endpoints and includes pierce and critical effects. Record the client version, gear rolls, hard points, target, screenshot and any difference before changing a fixture.

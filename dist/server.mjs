@@ -37351,6 +37351,12 @@ var Sim = class {
 
 // src/optimize.ts
 var SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"];
+function checkSlots(gear) {
+  for (const [slot, item] of Object.entries(gear)) {
+    if (!SLOTS.includes(slot)) throw new Error(`Unknown gear slot "${slot}".`);
+    if (typeof item !== "string" || !item.trim()) throw new Error(`Specify an item or "empty" for ${slot}.`);
+  }
+}
 var EMPTY = { name: "(empty)", vec: [], types: /* @__PURE__ */ new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
 var Optimizer = class {
   d;
@@ -37361,9 +37367,11 @@ var Optimizer = class {
   }
   prepare(req) {
     const d = this.d, cls = parseClass(req.class);
-    if (!(req.level >= 1 && req.level <= 99)) throw new Error("level must be 1 to 99");
+    if (!Number.isInteger(req.level) || req.level < 1 || req.level > 99) throw new Error("level must be an integer from 1 to 99");
     const skill = d.findSkill(req.skill, cls);
     const difficulty = req.difficulty ?? "hell", roll = req.roll ?? "avg";
+    if (!["normal", "nightmare", "hell"].includes(difficulty)) throw new Error("Invalid difficulty");
+    if (req.questsDone !== void 0 && typeof req.questsDone !== "boolean") throw new Error("questsDone must be boolean");
     const enemyRes = { ...this.typicalResists(difficulty) };
     if (req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
     for (const e of ELEMS) {
@@ -37489,6 +37497,7 @@ var Optimizer = class {
     const out = Object.fromEntries(SLOTS.map((s) => [s, []]));
     const ex = new Set((req.exclude ?? []).map((s) => s.toLowerCase()));
     const kinds = new Set(req.kinds ?? ["unique", "set", "runeword"]);
+    if (req.locked) checkSlots(req.locked);
     const lockedNames = new Set(Object.values(req.locked ?? {}).map((s) => s.toLowerCase()));
     const dual = (t, two) => !two && (p.cls === "ass" ? t.has("h2h") : p.cls === "bar" ? t.has("weap") && !t.has("miss") : false);
     for (const it of this.items.all) {
@@ -37522,6 +37531,51 @@ var Optimizer = class {
     }
     return out;
   }
+  budget(b) {
+    return b.level - 1 + 4 * b.questTiers;
+  }
+  cap(b, skill) {
+    return Math.max(0, Math.min(num(skill.maxlvl, 20), b.level - num(skill.reqlevel) + 1));
+  }
+  /** Collect the full prerequisite tree once per skill, in dependency order. */
+  prerequisites(skill) {
+    const active = /* @__PURE__ */ new Set(), done = /* @__PURE__ */ new Set();
+    const visit2 = (s) => {
+      if (active.has(s)) throw new Error(`Cyclic prerequisite in skill data for ${s.skill}`);
+      if (done.has(s)) return;
+      active.add(s);
+      for (const name of [s.reqskill1, s.reqskill2, s.reqskill3]) {
+        if (!name) continue;
+        const r = this.d.skill(name);
+        if (!r || r.charclass !== skill.charclass) throw new Error(`Invalid prerequisite ${name} in skill data for ${s.skill}`);
+        visit2(r);
+      }
+      active.delete(s);
+      done.add(s);
+    };
+    visit2(skill);
+    done.delete(skill);
+    return [...done];
+  }
+  validatePoints(b, main) {
+    let spent = 0;
+    for (const [key, count] of b.points) {
+      const skill = this.d.skill(key);
+      if (!skill || skill.charclass !== b.cls) throw new Error(`Invalid skill for ${b.cls}: ${key}`);
+      const name = this.d.skillName(skill), limit = this.cap(b, skill);
+      if (!Number.isInteger(count) || count < 0) throw new Error(`${name} hard points must be a nonnegative integer.`);
+      if (!count) continue;
+      if (count > limit) throw new Error(`${name} hard point limit at level ${b.level} is ${limit}, got ${count}.`);
+      for (const r of this.prerequisites(skill)) {
+        if ((b.points.get(r.skill) ?? 0) <= 0) throw new Error(`${name} requires a hard point in ${this.d.skillName(r)}.`);
+      }
+      spent += count;
+    }
+    if (!b.points.get(main.skill)) throw new Error(`skillPoints must include a hard point in ${this.d.skillName(main)}.`);
+    const budget = this.budget(b);
+    if (spent > budget) throw new Error(`Spent ${spent} skill points with only ${budget} available.`);
+    return budget - spent;
+  }
   /** Puts skill points where they add the most damage, assuming +5 skills and a typical weapon. */
   autoPoints(p, cands) {
     const { sim, b, keys } = p, S = new Float64Array(2e3);
@@ -37531,20 +37585,21 @@ var Optimizer = class {
       const c = cands.weapon.filter((x) => x.base && this.skillAllows(p.skill, x.types)).sort((x, y) => avgBase(y) - avgBase(x))[0];
       if (c) w = { base: c.base, types: c.types, twoHanded: c.twoHanded, ed: 200, maxEd: 0, ethereal: false };
     }
-    let left = b.level - 1 + 4 * b.questTiers;
-    const cap = (s) => Math.min(num(s.maxlvl, 20), b.level - num(s.reqlevel) + 1);
+    let left = this.budget(b);
+    const cap = (s) => this.cap(b, s);
     const cost = (s, plan) => {
-      for (const r of sim.prereqs(s)) if (!(b.points.get(r.skill) || plan.get(r.skill))) {
-        if (cap(r) < 1 || !cost(r, plan)) return false;
-        plan.set(r.skill, 1);
+      for (const r of this.prerequisites(s)) {
+        if (cap(r) < 1) return false;
+        if (!b.points.has(r.skill)) plan.set(r.skill, 1);
       }
       return true;
     };
     const pool = [p.skill, ...sim.synergies().map((n) => this.d.skill(n)), ...sim.tree.filter((s) => s.passive === "1")];
     const dmg = () => sim.run(S, w, 0, 0).damage;
     const first = /* @__PURE__ */ new Map();
-    cost(p.skill, first);
+    if (!cost(p.skill, first)) throw new Error(`Level too low for prerequisites of ${this.d.skillName(p.skill)}.`);
     first.set(p.skill.skill, 1);
+    if (first.size > left) throw new Error(`${this.d.skillName(p.skill)} and prerequisites need ${first.size} skill points with ${left} available.`);
     for (const [k, v] of first) {
       b.points.set(k, v);
       left -= v;
@@ -37572,15 +37627,23 @@ var Optimizer = class {
       for (const [k, v] of best.plan) b.points.set(k, v);
       left -= best.n;
     }
-    return left;
   }
   optimize(req) {
     const t0 = Date.now(), p = this.prepare(req), { sim, b, keys } = p;
     const cands = this.candidates(p, req);
-    let unspent = 0;
-    if (req.skillPoints) for (const [n, v] of Object.entries(req.skillPoints)) b.points.set(this.d.findSkill(n, p.cls).skill, v);
-    else unspent = this.autoPoints(p, cands);
-    if (!(b.points.get(p.skill.skill) ?? 0)) throw new Error(`skillPoints must include ${this.d.skillName(p.skill)}.`);
+    if (req.skillPoints === void 0) this.autoPoints(p, cands);
+    else {
+      if (!req.skillPoints || typeof req.skillPoints !== "object" || Array.isArray(req.skillPoints)) {
+        throw new Error("skillPoints must map skill names to hard point counts.");
+      }
+      for (const [name, count] of Object.entries(req.skillPoints)) {
+        if (!name.trim()) throw new Error("Expected a skill name in skillPoints.");
+        const key = this.d.findSkill(name, p.cls).skill;
+        if (b.points.has(key)) throw new Error(`Duplicate skill allocation for ${key}.`);
+        b.points.set(key, count);
+      }
+    }
+    const unspent = this.validatePoints(b, p.skill);
     const fillers = [...this.d.gems.values()].filter((g) => g.code && p.maxRune(g.code) && num(this.d.bases.get(g.code)?.levelreq) <= b.level).map((g) => {
       const kEd = keys.id("damage_percent");
       const vs = [0, 1, 2].map((a) => toVec(this.d, keys, this.items.gemMods(g.code, a), b.level, p.roll));
@@ -37591,9 +37654,10 @@ var Optimizer = class {
     sim.run(new Float64Array(4e3), void 0, 0, 0);
     const N = 4e3, S = new Float64Array(N);
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
+    const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s) => {
       const w = s.c[W], o = s.c[O];
-      if (w.base && !this.skillAllows(p.skill, w.types) && !(o.base && this.skillAllows(p.skill, o.types))) return false;
+      if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
       if (o.base) {
         if (o.types.has("bowq")) return w.types.has("bow");
         if (o.types.has("xboq")) return w.types.has("xbow");
@@ -37753,6 +37817,7 @@ var Optimizer = class {
       return { s, v: n > 1 ? score(s) : -Infinity };
     }).filter((x) => x.v > -Infinity).sort((a, z2) => z2.v - a.v).slice(0, 6);
     for (const x of setStarts) keep(x.s, ascend(x.s));
+    if (!results.length) throw new Error("No legal gear combination found. Check weapon, offhand and skill compatibility.");
     const pruned = this.prune(cands, keys, (k) => {
       for (const { s } of results.slice(0, 3)) {
         evalState(s);
@@ -37923,9 +37988,12 @@ var Optimizer = class {
         results.push(top);
       }
     }
-    if (!results.length) throw new Error("No legal gear combination found.");
     results.sort((a, z2) => z2.v - a.v);
-    const best = results[0].s, res = evalState(best), miss = cons.filter(([k, v]) => res.sheet[k] < v).map(([k, v]) => `${k}: wanted ${v}, best found ${Math.round(res.sheet[k])}`);
+    const best = results[0].s;
+    if (!legal(best) || SLOTS.some((slot, i) => !cands[slot].includes(best.c[i]))) {
+      throw new Error("No legal gear combination found for the requested slots.");
+    }
+    const res = evalState(best), miss = cons.filter(([k, v]) => res.sheet[k] < v).map(([k, v]) => `${k}: wanted ${v}, best found ${Math.round(res.sheet[k])}`);
     if (res.statPoints.short) miss.push(`${res.statPoints.short} stat points short of the gear's requirements`);
     if (!(res.damage > 0)) throw new Error(`${this.d.skillName(p.skill)} has no direct damage this engine can calculate against that target.`);
     const without = SLOTS.map((_, i) => {
@@ -38414,6 +38482,7 @@ var Service = class {
   }
   evaluate(req) {
     const { gear, ...rest } = req;
+    checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s) => [s, gear[s] ?? "empty"]));
     const { alternatives: _a3, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });
     return out;
@@ -38435,14 +38504,15 @@ var reply = (f) => {
     return { isError: true, content: [{ type: "text", text: e.message }] };
   }
 };
-var slotMap = (what) => external_exports.object(Object.fromEntries(SLOTS.map((s) => [s, external_exports.string().optional()]))).optional().describe(what);
+var slotMap = (what) => external_exports.strictObject(Object.fromEntries(SLOTS.map((s) => [s, external_exports.string().optional()]))).optional().describe(what);
 var ints = (what) => external_exports.record(external_exports.string(), external_exports.number()).optional().describe(what);
 var target = {
   class: external_exports.string().describe("Amazon, Sorceress, Necromancer, Paladin, Barbarian, Druid, Assassin or Warlock"),
   level: external_exports.number().int().min(1).max(99),
   skill: external_exports.string().describe("Main damage skill"),
   difficulty: external_exports.enum(["normal", "nightmare", "hell"]).optional().describe("Default hell. Sets the character's resistance penalty and typical enemy resistances"),
-  skillPoints: ints('Hard points by skill name, e.g. {"Fire Ball":25}. Omit to have points allocated for maximum damage'),
+  questsDone: external_exports.boolean().optional().describe("Credit quest rewards through the selected difficulty (default true). Set false for no quest rewards."),
+  skillPoints: ints('Hard points including prerequisites, e.g. {"Fire Bolt":1,"Fire Ball":1} at level 12. Omit for automatic allocation.'),
   monster: external_exports.string().optional().describe("Use this monster's resistances, e.g. Mephisto"),
   enemyResist: ints("Override enemy resistance by element: phys, fire, cold, ltng, pois, mag, or all"),
   sundered: external_exports.boolean().optional().describe("True if a sunder charm breaks the immunity"),

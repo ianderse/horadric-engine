@@ -12,13 +12,14 @@ const reply = (f: () => unknown) => {
   try { return { content: [{ type: "text" as const, text: JSON.stringify(f(), null, 1) }] }; }
   catch (e) { return { isError: true, content: [{ type: "text" as const, text: (e as Error).message }] }; }
 };
-const slotMap = (what: string) => z.object(Object.fromEntries(SLOTS.map((s) => [s, z.string().optional()]))).optional().describe(what);
+const slotMap = (what: string) => z.strictObject(Object.fromEntries(SLOTS.map((s) => [s, z.string().optional()]))).optional().describe(what);
 const ints = (what: string) => z.record(z.string(), z.number()).optional().describe(what);
 const target = {
   class: z.string().describe("Amazon, Sorceress, Necromancer, Paladin, Barbarian, Druid, Assassin or Warlock"),
   level: z.number().int().min(1).max(99), skill: z.string().describe("Main damage skill"),
   difficulty: z.enum(["normal", "nightmare", "hell"]).optional().describe("Default hell. Sets the character's resistance penalty and typical enemy resistances"),
-  skillPoints: ints("Hard points by skill name, e.g. {\"Fire Ball\":25}. Omit to have points allocated for maximum damage"),
+  questsDone: z.boolean().optional().describe("Credit quest rewards through the selected difficulty (default true). Set false for no quest rewards."),
+  skillPoints: ints('Hard points including prerequisites, e.g. {"Fire Bolt":1,"Fire Ball":1} at level 12. Omit for automatic allocation.'),
   monster: z.string().optional().describe("Use this monster's resistances, e.g. Mephisto"),
   enemyResist: ints("Override enemy resistance by element: phys, fire, cold, ltng, pois, mag, or all"),
   sundered: z.boolean().optional().describe("True if a sunder charm breaks the immunity"),

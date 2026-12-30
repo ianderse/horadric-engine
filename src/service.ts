@@ -1,7 +1,7 @@
 import { compile } from "./calc.ts";
 import { CLASS_NAMES, Data, findDataDir, num, parseClass, type Cls } from "./data.ts";
 import { Items, type Item, type Slot } from "./items.ts";
-import { Optimizer, SLOTS, type Request, type SlotName } from "./optimize.ts";
+import { checkSlots, Optimizer, SLOTS, type Request, type SlotName } from "./optimize.ts";
 import { Recipes } from "./recipes.ts";
 import { Keys, Sim, type Build, type Difficulty } from "./sim.ts";
 
@@ -73,6 +73,7 @@ export class Service {
   optimize(req: Request) { return this.optimizer.optimize(req); }
   evaluate(req: Request & { gear: Partial<Record<SlotName, string>> }) {
     const { gear, ...rest } = req;
+    checkSlots(gear ?? {});
     const locked = Object.fromEntries(SLOTS.map((s) => [s, gear[s] ?? "empty"])) as Record<SlotName, string>;
     const { alternatives: _a, search: _s, ...out } = this.optimizer.optimize({ ...rest, locked, restarts: 0 });
     return out;

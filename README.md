@@ -35,6 +35,16 @@ Without an MCP client:
 
     node dist/cli.mjs optimize '{"class":"Assassin","level":59,"skill":"Blade Fury"}'
 
+## Build legality
+
+Omit `skillPoints` for automatic allocation. If you supply a plan, include the main skill and all prerequisites, even when gear grants bonus levels. Older requests with partial trees now return an error. For hypothetical skill damage at any rank use `skill_info` or the CLI `skill` command.
+
+    node dist/cli.mjs evaluate '{"class":"Sorceress","level":12,"difficulty":"normal","skill":"Fire Ball","skillPoints":{"Fire Bolt":1,"Fire Ball":1},"gear":{}}'
+
+This plan leaves 13 skill points unspent, or 9 with `"questsDone":false`. Both build tools assume four quest skill points per difficulty through the selected one (default Hell). Disabling quest rewards removes all modeled quest bonuses. Each skill can gain one hard point per character level starting at its unlock level, up to its table maximum.
+
+Incompatible equipment choices return an error. Check `feasible` and `unmet` for attribute deficits and missed stat targets. Strength and dexterity include the entire loadout. The model cannot tell whether you can equip those items in sequence without temporary bonuses.
+
 ## What the damage number means
 
 Average damage of one hit or missile after enemy resistance. It includes skill levels, synergies, masteries, resistance pierce, critical and deadly strike, strength and dexterity bonuses, set bonuses, sockets and auras from gear.

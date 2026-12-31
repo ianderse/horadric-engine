@@ -47,7 +47,12 @@ h2,
   gap: 10px;
 }
 .bar {
-  height: 78px;
+  min-height: 78px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.actions {
+  flex-wrap: wrap;
 }
 .brand {
   font:
@@ -173,6 +178,7 @@ input[type="checkbox"] {
   padding: 13px 18px;
   align-items: end;
   gap: 14px;
+  flex-wrap: wrap;
 }
 #settings label {
   flex: 1;

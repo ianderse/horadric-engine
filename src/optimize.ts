@@ -89,10 +89,18 @@ export interface Request {
   kinds?: ("unique" | "set" | "runeword")[];
   maxRune?: string;
   roll?: Roll;
-  enemyResist?: Partial<Record<Elem | "all", number>>; monster?: string; sundered?: boolean; versus?: "demon" | "undead";
+  enemyResist?: Partial<Record<Elem | "all", number>>; monster?: string; monsterId?: string; sundered?: boolean; versus?: "demon" | "undead";
+  /** One validated encounter model; takes precedence over the flat fields. */
+  target?: { kind: "average" | "monster"; id?: string; difficulty?: Difficulty; enemyResist?: Partial<Record<Elem | "all", number>>; versus?: "demon" | "undead"; sundered?: boolean };
   spareStats?: Build["spare"]; questsDone?: boolean;
   /** flat extra stats from charms, jewels or buffs, by itemstatcost name */
   extraStats?: Record<string, number>;
+  /** Supported mods from active charm placements, applied once. */
+  charmMods?: Mod[];
+  /** Hireling snapshot; its gear is reserved from shared stock first. */
+  mercenary?: { variant: string; level: number; difficulty?: Difficulty; gear?: Partial<Record<"weapon" | "helm" | "armor", ExactItem>>; effectsEnabled?: boolean };
+  /** Hero-affecting aura mods from the hireling, computed by the planner. */
+  mercenaryAuras?: Mod[];
   seed?: number;   restarts?: number;
   /** also try every pair of swaps on the winner; slow (tens of seconds) but catches what the quick search misses */
   thorough?: boolean;
@@ -124,17 +132,25 @@ export class Optimizer {
     const d = this.d, cls = parseClass(req.class);
     if (!Number.isInteger(req.level) || req.level < 1 || req.level > 99) throw new Error("level must be an integer from 1 to 99");
     const skill = d.findSkill(req.skill, cls);
-    const difficulty = req.difficulty ?? "hell", roll = req.roll ?? "avg";
+    const t = req.target;
+    const difficulty = t?.difficulty ?? req.difficulty ?? "hell", roll = req.roll ?? "avg";
     if (!["normal", "nightmare", "hell"].includes(difficulty)) throw new Error("Invalid difficulty");
     if (req.questsDone !== undefined && typeof req.questsDone !== "boolean") throw new Error("questsDone must be boolean");
     const enemyRes: Partial<Record<Elem, number>> = { ...this.typicalResists(difficulty) };
-    if (req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
-    for (const e of ELEMS) { const v = req.enemyResist?.[e] ?? req.enemyResist?.all; if (v !== undefined) enemyRes[e] = v; }
-    const b: Build = { cls, level: req.level, difficulty, points: new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: req.sundered ?? false, versus: req.versus };
+    const monsterId = t?.kind === "monster" ? t.id : req.monsterId;
+    if (monsterId) Object.assign(enemyRes, this.monsterResistsById(monsterId, difficulty).resists);
+    else if (!t && req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
+    const overrides = t?.enemyResist ?? req.enemyResist;
+    for (const e of ELEMS) { const v = overrides?.[e] ?? overrides?.all; if (v !== undefined) enemyRes[e] = v; }
+    const b: Build = { cls, level: req.level, difficulty, points: new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: t?.sundered ?? req.sundered ?? false, versus: t?.versus ?? req.versus };
     const keys = new Keys();
     const sim = new Sim(d, b, keys, skill);
     if (num(skill.reqlevel) > req.level) throw new Error(`${d.skillName(skill)} needs level ${skill.reqlevel}.`);
-    const base = toVec(d, keys, Object.entries(req.extraStats ?? {}).map(([k, v]) => { const [stat, param] = k.split(":"); return { stat: stat!, param, min: v, max: v, code: "extra" } as Mod; }), req.level, roll);
+    const base = toVec(d, keys, [
+      ...Object.entries(req.extraStats ?? {}).map(([k, v]) => { const [stat, param] = k.split(":"); return { stat: stat!, param, min: v, max: v, code: "extra" } as Mod; }),
+      ...(req.charmMods ?? []),
+      ...(req.mercenaryAuras ?? []),
+    ], req.level, roll);
     const runeCap = req.maxRune ? this.runeNumber(req.maxRune) : 99;
     const maxRune = (c: string) => !/^r\d\d$/.test(c) || +c.slice(1) <= runeCap;
     return { d, cls, skill, b, keys, sim, base, roll, maxRune };
@@ -144,13 +160,34 @@ export class Optimizer {
     if (!g || !/^r\d\d$/.test(g.code!)) throw new Error(`Unknown rune "${n}"`);
     return +g.code!.slice(1);
   }
+  /** Resolve a monster by stable table Id. Missing IDs never fall back. */
+  monsterResistsById(id: string, diff: Difficulty) {
+    const rows = this.d.table("monstats").filter((r) => r.Id);
+    const m = rows.find((r) => r.Id === id);
+    if (!m) throw new Error(`No monster with id "${id}" in the current tables.`);
+    const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
+    const c: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
+    return { id: m.Id!, name: this.d.text(m.NameStr), resists: Object.fromEntries(ELEMS.map((e) => [e, num(m[c[e] + x])])) as Record<Elem, number> };
+  }
   monsterResists(name: string, diff: Difficulty) {
     const q = name.toLowerCase(), rows = this.d.table("monstats").filter((r) => r.Id);
     const m = rows.find((r) => r.Id!.toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase().includes(q));
     if (!m) throw new Error(`No monster matches "${name}".`);
+    return this.monsterResistsById(m.Id!, diff);
+  }
+  /** Searchable monster projection for the planner picker. */
+  monsterList(diff: Difficulty, query?: string, limit = 50) {
     const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
     const c: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
-    return { id: m.Id!, name: this.d.text(m.NameStr), resists: Object.fromEntries(ELEMS.map((e) => [e, num(m[c[e] + x])])) as Record<Elem, number> };
+    const q = query?.trim().toLowerCase();
+    const out = [];
+    for (const r of this.d.table("monstats")) {
+      if (!r.Id || r.enabled !== "1" || r.killable !== "1" || r.npc === "1") continue;
+      const name = this.d.text(r.NameStr);
+      if (q && !name.toLowerCase().includes(q) && !r.Id.toLowerCase().includes(q)) continue;
+      out.push({ id: r.Id, name, level: num(r["Level" + x]), resists: Object.fromEntries(ELEMS.map((e) => [e, num(r[c[e] + x])])) });
+    }
+    return out.slice(0, limit);
   }
 
   /** Average resistance of non-immune monsters at this difficulty, used when no target is given. */
@@ -206,6 +243,102 @@ export class Optimizer {
       bonuses: (it.setBonuses ?? []).map((x) => ({ need: x.need, vec: toVec(d, keys, x.mods, b.level, roll) })),
     };
   }
+  /** Reserve fixed hireling gear from shared stock before hero candidates. */
+  private reserveMercenary(p: ReturnType<Optimizer["prepare"]>, req: Request, stock: Stock | undefined) {
+    if (!stock || !req.mercenary?.gear) return;
+    const mercCands: Cand[] = [];
+    for (const [slot, entry] of Object.entries(req.mercenary.gear)) {
+      if (!entry) continue;
+      const item = this.items.all.find((i) => i.id === entry.id);
+      const base = this.d.bases.get(entry.base);
+      if (!item || !base) throw new Error(`Invalid mercenary gear for ${slot}: ${entry.id} on ${entry.base}.`);
+      const c = this.cand(p, item, base);
+      if (!c) throw new Error(`Mercenary gear for ${slot} cannot be equipped by this character context.`);
+      mercCands.push(c);
+    }
+    if (!stock.take(mercCands, socketRunes(mercCands)))
+      throw new Error("Mercenary gear is not available in the shared stock; hero gear cannot reuse it.");
+  }
+
+  /** Planner upgrades: one-slot replacements against the exact current
+   *  loadout, hard points and target. Other slots keep their exact copies;
+   *  only the tested slot is released. Candidates are re-evaluated as exact
+   *  gear so previews replay bit-for-bit. */
+  upgradesExact(req: Request & { exactGear: Equipment; skillPoints: Record<string, number>; locks?: SlotName[]; upgradeOptions?: UpgradeOptions & { source?: "owned" | "catalog" | "all" } }) {
+    const { exactGear, skillPoints, locks = [], upgradeOptions = {} } = req;
+    const { slots: onlySlots, prices = {}, budget, limit = 10, source = "all" } = upgradeOptions;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("limit must be 1 to 50");
+    if (onlySlots && onlySlots.some((s) => !SLOTS.includes(s))) throw new Error("Unknown upgrade slot.");
+    const costs = new Map(Object.entries(prices).map(([k, v]) => [k.toLowerCase(), v]));
+    if ([...costs.values(), budget ?? 0].some((v) => !Number.isFinite(v) || v < 0)) throw new Error("Prices and budget must be nonnegative numbers.");
+    const p = this.prepare(req);
+    const speed = throughput(req, p.skill);
+    // optimize() reports averageDamagePerHit; Sim reports damage. Both shapes
+    // carry the score, so read it structurally and let throughput score DPS.
+    const metric = (r: { averageDamagePerHit?: number; damage?: number }): number =>
+      speed ? speed.dps(r as unknown as Result) : (r.averageDamagePerHit ?? r.damage ?? 0);
+    const stock = req.inventory === undefined ? undefined : new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
+    this.reserveMercenary(p, req, stock);
+    const evalExact = (gear: Equipment) => this.optimize({
+      ...req, exactGear: gear, skillPoints, restarts: 0,
+      locked: Object.fromEntries(SLOTS.map((s) => [s, gear[s] ? gear[s].id : "empty"])) as Record<SlotName, string>,
+    });
+    const baseline = evalExact(exactGear);
+    const before = metric(baseline);
+    const baseCands = this.candidates(p, req, stock);
+    const fixedHands = req.timing?.stat === "ias";
+    const sig = (eq: ExactItem | undefined) => eq ? `${eq.id}|${eq.base}|${(eq.fillers ?? (eq.filler ? [eq.filler] : [])).join(",")}|${JSON.stringify(eq.rolls ?? {})}` : "";
+    const round = (v: number) => Math.round(v * 100) / 100;
+    const recommendations: Record<string, unknown>[] = [];
+    const rejected: { slot: SlotName; item: string; reason: string }[] = [];
+    for (const slot of SLOTS) {
+      if (onlySlots && !onlySlots.includes(slot)) continue;
+      if (locks.includes(slot)) continue;
+      if (fixedHands && (slot === "weapon" || slot === "offhand")) continue;
+      const free = { ...req, exactGear: undefined, locked: undefined };
+      const cands = this.candidates(p, free, source === "catalog" ? undefined : stock, source === "catalog");
+      for (const c of cands[slot]) {
+        if (!c.item || !c.base) continue;
+        const exact: ExactItem = { id: c.item.id, base: c.base.code ?? "" };
+        if (sig(exact) === sig(exactGear[slot])) continue;
+        const cost = costs.get(c.name.toLowerCase());
+        if (budget !== undefined && (cost === undefined || cost > budget)) continue;
+        // Ownership check: reserve every other exact slot, then the candidate.
+        let consumable = stock === undefined || source === "catalog";
+        let missing: string[] | undefined;
+        if (stock && source !== "catalog") {
+          const fresh = new Stock(req.inventory!, this.items, (n) => this.runeNumber(n));
+          const others = SLOTS.filter((s) => s !== slot).map((s) => baseCands[s][0]);
+          consumable = fresh.consume(others, undefined, socketRunes(others)) && fresh.consume([c], undefined, socketRunes([c]));
+          if (!consumable && source === "owned") continue;
+          if (!consumable) missing = c.item.runes ? [...c.item.runes] : [`base ${c.base.code}`];
+        }
+        let after;
+        try { after = evalExact({ ...exactGear, [slot]: exact }); } catch { continue; }
+        if (!after.feasible) {
+          if (rejected.length < 5) rejected.push({ slot, item: c.name, reason: after.unmet?.join(" · ") || "infeasible" });
+          continue;
+        }
+        const gain = metric(after) - before;
+        if (round(gain) <= 0) continue;
+        const sheetChanges = Object.fromEntries(
+          Object.entries(after.sheet).map(([k, v]) => [k, round(v - baseline.sheet[k])]).filter(([, v]) => v !== 0),
+        );
+        recommendations.push({
+          slot, replace: exactGear[slot]?.id ?? "(empty)", item: c.name, base: c.base.code,
+          exact, after: round(metric(after)), gain: round(gain),
+          percent: before > 0 ? round(100 * gain / before) : null,
+          cost: cost ?? null, source: consumable ? "owned" : "catalog", missing,
+          sheetChanges,
+        });
+      }
+    }
+    recommendations.sort((a, b) =>
+      (b.gain as number) - (a.gain as number) || (a.cost as number ?? Infinity) - (b.cost as number ?? Infinity)
+      || String(a.item).localeCompare(String(b.item)) || String(a.slot).localeCompare(String(b.slot)));
+    return { before: round(before), baseline, recommendations: recommendations.slice(0, limit), rejected };
+  }
+
   /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */
   private bases(p: ReturnType<Optimizer["prepare"]>, rw: Item, all = false): Row[] {
     const n = rw.runes!.length, ok = [...this.d.bases.values()].filter((b) => {
@@ -423,6 +556,7 @@ export class Optimizer {
     const speed = throughput(req, p.skill);
     const metric = speed?.dps ?? ((r: Result) => r.damage);
     const stock = req.inventory === undefined ? undefined : new Stock(req.inventory, this.items, n => this.runeNumber(n));
+    this.reserveMercenary(p, req, stock);
     const cands = this.candidates(p, req, stock);
     // Register all comparison stats and auras before binding the simulation.
     const swaps = upgrades && this.candidates(p, { ...req, locked: undefined }, stock);

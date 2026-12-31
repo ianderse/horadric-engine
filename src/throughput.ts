@@ -7,6 +7,33 @@ export interface Timing {
   breakpoints: { minimum: number; frames: number }[];
   hitsPerCycle?: number;
   hitChance?: number;
+  /** Hand configuration the profile was measured with (IAS only). */
+  context?: { weapon?: string; offhand?: string };
+}
+
+export interface Breakpoint { minimum: number; frames: number }
+
+/** Shared validation: first row at zero, strictly increasing integer
+ *  minimums, strictly decreasing positive integer frames. */
+export function validateBreakpoints(breakpoints: unknown): Breakpoint[] {
+  if (!Array.isArray(breakpoints) || breakpoints[0]?.minimum !== 0 || breakpoints.some((b, i) =>
+    !Number.isSafeInteger(b?.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 ||
+    (i > 0 && (b.minimum <= breakpoints[i - 1].minimum || b.frames >= breakpoints[i - 1].frames))))
+    throw new Error("Breakpoints must start at zero with increasing integer minimums and decreasing positive integer frames.");
+  return breakpoints as Breakpoint[];
+}
+
+/** The tier active at a stat value: greatest threshold at or below it.
+ *  `gap` is the distance to the next threshold, or null at the last tier. */
+export function tierAt(breakpoints: Breakpoint[], value: number) {
+  let i = 0;
+  while (i + 1 < breakpoints.length && value >= breakpoints[i + 1].minimum) i++;
+  const next = breakpoints[i + 1];
+  return {
+    index: i, minimum: breakpoints[i].minimum, frames: breakpoints[i].frames,
+    nextMinimum: next?.minimum ?? null, gap: next ? next.minimum - value : null,
+    last: !next,
+  };
 }
 
 // D2R reference only. https://d2algebra.com/breakpoints/sorceress/
@@ -33,24 +60,16 @@ export function throughput(req: Request, skill: Row) {
   }
   if (!Number.isFinite(hitsPerCycle) || hitsPerCycle <= 0 || !Number.isFinite(hitChance) || hitChance <= 0 || hitChance > 1)
     throw new Error("Use positive hitsPerCycle and hitChance in (0, 1].");
-  if (!Array.isArray(breakpoints) || breakpoints[0]?.minimum !== 0 || breakpoints.some((b, i) =>
-    !Number.isSafeInteger(b?.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 ||
-    (i > 0 && (b.minimum <= breakpoints[i-1].minimum || b.frames >= breakpoints[i-1].frames))))
-    throw new Error("Breakpoints must start at zero with increasing integer minimums and decreasing positive integer frames.");
-  const index = (r: Result) => {
-    let i = 0;
-    while (i + 1 < breakpoints.length && r.sheet[stat] >= breakpoints[i+1].minimum) i++;
-    return i;
-  };
-  const dps = (r: Result) => r.damage * 25 * hitsPerCycle * hitChance / breakpoints[index(r)].frames;
+  const rows = validateBreakpoints(breakpoints);
+  const dps = (r: Result) => r.damage * 25 * hitsPerCycle * hitChance / tierAt(rows, r.sheet[stat]).frames;
   return {
     column: stat === "ias" ? "item_fasterattackrate" : "item_fastercastrate",
     dps,
     report(r: Result) {
-      const i = index(r), frames = breakpoints[i].frames;
+      const tier = tierAt(rows, r.sheet[stat]);
       return { source: req.timing ? "User-supplied timing" : "D2R Sorceress estimate, unverified in Reimagined",
-        stat, frames, cyclesPerSecond: 25 / frames, hitsPerCycle, hitChance,
-        nextBreakpoint: breakpoints[i+1]?.minimum ?? null, expectedDps: Math.round(dps(r) * 10) / 10 };
+        stat, frames: tier.frames, cyclesPerSecond: 25 / tier.frames, hitsPerCycle, hitChance,
+        nextBreakpoint: tier.nextMinimum, expectedDps: Math.round(dps(r) * 10) / 10 };
     },
   };
 }

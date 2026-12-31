@@ -6,6 +6,12 @@ import {
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
 import { buildComparison } from "./compare.js";
 import { validateEdits } from "./itemedit.js";
+import {
+  addCopy, craftShortage, emptyStash, hasFinishedWord, importStash, inventoryFromStash,
+  newCopyId, removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
+} from "./stash.js";
+import { decodeD2s } from "./d2s.js";
+import { decodeShare, encodeShare, projectForShare, shareFileText, sharePreview } from "./share.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(
@@ -69,7 +75,8 @@ let cat,
   result,
   reservation,
   conflict,
-  manualError;
+  manualError,
+  mercenaryInfo;
 let lib,
   activeRecord = null,
   histories = new Map(),
@@ -79,6 +86,22 @@ let lib,
   conflictState = null,
   saveFailed = false,
   channel;
+let stashDoc = emptyStash(),
+  stashRevision = 0,
+  stashLoaded = false,
+  runewordCache = null;
+/** Attach the shared-stash snapshot when this build searches against it or
+ *  evaluates charm copies owned in the stash. */
+const withStash = (data) =>
+  data.ownership === "stash" || data.charms ? { ...data, stash: stashDoc, stashRevision } : data;
+async function persistStash(next) {
+  const saved = await lib.saveStash(next, stashRevision);
+  stashDoc = saved;
+  stashRevision = saved.revision;
+  stashLoaded = true;
+  channel?.postMessage({ type: "stash", revision: stashRevision });
+  return saved;
+}
 const historyFor = (id) => {
   let h = histories.get(id ?? "session");
   if (!h) histories.set(id ?? "session", (h = { undo: [], redo: [] }));
@@ -252,7 +275,8 @@ function settings() {
     select("difficulty", "Difficulty", ["normal", "nightmare", "hell"]) +
     `<label>Primary skill<select id="primary"><option value="">Choose skill</option>${cat.skills.map((s) => `<option value="${esc(s.id)}" ${s.id === d.skill ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
     <label>Optimize for<select id="objective"><option value="hit">Damage per hit</option><option value="dps" ${d.objective === "dps" ? "selected" : ""}>DPS</option></select></label>
-    <button id="options">Settings</button>`;
+    <label>Ownership<select id="ownership"><option value="unrestricted" ${!d.ownership || d.ownership === "unrestricted" ? "selected" : ""}>Unrestricted</option><option value="private" ${d.ownership === "private" ? "selected" : ""}>Private inventory</option><option value="stash" ${d.ownership === "stash" ? "selected" : ""}>Shared stash</option></select></label>
+    <button id="stash">Stash</button><button id="target">Target</button><button id="charms">Charms</button><button id="mercenary">Mercenary</button><button id="options">Settings</button>`;
 }
 function gear() {
   $("count").textContent = Object.keys(d.equipment).length + " / 10";
@@ -381,6 +405,39 @@ const labels = {
   mf: "Magic find",
   lightRes: "Lightning res",
 };
+const tierAt = (bps, value) => {
+  let i = 0;
+  while (i + 1 < bps.length && value >= bps[i + 1].minimum) i++;
+  const next = bps[i + 1];
+  return { index: i, minimum: bps[i].minimum, frames: bps[i].frames, nextMinimum: next?.minimum ?? null, gap: next ? next.minimum - value : null, last: !next };
+};
+function speedTiers() {
+  const sections = [];
+  const currentHands = { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" };
+  if (d.timing) {
+    const statKey = d.timing.stat === "fcr" ? "fcr" : "ias";
+    const current = result?.sheet[statKey];
+    const tier = current !== undefined ? tierAt(d.timing.breakpoints, current) : null;
+    const stale = d.timing.context && (d.timing.context.weapon !== currentHands.weapon || d.timing.context.offhand !== currentHands.offhand);
+    sections.push(`<h3>Speed tiers · ${d.timing.stat.toUpperCase()}${stale ? ' <span class="bad">hands changed — reconfirm</span>' : ""}</h3>
+      <p>${tier ? `Current ${current}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}% (gap ${tier.gap})`}` : "No current value."} · Source: ${esc(d.timing.source ?? "user-measured")}</p>
+      <label>What-if ${d.timing.stat.toUpperCase()}<input id="whatif-${d.timing.stat}" type="number" min="0" value="${current ?? 0}"></label> <span id="whatif-out"></span>
+      ${tier && !tier.last ? `<button data-set-tier="${d.timing.stat}">Set next tier (${tier.nextMinimum}%) as minimum</button>` : ""}
+      ${stale ? `<button data-confirm-hands>Confirm timing for current hands</button>` : ""}`);
+  }
+  if (d.recovery) {
+    const current = result?.sheet.fhr;
+    const tier = current !== undefined ? tierAt(d.recovery.breakpoints, current) : null;
+    sections.push(`<h3>Recovery tiers · FHR</h3>
+      <p>${tier ? `Current ${current}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}% (gap ${tier.gap})`}` : "No current value."} · Recovery never multiplies outgoing DPS. Source: ${esc(d.recovery.source ?? "user-measured")}</p>
+      <label>What-if FHR<input id="whatif-fhr" type="number" min="0" value="${current ?? 0}"></label> <span id="whatif-fhr-out"></span>
+      ${tier && !tier.last ? `<button data-set-tier="fhr">Set next tier (${tier.nextMinimum}%) as minimum</button>` : ""}`);
+  } else {
+    sections.push(`<h3>Recovery tiers · FHR</h3><p class="hint">No recovery profile: FHR is shown raw. Reimagined recovery frames are unverified, so no default curve is invented.</p>`);
+  }
+  sections.push(`<button id="edit-timing">Edit timing profiles</button>`);
+  return sections.join("");
+}
 function pointSummary() {
   const balance = total() - sum(d.ranks);
   $("priorities").innerHTML = Object.entries(d.keep)
@@ -394,10 +451,14 @@ function sheet() {
   pointSummary();
   $("damage").textContent = fmt(value(result)) + (d.objective === "hit" ? " per hit" : " DPS");
   $("stats").innerHTML =
+    (mercenaryInfo ? `<h3>Mercenary · ${esc(mercenaryInfo.hireling)} ${esc(mercenaryInfo.subtype)} · level ${mercenaryInfo.level}</h3>
+      <p>${esc(mercenaryInfo.skills.map((s) => `${s.name} ${s.level}${s.aura ? " (aura)" : ""}`).join(" · "))}</p>
+      <p>${mercenaryInfo.aurasApplied?.length ? "Hero auras applied: " + esc(mercenaryInfo.aurasApplied.map((a) => `${a.skill} ${a.level}`).join(", ")) : "No hero-affecting auras applied."}${mercenaryInfo.aurasSuppressed?.length ? ` Suppressed (already on hero gear): ${esc(mercenaryInfo.aurasSuppressed.join(", "))}` : ""}</p>` : "") +
     `<div class="readout"><small>${d.objective === "hit" ? "Average damage per hit" : "Expected DPS"}</small><strong>${fmt(value(result))}</strong><span>${esc(showName(d.skill))} ${result ? " · Rank " + result.skillLevel : ""}</span></div>` +
     (result?.throughput
       ? `<p>${result.throughput.frames} frames · Next threshold ${result.throughput.nextBreakpoint ?? "—"}%<br>${esc(result.throughput.source)}</p>`
       : "") +
+    speedTiers() +
     (result?.trace
       ? `<h3>Damage breakdown</h3>
       <table><thead><tr><th>Element</th><th>Range</th><th>Resistance</th><th>Expected</th></tr></thead><tbody>
@@ -420,6 +481,86 @@ function sheet() {
       .join("") +
     `<p class="hint">${esc(result?.caveats.join(" ") || "Complete your draft to see the sheet.")}</p>`;
   $("optimize").disabled = !d.skill || !!conflict;
+  for (const stat of ["fcr", "ias", "fhr"]) {
+    const input = $(`whatif-${stat}`);
+    if (!input) continue;
+    const bps = stat === "fhr" ? d.recovery?.breakpoints : d.timing?.stat === stat ? d.timing.breakpoints : undefined;
+    if (!bps) continue;
+    input.oninput = () => {
+      const tier = tierAt(bps, +input.value);
+      $(`whatif-${stat}-out`).textContent = `${+input.value}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}%`}`;
+    };
+  }
+  document.querySelectorAll("[data-set-tier]").forEach((b) => {
+    b.onclick = () => {
+      const stat = b.dataset.setTier;
+      const bps = stat === "fhr" ? d.recovery?.breakpoints : d.timing?.breakpoints;
+      const current = result?.sheet[stat];
+      if (!bps || current === undefined) return;
+      const tier = tierAt(bps, current);
+      if (tier.last) return;
+      const key = stat === "fcr" ? "item_fastercastrate" : stat === "ias" ? "item_fasterattackrate" : "item_fasterhitanimation";
+      const next = structuredClone(d);
+      next.constraints = { ...next.constraints, [key]: Math.max(next.constraints[key] ?? 0, tier.nextMinimum) };
+      commit(next);
+    };
+  });
+  const confirmHands = document.querySelector("[data-confirm-hands]");
+  if (confirmHands) confirmHands.onclick = () => {
+    const next = structuredClone(d);
+    next.timing.context = { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" };
+    commit(next);
+  };
+  $("edit-timing").onclick = showTiming;
+}
+async function showTiming() {
+  const rows = (bps) => (bps ?? []).map((b, i) => `<tr><td><input data-min="${i}" type="number" value="${b.minimum}"></td><td><input data-frames="${i}" type="number" value="${b.frames}"></td></tr>`).join("");
+  open("Timing profiles", `
+    <p class="hint">Measured profiles only. Rows must start at zero with increasing integer minimums and decreasing positive integer frames. Recovery frames never change outgoing DPS. Saving an invalid profile keeps the current one.</p>
+    <fieldset><legend>Attack / cast timing (${d.timing ? esc(d.timing.stat.toUpperCase()) : "none set"})</legend>
+      <label>Stat<select id="tm-stat"><option value="fcr" ${d.timing?.stat === "fcr" ? "selected" : ""}>FCR</option><option value="ias" ${d.timing?.stat === "ias" ? "selected" : ""}>IAS</option></select></label>
+      <label>Source<input id="tm-source" value="${esc(d.timing?.source ?? "user-measured")}"></label>
+      <label>Cycle hits<input id="tm-hits" type="number" step="any" value="${d.timing?.hitsPerCycle ?? ""}"></label>
+      <label>Hit chance<input id="tm-chance" type="number" step="any" min="0" max="1" value="${d.timing?.hitChance ?? ""}"></label>
+      <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="tm-rows">${rows(d.timing?.breakpoints)}</tbody></table>
+      <button id="tm-add">Add row</button>
+    </fieldset>
+    <fieldset><legend>Recovery (FHR)</legend>
+      <label>Source<input id="rc-source" value="${esc(d.recovery?.source ?? "user-measured")}"></label>
+      <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="rc-rows">${rows(d.recovery?.breakpoints)}</tbody></table>
+      <button id="rc-add">Add row</button>
+    </fieldset>
+    <p id="tm-msg" role="status"></p>
+    <div class="actions sticky"><button id="tm-cancel">Cancel</button><button id="tm-save" class="gold">Save profiles</button></div>`);
+  const readRows = (prefix) => [...document.querySelectorAll(`#${prefix}-rows tr`)].map((tr) => ({
+    minimum: +tr.querySelector(`[data-min]`).value, frames: +tr.querySelector(`[data-frames]`).value,
+  }));
+  const validate = (bps) => {
+    if (!Array.isArray(bps) || bps[0]?.minimum !== 0 || bps.some((b, i) => !Number.isSafeInteger(b.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 || (i > 0 && (b.minimum <= bps[i - 1].minimum || b.frames >= bps[i - 1].frames))))
+      throw new Error("Rows must start at zero with increasing integer minimums and decreasing positive integer frames.");
+  };
+  $("tm-add").onclick = () => { $("tm-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
+  $("rc-add").onclick = () => { $("rc-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
+  $("tm-cancel").onclick = () => $("modal").close();
+  $("tm-save").onclick = () => {
+    try {
+      const timingBps = readRows("tm");
+      const recoveryBps = readRows("rc");
+      validate(timingBps);
+      if (recoveryBps.length) validate(recoveryBps);
+      const next = structuredClone(d);
+      next.timing = {
+        stat: $("tm-stat").value, breakpoints: timingBps, source: $("tm-source").value || "user-measured",
+        ...( $("tm-hits").value !== "" ? { hitsPerCycle: +$("tm-hits").value } : {}),
+        ...( $("tm-chance").value !== "" ? { hitChance: +$("tm-chance").value } : {}),
+        ...( $("tm-stat").value === "ias" ? { context: { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" } } : {}),
+      };
+      if (recoveryBps.length) next.recovery = { breakpoints: recoveryBps, source: $("rc-source").value || "user-measured" };
+      else delete next.recovery;
+      $("modal").close();
+      commit(next);
+    } catch (e) { $("tm-msg").textContent = e.message; $("tm-msg").classList.add("bad"); }
+  };
 }
 function stop() {
   search?.abort();
@@ -486,12 +627,13 @@ async function refresh(reload = false, pointsOnly = false) {
   $("stats").setAttribute("aria-busy", "true");
   timer = setTimeout(async () => {
     try {
-      const a = await post("inspect", d);
+      const a = await post("inspect", withStash(d));
       if (v !== version) return;
       result = a.result;
       reservation = a.reservation;
       conflict = a.conflict;
       manualError = a.error;
+      mercenaryInfo = a.mercenary;
       const msg = [...new Set([conflict, manualError, ...(result?.unmet || [])].filter(Boolean))].join(" · ");
       if (!search) status(msg, !!msg);
       sheet();
@@ -811,6 +953,10 @@ function compare(a) {
   $("discard").onclick = () => $("modal").close();
   $("apply").onclick = () => {
     if (preview !== a || a.status !== "ready") return;
+    if (a.stashRevision !== undefined && d.ownership === "stash" && a.stashRevision !== stashRevision) {
+      status("The shared stash changed after this search. Run Optimize again before applying.", true);
+      return;
+    }
     $("modal").close();
     commit(a.next);
   };
@@ -827,7 +973,7 @@ async function optimize() {
   $("optimize").textContent = "Cancel";
   status("Searching gear and skill allocations…");
   try {
-    const a = await post("optimize", d, control.signal);
+    const a = await post("optimize", withStash(d), control.signal);
     if (current !== version || search !== control) return;
     if (a.error) throw Error(a.error);
     if (a.status === "unchanged") status("No better feasible build found. Your draft is unchanged.");
@@ -866,8 +1012,10 @@ async function showLibrary() {
     `<p class="hint">Stored only in this browser and origin. Export a JSON file for a portable backup. ${conflictState ? '<span class="bad">A conflict is pending: your local edits are kept. Save as to keep both copies.</span>' : ""}</p>
     <form id="saveas"><input name="name" placeholder="Name for this build" value="${esc(activeRecord?.name ?? "")}" aria-label="Build name"><button class="gold">Save as</button></form>
     <label class="import">Import JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
+    <label class="import">Import offline save (.d2s)<input id="d2s-file" type="file" accept=".d2s" hidden></label>
     <form id="charimport"><label>Character URL<input id="char-url" placeholder="d2r-reimagined.com/characters/…" aria-label="Character URL or id"></label><button>Import character</button></form>
     <p id="char-report" aria-live="polite"></p>
+    <p id="d2s-report" role="status"></p>
     <div id="library-list">${records.map(row).join("") || "<p>No saved builds yet.</p>"}</div>`,
   );
   let pendingImport = null;
@@ -916,6 +1064,20 @@ async function showLibrary() {
     const file = e.target.files[0];
     if (file) await importFile(file);
     $("modal").close();
+  };
+  $("d2s-file").onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const report = $("d2s-report");
+    try {
+      const preview = decodeD2s(new Uint8Array(await file.arrayBuffer()));
+      report.textContent = `Decoded ${preview.version} save. Review the preview before creating a build.`;
+    } catch (err) {
+      // No verified profile yet: refuse safely, write nothing.
+      report.textContent = `Offline import unavailable: ${err.message} No build, stash or draft was changed.`;
+      report.classList.add("bad");
+    }
   };
   $("library-list").onclick = async (e) => {
     const b = e.target.closest("button");
@@ -1090,11 +1252,529 @@ async function compareBuilds() {
   $("cmp-close").onclick = () => $("modal").close();
   void evaluate();
 }
+async function showShare() {
+  const preview = sharePreview(d);
+  open("Share build", `
+    <p class="hint">Recipients decode locally in their own planner. The payload is readable by anyone who sees the link; browser history may keep it. Ownership limits are removed, so recipients search unrestricted.</p>
+    <p><strong>Included:</strong> ${esc(preview.included.join(" · "))}</p>
+    <p><strong>Excluded:</strong> ${esc(preview.excluded.join(" · "))}</p>
+    ${preview.ownershipRemoved ? `<p class="bad">This build has ownership restrictions. The shared copy drops them.</p>` : ""}
+    <form id="share-form"><label>Public label (optional)<input id="share-label" placeholder="e.g. Hell Fire Ball"></label><button class="gold">Create link</button></form>
+    <p id="share-out" role="status"></p>
+    <div class="actions"><button id="share-download">Download sanitized file</button><button id="share-open">Open a shared build…</button></div>
+    <div id="shared-list"></div>`);
+  const renderShared = async () => {
+    const entries = await lib.allNamed("shared").catch(() => []);
+    $("shared-list").innerHTML = entries.length ? `<h3>Received builds</h3>` + entries.map((e) => `<div class="library-row"><div><strong>${esc(e.label || "Shared build")}</strong> <small>${esc(e.draft?.class ?? "")} · level ${e.draft?.level ?? "?"}${e.dataRevision ? " · data " + esc(e.dataRevision) : ""}</small></div>
+      <div class="actions"><button data-shared-open="${esc(e.key)}">Preview</button><button data-shared-fork="${esc(e.key)}">Fork</button><button data-shared-delete="${esc(e.key)}">Delete</button></div></div>`).join("") : "";
+    $("shared-list").onclick = async (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      const entry = entries.find((x) => x.key === (b.dataset.sharedOpen || b.dataset.sharedFork || b.dataset.sharedDelete));
+      if (!entry) return;
+      if (b.dataset.sharedOpen) showSharedPreview(entry);
+      if (b.dataset.sharedDelete) {
+        if (!confirm(`Remove “${entry.label || "Shared build"}” from the local collection? Forks you made are unaffected.`)) return;
+        await lib.removeNamed("shared", entry.key);
+        renderShared();
+      }
+      if (b.dataset.sharedFork) {
+        if (!(await flushSave())) { status("Your current edits could not be saved, so the fork was not created.", true); return; }
+        const created = await lib.create(newRecord(entry.label || "Shared build", entry.draft));
+        await switchTo(created);
+        $("modal").close();
+        status(`Forked “${displayName(created)}”.`);
+      }
+    };
+  };
+  $("share-form").onsubmit = (e) => {
+    e.preventDefault();
+    const label = $("share-label").value.trim() || undefined;
+    const payload = projectForShare(d, { label });
+    try {
+      const code = encodeShare(payload);
+      $("share-out").innerHTML = `<p>Link (fragment only — nothing is sent anywhere):</p><p><code>${esc(location.origin + location.pathname + "#share=" + code)}</code></p>
+        <p><button id="share-copy">Copy code</button></p>`;
+      $("share-copy").onclick = async () => { await navigator.clipboard.writeText(code); $("share-copy").textContent = "Copied"; };
+    } catch (err) {
+      $("share-out").innerHTML = `<p class="bad">${esc(err.message)}</p><p>Use the sanitized file instead — it contains the same public projection.</p>`;
+    }
+  };
+  $("share-download").onclick = () => {
+    download("horadric-shared-build.json", shareFileText(projectForShare(d, { label: $("share-label")?.value.trim() || undefined })));
+  };
+  $("share-open").onclick = () => showSharedImport();
+  await renderShared();
+}
+
+function showSharedPreview(entry) {
+  open("Shared build (read-only)", `
+    <p class="hint">Received content is untrusted. Scores are recomputed locally; nothing was saved. <strong>${esc(entry.label || "Shared build")}</strong> · ${esc(entry.draft.class)} · level ${entry.draft.level}${entry.dataRevision ? ` · sender data revision ${esc(entry.dataRevision)}` : ""} · Ownership limits removed.</p>
+    <p>Primary: ${esc(entry.draft.skill || "unset")} · Difficulty: ${esc(entry.draft.difficulty)} · Ranks: ${esc(Object.entries(entry.draft.ranks ?? {}).map(([k, v]) => `${k} ${v}`).join(", ") || "none")}</p>
+    <p>Gear: ${esc(Object.entries(entry.draft.equipment ?? {}).map(([s, eq]) => `${s}: ${eq.id} (${eq.base})`).join(" · ") || "empty")}</p>
+    <div class="actions sticky"><button id="shared-close">Close without saving</button><button id="shared-fork" class="gold">Fork editable copy</button></div>`);
+  $("shared-close").onclick = () => $("modal").close();
+  $("shared-fork").onclick = async () => {
+    if (!(await flushSave())) { status("Your current edits could not be saved, so the fork was not created.", true); return; }
+    const created = await lib.create(newRecord(entry.label || "Shared build", entry.draft));
+    await switchTo(created);
+    $("modal").close();
+    status(`Forked “${displayName(created)}”.`);
+  };
+}
+
+async function showSharedImport() {
+  open("Open a shared build", `
+    <p class="hint">Paste a link or code from another planner, or choose a sanitized file. Decoding is local and bounded; nothing is fetched and existing drafts are never overwritten.</p>
+    <form id="shared-paste"><label>Shared link or code<textarea id="shared-text" rows="3" placeholder="…#share=…"></textarea></label><button>Open preview</button></form>
+    <label class="import">Shared-build file<input id="shared-file" type="file" accept="application/json,.json" hidden></label>
+    <p id="shared-msg" role="status"></p>`);
+  const openDecoded = async (decoded) => {
+    const key = "shared-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    await lib.putNamed("shared", { key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
+    showSharedPreview({ key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
+  };
+  $("shared-paste").onsubmit = async (e) => {
+    e.preventDefault();
+    try { await openDecoded(decodeShare($("shared-text").value)); }
+    catch (err) { $("shared-msg").textContent = err.message; $("shared-msg").classList.add("bad"); }
+  };
+  $("shared-file").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try { await openDecoded(decodeShare(await file.text())); }
+    catch (err) { $("shared-msg").textContent = err.message; $("shared-msg").classList.add("bad"); }
+  };
+}
+
+async function showMercenary() {
+  let variants = [];
+  try { variants = await post("mercenaries", {}); } catch { variants = []; }
+  const m = d.mercenary ?? { level: Math.max(1, d.level - 5) };
+  const gearOptions = (slot) => (cat.gear[slot] ?? []).map((g) => `<option value="${esc(g.id)}|${esc(g.base)}" ${m.gear?.[slot]?.id === g.id && m.gear?.[slot]?.base === g.base ? "selected" : ""}>${esc(g.name)} · ${esc(g.label)}</option>`).join("");
+  open("Mercenary", `
+    <p class="hint">Hirelings use their own attributes and subtype rules, separate from hero rules. Fixed hireling gear is reserved from shared stock before hero searches. Aura effects use the same modeled path as gear auras; unmodeled auras are listed but not scored.</p>
+    <form id="merc-form">
+      <label>Variant<select id="merc-variant">${variants.map((v) => `<option value="${esc(v.id)}" ${m.variant === v.id ? "selected" : ""}>${esc(v.hireling)} · ${esc(v.subtype)} (Act ${v.act}, ${esc(title(["normal", "nightmare", "hell"][v.difficulty - 1] ?? ""))})</option>`).join("")}</select></label>
+      <label>Level<input id="merc-level" type="number" min="1" max="99" value="${m.level}"></label>
+      <label>Weapon<select id="merc-weapon"><option value="">None</option>${gearOptions("weapon")}</select></label>
+      <label>Helm<select id="merc-helm"><option value="">None</option>${gearOptions("helm")}</select></label>
+      <label>Armor<select id="merc-armor"><option value="">None</option>${gearOptions("armor")}</select></label>
+      <label>Hireling effects on<input id="merc-effects" type="checkbox" ${m.effectsEnabled !== false ? "checked" : ""}></label>
+      <div class="actions sticky"><button id="merc-dismiss" type="button">Dismiss</button><button class="gold">Hire</button></div>
+    </form>
+    <p id="merc-msg" role="status"></p>`);
+  $("merc-dismiss").onclick = () => {
+    if (!confirm("Dismiss the mercenary? Gear reservations and effects leave with them.")) return;
+    const next = structuredClone(d);
+    delete next.mercenary;
+    $("modal").close();
+    commit(next);
+  };
+  $("merc-form").onsubmit = (e) => {
+    e.preventDefault();
+    const pick = (id) => {
+      const v = $(id).value;
+      return v ? { id: v.split("|")[0], base: v.split("|")[1] } : undefined;
+    };
+    const gear = {};
+    for (const slot of ["weapon", "helm", "armor"]) {
+      const entry = pick("merc-" + slot);
+      if (entry) gear[slot] = entry;
+    }
+    const next = structuredClone(d);
+    next.mercenary = {
+      variant: $("merc-variant").value,
+      level: Math.max(1, Math.min(99, Math.trunc(+$("merc-level").value))),
+      gear, effectsEnabled: $("merc-effects").checked,
+    };
+    $("modal").close();
+    commit(next);
+  };
+}
+
+async function showCharms() {
+  const grid = d.charms?.grid ?? { width: 10, height: 8 };
+  let working = structuredClone(d.charms ?? { grid, placements: [], verified: false });
+  const copies = stashDoc.copies.filter((c) => c.kind === "charm");
+  const render = () => {
+    const placed = new Map();
+    for (const p of working.placements) placed.set(`${p.x},${p.y}`, p);
+    $("content").innerHTML = `
+    <p class="hint">Hero grid ${grid.width}×${grid.height} from the inventory table. Footprints come from the misc table (Small 1×1, Large 1×2, Grand 1×3). Activation region is unverified in Reimagined${working.verified ? "" : " — this layout is marked unverified"}. Supported mods apply once; unknown stats are disclosed, never invented.</p>
+    <label>Place charm<select id="charm-pick"><option value="">Select an owned charm copy…</option>${copies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.code ?? "?")})${working.placements.some((p) => p.copyId === c.id) ? " — placed" : ""}</option>`).join("")}</select></label>
+    <div id="charm-grid" role="grid" aria-label="Charm grid">${Array.from({ length: grid.height }, (_, y) => Array.from({ length: grid.width }, (_, x) => {
+      const p = placed.get(`${x},${y}`);
+      return `<button role="gridcell" data-cell="${x},${y}" aria-label="${x},${y}${p ? " — " + esc(p.copyId) : ""}" class="${p ? "filled" : ""}">${p ? "◆" : ""}</button>`;
+    }).join("")).join("")}</div>
+    <div id="charm-list">${working.placements.map((p) => `<div class="library-row"><div><strong>${esc(p.copyId)}</strong> <small>${esc(p.code)} · ${p.x},${p.y}${p.locked ? " · locked" : ""}</small></div>
+      <div class="actions"><button data-lock="${esc(p.copyId)}">${p.locked ? "Unlock" : "Lock"}</button><button data-remove="${esc(p.copyId)}">Remove</button></div></div>`).join("") || "<p>No placements yet.</p>"}</div>
+    <p id="charm-msg" role="status"></p>
+    <div class="actions sticky"><button id="charm-search">Search better layout</button><button id="charm-apply" class="gold">Apply layout</button></div>`;
+    $("charm-grid").onclick = (e) => {
+      const cell = e.target.closest("button[data-cell]");
+      if (!cell) return;
+      const [x, y] = cell.dataset.cell.split(",").map(Number);
+      const pick = $("charm-pick").value;
+      const existing = working.placements.find((p) => p.x === x && p.y === y);
+      if (existing && !pick) {
+        working.placements = working.placements.filter((p) => p.copyId !== existing.copyId);
+        render();
+        return;
+      }
+      if (!pick) { $("charm-msg").textContent = "Select a charm copy first, then click a cell."; return; }
+      const copy = copies.find((c) => c.id === pick);
+      if (!copy) return;
+      working.placements = [...working.placements.filter((p) => p.copyId !== pick), { copyId: pick, code: copy.code ?? copy.name, x, y }];
+      render();
+    };
+    $("charm-list").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.remove) working.placements = working.placements.filter((p) => p.copyId !== b.dataset.remove);
+      if (b.dataset.lock) {
+        const p = working.placements.find((x) => x.copyId === b.dataset.lock);
+        if (p) p.locked = !p.locked;
+      }
+      render();
+    };
+    $("charm-apply").onclick = () => {
+      const next = structuredClone(d);
+      next.charms = structuredClone(working);
+      $("modal").close();
+      commit(next);
+    };
+    $("charm-search").onclick = async () => {
+      $("charm-msg").textContent = "Searching layouts…";
+      try {
+        const answer = await post("charms", { draft: withStash({ ...d, charms: structuredClone(working) }) });
+        if (answer.error) throw Error(answer.error);
+        if (answer.token?.stashRevision !== undefined && answer.token.stashRevision !== stashRevision) {
+          $("charm-msg").textContent = "The stash changed during search. Search again.";
+          return;
+        }
+        working = answer.layout;
+        $("charm-msg").textContent = `Best layout found (score ${fmt(answer.score)}, ${answer.work} layouts tried${answer.truncated ? ", truncated at the work limit" : ""}). Apply to keep it.`;
+        render();
+      } catch (err) { $("charm-msg").textContent = err.message; $("charm-msg").classList.add("bad"); }
+    };
+  };
+  open("Charms", "");
+  render();
+}
+
+async function showTarget() {
+  const current = d.target ?? { kind: d.monsterId ? "monster" : "average", ...(d.monsterId ? { id: d.monsterId } : {}), difficulty: d.difficulty, ...(d.enemyResist ? { enemyResist: d.enemyResist } : {}), ...(d.versus ? { versus: d.versus } : {}), ...(d.sundered !== undefined ? { sundered: d.sundered } : {}) };
+  let working = structuredClone(current);
+  const elems = [["all", "All"], ["phys", "Physical"], ["fire", "Fire"], ["cold", "Cold"], ["ltng", "Lightning"], ["pois", "Poison"], ["mag", "Magic"]];
+  const render = async () => {
+    const presets = await lib.allNamed("presets").catch(() => []);
+    $("content").innerHTML = `
+    <p class="hint">One encounter at a time. Blank means no override (distinct from zero). Applying a preset replaces the whole target context in one undoable edit. Enemy resistance is what the target has; your hero resistance is on the sheet.</p>
+    <form id="target-form">
+      <label>Difficulty<select id="t-difficulty">${["normal", "nightmare", "hell"].map((x) => `<option value="${x}" ${working.difficulty === x ? "selected" : ""}>${esc(title(x))}</option>`).join("")}</select></label>
+      <label>Monster search<input id="t-q" type="search" placeholder="Name or id"></label>
+      <div id="t-results"></div>
+      <fieldset><legend>Resistance overrides (blank = none)</legend>
+        ${elems.map(([k, label]) => `<label>${label}<input data-elem="${k}" type="number" min="-100" max="100" value="${working.enemyResist?.[k] ?? ""}"></label>`).join("")}
+      </fieldset>
+      <label>Enemy type<select id="t-versus"><option value="">None</option><option value="demon" ${working.versus === "demon" ? "selected" : ""}>Demon</option><option value="undead" ${working.versus === "undead" ? "selected" : ""}>Undead</option></select></label>
+      <label>Sundered<input id="t-sundered" type="checkbox" ${working.sundered ? "checked" : ""}></label>
+      <div class="actions sticky"><button id="t-average" type="button">Use average enemy</button><button class="gold">Apply target</button></div>
+    </form>
+    <p id="t-preview" role="status"></p>
+    <fieldset><legend>Saved encounters</legend>
+      <form id="t-save-preset"><label>Name<input id="t-preset-name" placeholder="e.g. Hell Baal"></label><button>Save preset</button></form>
+      ${presets.map((p) => `<div class="library-row"><div><strong>${esc(p.name)}</strong> <small>${esc(p.target?.kind ?? "")}${p.target?.id ? " · " + esc(p.target.id) : ""} · ${esc(p.target?.difficulty ?? "")}</small></div>
+        <div class="actions"><button data-preset-apply="${esc(p.key)}">Apply</button><button data-preset-rename="${esc(p.key)}">Rename</button><button data-preset-duplicate="${esc(p.key)}">Duplicate</button><button data-preset-delete="${esc(p.key)}">Delete</button></div></div>`).join("") || "<p>No saved encounters.</p>"}
+    </fieldset>`;
+    const preview = async () => {
+      try {
+        const a = await post("target-preview", { target: working, difficulty: working.difficulty });
+        $("t-preview").textContent = `${a.name} (${a.difficulty}) · ${Object.entries(a.resists).map(([k, v]) => `${k} ${v}`).join(", ")}${a.steps.length ? " · overrides: " + a.steps.map((s) => `${s.element} ${s.from}→${s.to}`).join(", ") : ""}`;
+      } catch (e) { $("t-preview").textContent = e.message; $("t-preview").classList.add("bad"); }
+    };
+    const search = async () => {
+      const q = $("t-q").value.trim();
+      try {
+        const hits = await post("monsters", { difficulty: working.difficulty, query: q || undefined, limit: 20 });
+        $("t-results").innerHTML = hits.map((m) => `<button type="button" data-monster="${esc(m.id)}">${esc(m.name)} <small>· ${esc(m.id)} · level ${m.level} · fire ${m.resists.fire}, cold ${m.resists.cold}, ltng ${m.resists.ltng}</small></button>`).join("") || "<p>No matches.</p>";
+        $("t-results").onclick = (e) => {
+          const id = e.target.closest("button")?.dataset.monster;
+          if (id) { working = { ...working, kind: "monster", id }; render(); }
+        };
+      } catch (e) { $("t-results").textContent = e.message; }
+    };
+    $("t-q").oninput = search;
+    $("t-difficulty").onchange = (e) => { working.difficulty = e.target.value; search(); preview(); };
+    $("t-average").onclick = () => { working = { ...working, kind: "average", id: undefined }; render(); };
+    document.querySelectorAll("[data-elem]").forEach((input) => {
+      input.onchange = () => {
+        working.enemyResist ??= {};
+        if (input.value === "") delete working.enemyResist[input.dataset.elem];
+        else working.enemyResist[input.dataset.elem] = +input.value;
+        if (!Object.keys(working.enemyResist).length) delete working.enemyResist;
+        preview();
+      };
+    });
+    $("t-versus").onchange = (e) => { working.versus = e.target.value || undefined; preview(); };
+    $("t-sundered").onchange = (e) => { working.sundered = e.target.checked; preview(); };
+    $("target-form").onsubmit = (e) => {
+      e.preventDefault();
+      // Full replacement: stale monster, overrides and enemy type never survive.
+      const next = structuredClone(d);
+      next.target = structuredClone(working);
+      delete next.monster; delete next.monsterId; delete next.enemyResist; delete next.versus; delete next.sundered;
+      if (working.difficulty) next.difficulty = working.difficulty;
+      $("modal").close();
+      commit(next);
+    };
+    $("t-save-preset").onsubmit = async (e) => {
+      e.preventDefault();
+      const nameValue = $("t-preset-name").value.trim();
+      if (!nameValue) return;
+      await lib.putNamed("presets", { key: "preset-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8), name: nameValue, target: structuredClone(working) });
+      render();
+    };
+    document.querySelectorAll("[data-preset-apply]").forEach((b) => {
+      b.onclick = () => {
+        const p = presets.find((x) => x.key === b.dataset.presetApply);
+        if (!p) return;
+        const next = structuredClone(d);
+        next.target = structuredClone(p.target);
+        delete next.monster; delete next.monsterId; delete next.enemyResist; delete next.versus; delete next.sundered;
+        if (p.target.difficulty) next.difficulty = p.target.difficulty;
+        $("modal").close();
+        commit(next);
+      };
+    });
+    document.querySelectorAll("[data-preset-rename]").forEach((b) => {
+      b.onclick = async () => {
+        const p = presets.find((x) => x.key === b.dataset.presetRename);
+        const nameValue = prompt("Name for this encounter", p?.name ?? "");
+        if (nameValue === null || !p) return;
+        await lib.putNamed("presets", { ...p, name: nameValue.trim() }, p.revision);
+        render();
+      };
+    });
+    document.querySelectorAll("[data-preset-duplicate]").forEach((b) => {
+      b.onclick = async () => {
+        const p = presets.find((x) => x.key === b.dataset.presetDuplicate);
+        if (!p) return;
+        await lib.putNamed("presets", { key: "preset-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8), name: p.name + " copy", target: structuredClone(p.target) });
+        render();
+      };
+    });
+    document.querySelectorAll("[data-preset-delete]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Delete this saved encounter? Builds using it keep their own copy.")) return;
+        await lib.removeNamed("presets", b.dataset.presetDelete);
+        render();
+      };
+    });
+    await search();
+    await preview();
+  };
+  open("Target encounter", "");
+  await render();
+}
+
+async function showUpgrades() {
+  let token = null;
+  const render = (a) => {
+    const rows = (a?.recommendations ?? []).map((r, i) => `<tr>
+      <th>${esc(slotNames[r.slot])}</th><td>${esc(r.item)} · ${esc(r.base)}</td>
+      <td>${r.gain >= 0 ? "+" : ""}${fmt(r.gain)}${r.percent !== null ? ` (${fmt(r.percent)}%)` : " (no baseline)"}</td>
+      <td>${esc(r.source)}${r.cost !== null ? " · " + esc(String(r.cost)) : ""}${r.missing?.length ? " · missing " + esc(r.missing.join(" + ")) : ""}</td>
+      <td>${esc(Object.entries(r.sheetChanges ?? {}).map(([k, v]) => `${k} ${v >= 0 ? "+" : ""}${fmt(v)}`).join(", "))}</td>
+      <td><button data-apply="${i}">Apply</button></td></tr>`).join("");
+    $("content").innerHTML = `
+    <p class="hint">One replacement at a time against your exact loadout, hard points and target. Locked slots and fixed IAS hands are excluded. Prices use your own units; a budget excludes unpriced options.</p>
+    <form id="upg-filters">
+      <label>Slot<select id="upg-slot"><option value="">All slots</option>${slots.map((s) => `<option value="${s}">${esc(slotNames[s])}</option>`).join("")}</select></label>
+      <label>Source<select id="upg-source"><option value="all">Owned or catalog</option><option value="owned">Owned only</option><option value="catalog">Catalog only</option></select></label>
+      <label>Budget<input id="upg-budget" type="number" min="0" placeholder="none"></label>
+      <label>Limit<input id="upg-limit" type="number" min="1" max="50" value="10"></label>
+      <button>Search upgrades</button>
+    </form>
+    <p id="upg-msg" role="status">${a ? (a.recommendations.length ? "" : "No improvement found within the tested scope.") : "Choose filters and search."}</p>
+    ${a?.rejected?.length ? `<p class="hint">Excluded as infeasible: ${esc(a.rejected.map((r) => `${r.item} (${r.reason})`).join(" · "))}</p>` : ""}
+    <table><thead><tr><th>Slot</th><th>Item</th><th>Gain</th><th>Source</th><th>Sheet changes</th><th></th></tr></thead><tbody>${rows || "<tr><td colspan='6'>No results yet.</td></tr>"}</tbody></table>`;
+    $("upg-filters").onsubmit = async (e) => {
+      e.preventDefault();
+      $("upg-msg").textContent = "Searching…";
+      try {
+        const q = { draft: withStash(d) };
+        if ($("upg-slot").value) q.slots = [$("upg-slot").value];
+        q.source = $("upg-source").value;
+        if ($("upg-budget").value !== "") q.budget = +$("upg-budget").value;
+        q.limit = Math.max(1, Math.min(50, +$("upg-limit").value || 10));
+        const answer = await post("upgrades", q);
+        if (answer.error) throw Error(answer.error);
+        token = answer.token;
+        render(answer);
+      } catch (err) { $("upg-msg").textContent = err.message; $("upg-msg").classList.add("bad"); }
+    };
+    document.querySelectorAll("[data-apply]").forEach((btn) => {
+      btn.onclick = () => {
+        const rec = a.recommendations[+btn.dataset.apply];
+        if (!rec || !token) return;
+        const signature = JSON.stringify([d.class, d.level, d.difficulty, d.skill, d.monsterId, d.target, d.objective, d.constraints]);
+        if (token.signature !== signature || (d.ownership === "stash" && token.stashRevision !== stashRevision)) {
+          $("upg-msg").textContent = "Your inputs changed after this search. Search again before applying.";
+          $("upg-msg").classList.add("bad");
+          return;
+        }
+        if (rec.source === "catalog" && d.ownership && d.ownership !== "unrestricted") {
+          if (!confirm(`${rec.item} is not in your owned stock. Switch this build to Unrestricted ownership and apply?`)) return;
+        }
+        const next = structuredClone(d);
+        next.equipment[rec.slot] = rec.exact;
+        if (rec.source === "catalog" && d.ownership && d.ownership !== "unrestricted") next.ownership = "unrestricted";
+        $("modal").close();
+        commit(next);
+        status(`Applied ${rec.item} to ${slotNames[rec.slot]}. Undo restores the previous exact gear.`);
+      };
+    });
+  };
+  open("Upgrades", "");
+  render(null);
+}
+
+async function showStash() {
+  if (!runewordCache) {
+    try { runewordCache = await post("runewords", {}); } catch { runewordCache = []; }
+  }
+  let draftStash = structuredClone(stashDoc);
+  const gearItems = [];
+  const seen = new Set();
+  for (const slot of slots) for (const g of cat.gear[slot] ?? []) {
+    const key = g.id + "|" + g.base;
+    if (!seen.has(key)) { seen.add(key); gearItems.push(g); }
+  }
+  const runeFillers = (cat.fillers ?? []).filter((f) => /^r\d\d$/.test(f.code));
+  const render = () => {
+    const q = ($("stash-q")?.value ?? "").toLowerCase();
+    const copies = draftStash.copies.filter((c) => !q || c.name.toLowerCase().includes(q) || (c.base ?? "").toLowerCase().includes(q));
+    $("content").innerHTML = `
+    <p class="hint">One shared stash for this browser origin. Builds in <strong>Shared stash</strong> mode search only these copies and loose stock. A build's private inventory is separate. Installed fillers belong to their copy and never count as loose runes.</p>
+    <p id="stash-msg" role="status"></p>
+    <label>Search copies<input id="stash-q" type="search" value="${esc(q)}" placeholder="Name or base"></label>
+    <div id="stash-copies">${copies.map((c) => `<div class="library-row"><div><strong>${esc(c.name)}</strong> <small>${esc(c.kind)}${c.base ? " · " + esc(c.base) : ""}${c.fillers?.length ? " · " + esc(c.fillers.map((f) => f ?? "empty").join(", ")) : ""}${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</small></div>
+      <div class="actions"><button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
+    <form id="add-item"><label>Add item copy<select id="add-item-sel">${gearItems.map((g) => `<option value="${esc(g.id)}|${esc(g.base)}">${esc(g.name)} · ${esc(g.label)}</option>`).join("")}</select></label><button>Add</button></form>
+    <form id="add-word"><label>Finished runeword<select id="add-word-sel">${runewordCache.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${esc(w.runes.join(" + "))}</option>`).join("")}</select></label><label>Base<input id="add-word-base" placeholder="e.g. qui" required></label><button>Add</button></form>
+    <form id="add-base"><label>Base code<input id="add-base-code" placeholder="e.g. qui" required></label><label>Sockets<input id="add-base-sockets" type="number" min="1" max="6" value="4" required></label><label>Count<input id="add-base-count" type="number" min="1" value="1" required></label><button>Add</button></form>
+    <fieldset><legend>Loose runes</legend>${runeFillers.map((f) => `<label>${esc(f.name)}<input data-rune="${esc(f.code)}" type="number" min="0" value="${draftStash.runes[f.name] ?? 0}"></label>`).join("")}</fieldset>
+    <fieldset><legend>Socketed bases</legend>${draftStash.bases.map((b) => `<p>${esc(b.code)} · ${b.sockets} sockets · ×${b.count}</p>`).join("") || "<p>None.</p>"}</fieldset>
+    <form id="craft-check"><label>Check craft<select id="craft-word">${runewordCache.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${esc(w.runes.join(" + "))}</option>`).join("")}</select></label><button>Preview</button></form>
+    <p id="craft-result"></p>
+    <div class="actions sticky"><button id="stash-export">Export backup</button><label class="import">Restore backup<input id="stash-file" type="file" accept="application/json,.json" hidden></label><button id="stash-save" class="gold">Save stash</button></div>`;
+    $("stash-q").oninput = render;
+    $("stash-copies").onclick = async (e) => {
+      const id = e.target.closest("button")?.dataset.remove;
+      if (!id || !confirm("Remove this copy from the shared stash? Builds using it keep their exact snapshot.")) return;
+      try { draftStash = removeCopy(draftStash, id); render(); } catch (err) { $("stash-msg").textContent = err.message; }
+    };
+    $("add-item").onsubmit = (e) => {
+      e.preventDefault();
+      const [id, base] = $("add-item-sel").value.split("|");
+      const g = gearItems.find((x) => x.id === id && x.base === base);
+      if (!g) return;
+      try {
+        draftStash = addCopy(draftStash, { kind: g.kind === "runeword" ? "runeword" : "item", name: g.name, base });
+        render();
+      } catch (err) { $("stash-msg").textContent = err.message; }
+    };
+    $("add-word").onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        draftStash = addCopy(draftStash, { kind: "runeword", name: $("add-word-sel").value, base: $("add-word-base").value.trim() });
+        render();
+      } catch (err) { $("stash-msg").textContent = err.message; }
+    };
+    $("add-base").onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        draftStash = setBaseCount(draftStash, $("add-base-code").value.trim(), +$("add-base-sockets").value, +$("add-base-count").value);
+        render();
+      } catch (err) { $("stash-msg").textContent = err.message; }
+    };
+    document.querySelectorAll("[data-rune]").forEach((input) => {
+      input.onchange = () => {
+        const f = runeFillers.find((x) => x.code === input.dataset.rune);
+        try { draftStash = setRuneCount(draftStash, f.name, Math.max(0, Math.trunc(+input.value))); } catch (err) { $("stash-msg").textContent = err.message; }
+      };
+    });
+    $("craft-check").onsubmit = (e) => {
+      e.preventDefault();
+      const w = runewordCache.find((x) => x.name === $("craft-word").value);
+      if (!w) return;
+      if (hasFinishedWord(draftStash, w.name)) $("craft-result").textContent = `An owned finished ${w.name} exists — no ingredients needed.`;
+      else {
+        const missing = craftShortage(draftStash, w.runes);
+        $("craft-result").textContent = missing.length ? `Missing: ${missing.map((m) => `${m.missing}× ${m.rune}`).join(", ")}.` : `Craftable now: ${w.runes.join(" + ")}.`;
+      }
+    };
+    $("stash-export").onclick = () => {
+      download("horadric-stash.json", JSON.stringify(serializeStash(draftStash), null, 2));
+    };
+    $("stash-file").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const restored = importStash(await file.text());
+        if (!confirm(`Replace the shared stash with this backup (${restored.copies.length} copies)? Saved builds are unchanged.`)) return;
+        await persistStash(restored);
+        draftStash = structuredClone(stashDoc);
+        $("stash-msg").textContent = "Backup restored.";
+        render();
+      } catch (err) {
+        $("stash-msg").textContent = "Restore failed, stash unchanged: " + err.message;
+      }
+    };
+    $("stash-save").onclick = async () => {
+      try {
+        await persistStash(draftStash);
+        $("stash-msg").textContent = `Saved (revision ${stashRevision}).`;
+        if (d.ownership === "stash") refresh();
+      } catch (err) {
+        $("stash-msg").textContent = "Save failed, stash unchanged: " + err.message;
+      }
+    };
+  };
+  open("Shared stash", "");
+  render();
+}
+
 async function init() {
   lib = new Library(indexedDBBackend());
+  try {
+    const stored = await lib.loadStash();
+    if (stored) {
+      stashDoc = validateStash(stored);
+      stashRevision = stored.revision ?? 1;
+      stashLoaded = true;
+    } else {
+      await persistStash(emptyStash());
+    }
+  } catch (e) {
+    status("Shared stash could not be loaded: " + e.message, true);
+  }
   if ("BroadcastChannel" in window) {
     channel = new BroadcastChannel("horadric-engine");
     channel.onmessage = async (e) => {
+      if (e.data?.type === "stash" && e.data.revision > stashRevision) {
+        try {
+          const fresh = await lib.loadStash();
+          if (fresh && fresh.revision > stashRevision) {
+            stashDoc = validateStash(fresh);
+            stashRevision = fresh.revision;
+            if (d.ownership === "stash") refresh();
+          }
+        } catch { /* keep local snapshot; next save reports the conflict */ }
+        return;
+      }
       if (e.data?.type !== "saved" || e.data.id !== activeRecord?.id || e.data.revision <= activeRecord.revision) return;
       // Never adopt a remote revision over unsaved local edits.
       if (conflictState || saveFailed || saveTimer || saveState !== "Saved") return;
@@ -1145,6 +1825,17 @@ async function init() {
   selected = d.skill || "";
   setSaveState("Saved");
   refresh(true);
+  if (location.hash.startsWith("#share=")) {
+    try {
+      const decoded = decodeShare(location.hash);
+      history.replaceState(null, "", location.pathname);
+      const key = "shared-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+      await lib.putNamed("shared", { key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
+      showSharedPreview({ key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
+    } catch (e) {
+      status("Shared link could not be opened: " + e.message, true);
+    }
+  }
 }
 $("optimize").onclick = optimize;
 $("undo").onclick = undoStep;
@@ -1152,6 +1843,8 @@ $("redo").onclick = redoStep;
 $("reset").onclick = () => { void newBuild(); };
 $("builds").onclick = () => { void showLibrary(); };
 $("compare").onclick = () => { void compareBuilds(); };
+$("upgrades").onclick = () => { void showUpgrades(); };
+$("share").onclick = () => { void showShare(); };
 $("close").onclick = () => $("modal").close();
 $("modal").onclose = () => {
   preview = null;
@@ -1215,6 +1908,34 @@ document.querySelector("main").addEventListener("click", (e) => {
       status("Search canceled.");
     }
     options();
+  }
+  if (b.id === "stash") {
+    if (search) {
+      stop();
+      status("Search canceled.");
+    }
+    void showStash();
+  }
+  if (b.id === "target") {
+    if (search) {
+      stop();
+      status("Search canceled.");
+    }
+    void showTarget();
+  }
+  if (b.id === "charms") {
+    if (search) {
+      stop();
+      status("Search canceled.");
+    }
+    void showCharms();
+  }
+  if (b.id === "mercenary") {
+    if (search) {
+      stop();
+      status("Search canceled.");
+    }
+    void showMercenary();
   }
 });
 document.querySelector('[data-view="skills"]').setAttribute("aria-pressed", "true");

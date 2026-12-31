@@ -12,6 +12,9 @@ export interface Draft {
   skill?: string; monster?: string; enemyResist?: Record<string, number>;
   sundered?: boolean; versus?: string; extraStats?: Record<string, number>;
   timing?: Record<string, unknown>; inventory?: Record<string, unknown>;
+  ownership?: "unrestricted" | "private" | "stash"; stashRevision?: number;
+  monsterId?: string; target?: Record<string, unknown>; recovery?: Record<string, unknown>;
+  charms?: Record<string, unknown>; mercenary?: Record<string, unknown>;
 }
 export interface Document {
   format: string; version: number; name: string; dataRevision?: string; draft: Draft;

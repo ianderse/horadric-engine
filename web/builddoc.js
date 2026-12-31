@@ -18,9 +18,10 @@ const DRAFT_KEYS = new Set([
   "class", "level", "difficulty", "questsDone", "spareStats", "roll", "objective",
   "constraints", "skill", "equipment", "locks", "ranks", "keep",
   "monster", "enemyResist", "sundered", "versus", "extraStats", "timing", "inventory",
+  "ownership", "stashRevision", "monsterId", "target", "recovery", "charms", "mercenary",
 ]);
 const INVENTORY_KEYS = new Set(["items", "runes", "bases", "runewords"]);
-const TIMING_KEYS = new Set(["stat", "hitsPerCycle", "hitChance", "breakpoints"]);
+const TIMING_KEYS = new Set(["stat", "hitsPerCycle", "hitChance", "breakpoints", "context", "source"]);
 
 const fail = (msg) => { throw new Error(msg); };
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -53,6 +54,12 @@ function validateTiming(v) {
   }
   for (const k of ["hitsPerCycle", "hitChance"])
     if (v[k] !== undefined && !Number.isFinite(v[k])) fail(`timing.${k} must be a finite number.`);
+  if (v.source !== undefined && typeof v.source !== "string") fail("timing.source must be a string.");
+  if (v.context !== undefined) {
+    if (!isObj(v.context)) fail("timing.context must be an object.");
+    for (const k of Object.keys(v.context)) if (!["weapon", "offhand"].includes(k)) fail(`Unknown timing.context field "${k}".`);
+    for (const [k, x] of Object.entries(v.context)) if (typeof x !== "string" || !x) fail(`timing.context.${k} must be a non-empty string.`);
+  }
   return structuredClone(v);
 }
 
@@ -80,10 +87,14 @@ function validateEquipment(v) {
   for (const [slot, eq] of Object.entries(v)) {
     if (!SLOTS.includes(slot)) fail(`Unknown equipment slot "${slot}".`);
     if (!isObj(eq)) fail(`equipment.${slot} must be an object.`);
-    for (const k of Object.keys(eq)) if (!["id", "base", "filler", "fillers", "rolls"].includes(k)) fail(`Unknown equipment.${slot} field "${k}".`);
+    for (const k of Object.keys(eq)) if (!["id", "base", "filler", "fillers", "rolls", "copyId"].includes(k)) fail(`Unknown equipment.${slot} field "${k}".`);
     name(eq.id, `equipment.${slot}.id`);
     name(eq.base, `equipment.${slot}.base`);
     const entry = { id: eq.id, base: eq.base };
+    if (eq.copyId !== undefined) {
+      if (typeof eq.copyId !== "string" || !eq.copyId) fail(`equipment.${slot}.copyId must be a non-empty string.`);
+      entry.copyId = eq.copyId;
+    }
     if (eq.filler !== undefined) {
       if (typeof eq.filler !== "string" || !eq.filler) fail(`equipment.${slot}.filler must be a non-empty string.`);
       entry.filler = eq.filler;
@@ -141,6 +152,86 @@ export function validateDraft(input) {
   if (input.extraStats !== undefined) out.extraStats = numberMap(input.extraStats, "extraStats");
   if (input.timing !== undefined) out.timing = validateTiming(input.timing);
   if (input.inventory !== undefined) out.inventory = validateInventory(input.inventory);
+  if (input.ownership !== undefined) out.ownership = enumOf(input.ownership, ["unrestricted", "private", "stash"], "ownership");
+  if (input.stashRevision !== undefined) {
+    if (!Number.isInteger(input.stashRevision) || input.stashRevision < 0) fail("stashRevision must be a nonnegative integer.");
+    out.stashRevision = input.stashRevision;
+  }
+  if (input.monsterId !== undefined) out.monsterId = name(input.monsterId, "monsterId");
+  if (input.target !== undefined) out.target = validateTarget(input.target);
+  if (input.recovery !== undefined) out.recovery = validateRecovery(input.recovery);
+  if (input.charms !== undefined) out.charms = validateCharms(input.charms);
+  if (input.mercenary !== undefined) out.mercenary = validateMercenary(input.mercenary);
+  return out;
+}
+
+function validateTarget(v) {
+  if (!isObj(v)) fail("target must be an object.");
+  for (const k of Object.keys(v)) if (!["kind", "id", "difficulty", "enemyResist", "versus", "sundered"].includes(k)) fail(`Unknown target field "${k}".`);
+  const out = { kind: enumOf(v.kind, ["average", "monster"], "target.kind") };
+  if (v.id !== undefined) out.id = name(v.id, "target.id");
+  if (v.difficulty !== undefined) out.difficulty = enumOf(v.difficulty, DIFFICULTIES, "target.difficulty");
+  if (v.enemyResist !== undefined) out.enemyResist = numberMap(v.enemyResist, "target.enemyResist");
+  if (v.versus !== undefined) out.versus = enumOf(v.versus, VERSUS, "target.versus");
+  if (v.sundered !== undefined) {
+    if (typeof v.sundered !== "boolean") fail("target.sundered must be a boolean.");
+    out.sundered = v.sundered;
+  }
+  return out;
+}
+
+function validateRecovery(v) {
+  if (!isObj(v)) fail("recovery must be an object.");
+  for (const k of Object.keys(v)) if (!["breakpoints", "source"].includes(k)) fail(`Unknown recovery field "${k}".`);
+  if (!Array.isArray(v.breakpoints) || v.breakpoints.length > 100) fail("recovery.breakpoints must be an array of at most 100 entries.");
+  for (const bp of v.breakpoints) if (!isObj(bp) || !Number.isFinite(bp.minimum) || !Number.isFinite(bp.frames)) fail("recovery.breakpoints entries need numeric minimum and frames.");
+  const out = { breakpoints: structuredClone(v.breakpoints) };
+  if (v.source !== undefined) {
+    if (typeof v.source !== "string") fail("recovery.source must be a string.");
+    out.source = v.source;
+  }
+  return out;
+}
+
+function validateCharms(v) {
+  if (!isObj(v)) fail("charms must be an object.");
+  for (const k of Object.keys(v)) if (!["grid", "placements", "reserved", "verified"].includes(k)) fail(`Unknown charms field "${k}".`);
+  if (!isObj(v.grid) || !Number.isInteger(v.grid.width) || !Number.isInteger(v.grid.height) || v.grid.width < 1 || v.grid.height < 1)
+    fail("charms.grid needs positive integer width and height.");
+  if (!Array.isArray(v.placements)) fail("charms.placements must be an array.");
+  for (const p of v.placements) {
+    if (!isObj(p) || typeof p.copyId !== "string" || !p.copyId || typeof p.code !== "string" || !p.code ||
+        !Number.isInteger(p.x) || !Number.isInteger(p.y) || p.x < 0 || p.y < 0)
+      fail("charms.placements entries need copyId, code and nonnegative integer x and y.");
+    if (p.locked !== undefined && typeof p.locked !== "boolean") fail("charms.placements.locked must be a boolean.");
+  }
+  if (v.reserved !== undefined) {
+    if (!Array.isArray(v.reserved)) fail("charms.reserved must be an array.");
+    for (const cell of v.reserved) if (!Array.isArray(cell) || cell.length !== 2 || !cell.every((n) => Number.isInteger(n) && n >= 0)) fail("charms.reserved entries must be [x, y] nonnegative integer pairs.");
+  }
+  if (v.verified !== undefined && typeof v.verified !== "boolean") fail("charms.verified must be a boolean.");
+  return structuredClone(v);
+}
+
+function validateMercenary(v) {
+  if (!isObj(v)) fail("mercenary must be an object.");
+  for (const k of Object.keys(v)) if (!["variant", "level", "difficulty", "gear", "effectsEnabled"].includes(k)) fail(`Unknown mercenary field "${k}".`);
+  const out = { variant: name(v.variant, "mercenary.variant") };
+  if (!Number.isInteger(v.level) || v.level < 1 || v.level > 99) fail("mercenary.level must be an integer from 1 to 99.");
+  out.level = v.level;
+  if (v.difficulty !== undefined) out.difficulty = enumOf(v.difficulty, DIFFICULTIES, "mercenary.difficulty");
+  if (v.gear !== undefined) {
+    if (!isObj(v.gear)) fail("mercenary.gear must be an object.");
+    for (const [slot, eq] of Object.entries(v.gear)) {
+      if (!["weapon", "helm", "armor"].includes(slot)) fail(`Unknown mercenary gear slot "${slot}".`);
+      if (!isObj(eq) || typeof eq.id !== "string" || !eq.id || typeof eq.base !== "string" || !eq.base) fail(`mercenary.gear.${slot} needs id and base.`);
+    }
+    out.gear = structuredClone(v.gear);
+  }
+  if (v.effectsEnabled !== undefined) {
+    if (typeof v.effectsEnabled !== "boolean") fail("mercenary.effectsEnabled must be a boolean.");
+    out.effectsEnabled = v.effectsEnabled;
+  }
   return out;
 }
 

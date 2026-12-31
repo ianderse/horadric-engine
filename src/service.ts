@@ -2,7 +2,7 @@ import type { UpgradeOptions } from "./upgrades.ts";
 import { compile } from "./calc.ts";
 import { CLASS_NAMES, Data, findDataDir, num, parseClass, type Cls } from "./data.ts";
 import { Items, type Item, type Slot } from "./items.ts";
-import { checkSlots, Optimizer, rollRestriction, SLOTS, type Request, type SlotName } from "./optimize.ts";
+import { checkSlots, Optimizer, rollRestriction, SLOTS, type Equipment, type Request, type SlotName } from "./optimize.ts";
 import { Recipes } from "./recipes.ts";
 import { Keys, Sim, type Build, type Difficulty } from "./sim.ts";
 
@@ -176,6 +176,9 @@ export class Service {
     return by;
   }
   optimize(req: Request) { return this.optimizer.optimize(req); }
+  upgradesExact(req: Request & { exactGear: Equipment; skillPoints: Record<string, number>; locks?: SlotName[]; upgradeOptions?: UpgradeOptions & { source?: "owned" | "catalog" | "all" } }) {
+    return this.optimizer.upgradesExact(req);
+  }
   upgrades(req: Request & UpgradeOptions & { gear: Partial<Record<SlotName, string>> }) {
     if (!req.gear) throw new Error("Supply current gear by slot, or {} for an empty build.");
     const { comparison, ...baseline } = this.evaluate(req, req);
@@ -189,4 +192,27 @@ export class Service {
     return out;
   }
   monster(name: string, difficulty: Difficulty) { return this.optimizer.monsterResists(name, difficulty); }
+  monsterList(difficulty: Difficulty, query?: string, limit = 50) {
+    return this.optimizer.monsterList(difficulty, query, limit);
+  }
+  /** Resolve an encounter model to starting resistances plus an explanation
+   *  of the precedence: monster/average base, then `all`, then per-element. */
+  targetPreview(target: { kind: "average" | "monster"; id?: string; difficulty?: Difficulty; enemyResist?: Partial<Record<string, number>>; versus?: "demon" | "undead"; sundered?: boolean }, difficulty: Difficulty) {
+    const diff = target.difficulty ?? difficulty;
+    const base = target.kind === "monster" && target.id
+      ? this.optimizer.monsterResistsById(target.id, diff)
+      : { id: undefined, name: "Average enemy", resists: this.optimizer.typicalResists(diff) };
+    const steps: { element: string; from: number; to: number; source: string }[] = [];
+    const resists: Record<string, number> = { ...base.resists };
+    const apply = (element: string, value: number, source: string) => {
+      steps.push({ element, from: resists[element] ?? 0, to: value, source });
+      resists[element] = value;
+    };
+    if (target.enemyResist?.all !== undefined) for (const e of ["phys", "fire", "cold", "ltng", "pois", "mag"]) apply(e, target.enemyResist.all, "all override");
+    for (const e of ["phys", "fire", "cold", "ltng", "pois", "mag"]) {
+      const v = target.enemyResist?.[e];
+      if (v !== undefined) apply(e, v, "element override");
+    }
+    return { difficulty: diff, id: base.id, name: base.name, resists, steps, versus: target.versus ?? null, sundered: target.sundered ?? false };
+  }
 }

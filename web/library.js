@@ -12,7 +12,7 @@ export class ConflictError extends Error {
 }
 
 export class MemoryBackend {
-  constructor() { this.stores = { builds: new Map(), meta: new Map() }; this.delayMs = 0; this.failNext = false; }
+  constructor() { this.stores = { builds: new Map(), meta: new Map(), stash: new Map(), presets: new Map(), shared: new Map() }; this.delayMs = 0; this.failNext = false; }
   async _tick() { if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs)); }
   async get(store, key) { await this._tick(); return structuredClone(this.stores[store].get(key)); }
   async all(store) { await this._tick(); return [...this.stores[store].values()].map((v) => structuredClone(v)); }
@@ -35,7 +35,7 @@ export class MemoryBackend {
     // Apply to copies first so a bad op cannot leave a partial write.
     const staged = new Map(ops.map((o) => [o, structuredClone(o.value)]));
     for (const o of ops) {
-      const store = this.stores[o.store];
+      const store = this.stores[o.store] ??= new Map();
       if (o.op === "put") store.set(o.value.key ?? o.value.id, staged.get(o));
       else if (o.op === "del") store.delete(o.key);
       else throw new Error(`Unknown storage op "${o.op}".`);
@@ -43,12 +43,13 @@ export class MemoryBackend {
   }
 }
 
-export function indexedDBBackend(dbName = "horadric-engine", version = 1) {
+export function indexedDBBackend(dbName = "horadric-engine", version = 2) {
   let dbPromise;
   const open = () => (dbPromise ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(dbName, version);
     req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains("builds")) req.result.createObjectStore("builds", { keyPath: "id" });
+      for (const [store, keyPath] of [["builds", "id"], ["stash", "key"], ["presets", "key"], ["shared", "key"]])
+        if (!req.result.objectStoreNames.contains(store)) req.result.createObjectStore(store, { keyPath });
       if (!req.result.objectStoreNames.contains("meta")) req.result.createObjectStore("meta", { keyPath: "key" });
     };
     req.onsuccess = () => resolve(req.result);
@@ -204,6 +205,44 @@ export class Library {
     if (!active) return null;
     const record = await this.backend.get("builds", active.id);
     return record ?? null; // dangling pointer: caller seeds a fresh scratch
+  }
+  /** The shared stash document (stored under key "stash"), or undefined. */
+  async loadStash() { return this.backend.get("stash", "stash"); }
+  /** Save the stash guarded by its expected revision (first save: 0). */
+  async saveStash(stash, expectedRevision) {
+    const next = { ...structuredClone(stash), revision: expectedRevision + 1, updatedAt: this.now() };
+    const op = { op: "put", store: "stash", value: { key: "stash", ...next } };
+    if (expectedRevision === 0) op.expectAbsent = true; else op.expectRevision = expectedRevision;
+    try {
+      await this.backend.transact([op]);
+    } catch (e) {
+      if (e?.name === "RevisionConflict") throw new ConflictError("stash", expectedRevision, e.actual);
+      throw e;
+    }
+    return next;
+  }
+  /** All records in a named collection store ("presets" or "shared"). */
+  async allNamed(store) {
+    const values = await this.backend.all(store);
+    return values.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  }
+  /** Insert or replace a named record, optionally guarded by expected revision. */
+  async putNamed(store, value, expectedRevision) {
+    const next = { ...structuredClone(value), updatedAt: this.now(), revision: expectedRevision === undefined ? (value.revision ?? 1) : expectedRevision + 1 };
+    const op = { op: "put", store, value: next };
+    if (expectedRevision !== undefined) op.expectRevision = expectedRevision;
+    else if (value.revision === undefined) op.expectAbsent = true;
+    try {
+      await this.backend.transact([op]);
+    } catch (e) {
+      if (e?.name === "RevisionConflict") throw new ConflictError(value.key, expectedRevision, e.actual);
+      if (e?.name === "AlreadyExists") throw new Error(`Record ${value.key} already exists.`);
+      throw e;
+    }
+    return next;
+  }
+  async removeNamed(store, key) {
+    await this.backend.transact([{ op: "del", store, key }]);
   }
   async seeded() { return !!(await this.backend.get("meta", "seeded")); }
   async markSeeded() {

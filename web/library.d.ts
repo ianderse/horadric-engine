@@ -30,6 +30,11 @@ export class Library {
   saveActive(record: Record, expectedRevision: number): Promise<Record>;
   activate(id: string): Promise<Record>;
   remove(id: string): Promise<void>;
+  loadStash(): Promise<Record<string, unknown> | undefined>;
+  saveStash(stash: Record<string, unknown>, expectedRevision: number): Promise<Record<string, unknown>>;
+  allNamed(store: string): Promise<Record<string, unknown>[]>;
+  putNamed(store: string, value: Record<string, unknown>, expectedRevision?: number): Promise<Record<string, unknown>>;
+  removeNamed(store: string, key: string): Promise<void>;
   loadActive(): Promise<Record | null>;
   seeded(): Promise<boolean>;
   markSeeded(): Promise<void>;

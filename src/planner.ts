@@ -50,7 +50,7 @@ const draft = character
     equipment: z.partialRecord(z.enum(SLOTS), z.object({
       id: name, base: name, filler: name.optional(),
       fillers: z.array(z.string().nullable()).max(6).optional(),
-      rolls: z.record(z.string(), z.number().finite()).optional(),
+      rolls: z.record(z.string(), z.number().int()).optional(),
     })),
   })
   .strict();
@@ -200,7 +200,7 @@ if (!isMainThread) {
           id: name, base: name, slot: name.optional(),
           class: name, level: z.number().int().min(1).max(99),
           roll: z.enum(["min", "avg", "max"]),
-          rolls: z.record(z.string(), z.number().finite()).optional(),
+          rolls: z.record(z.string(), z.number().int()).optional(),
           equipped: z.partialRecord(z.enum(SLOTS), z.object({ id: name, base: name })).optional(),
         }).parse(data);
         return send(service.itemDetail(q));
@@ -208,6 +208,15 @@ if (!isMainThread) {
       if (path === "/catalog") {
         const q = character.parse(data);
         return send(catalog(service, q.class, q.level, q.roll));
+      }
+      if (path === "/equipment-preview") {
+        const { previous, ...input } = draft.extend({
+          skill: z.union([name, z.literal("")]),
+          previous: z.array(name).max(SLOTS.length),
+        }).parse(data);
+        service.optimizer.validateEquipment(input.class, input.level, input.roll, input.equipment, input.inventory);
+        const changes = service.setChanges(previous, Object.values(input.equipment).map(eq => eq.id));
+        return send({ changes, ...(input.skill ? inspect(input) : { error: "Choose a primary skill to calculate damage." }) });
       }
       const input = draft.parse(data);
       if (path === "/inspect") {

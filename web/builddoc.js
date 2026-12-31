@@ -96,7 +96,7 @@ function validateEquipment(v) {
     if (eq.filler !== undefined && eq.fillers !== undefined) fail(`equipment.${slot} mixes legacy filler with fillers.`);
     if (eq.rolls !== undefined) {
       if (!isObj(eq.rolls)) fail(`equipment.${slot}.rolls must be an object.`);
-      for (const [k, n] of Object.entries(eq.rolls)) if (!Number.isFinite(n)) fail(`equipment.${slot}.rolls.${k} must be a finite number.`);
+      for (const [k, n] of Object.entries(eq.rolls)) if (!Number.isSafeInteger(n)) fail(`equipment.${slot}.rolls.${k} must be a whole number.`);
       entry.rolls = structuredClone(eq.rolls);
     }
     out[slot] = entry;

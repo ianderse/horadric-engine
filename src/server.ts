@@ -45,7 +45,7 @@ const exactGear = z.partialRecord(z.enum(SLOTS), z.strictObject({
   id: z.string(), base: z.string(),
   filler: z.string().optional(),
   fillers: z.array(z.string().nullable()).optional(),
-  rolls: z.record(z.string(), z.number()).optional(),
+  rolls: z.record(z.string(), z.number().int()).optional(),
 })).optional();
 const optimizeShape = {
   minimumSkillPoints: ints("Hard rank floors, including utility skills. Adds prerequisites, then optimizes ranks and gear. Omit skillPoints."),

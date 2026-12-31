@@ -25,7 +25,11 @@ test("two Rings of Engagement keep distinct life rolls through evaluation", () =
   const both = s.evaluate(req);
   const lo = s.evaluate({ ...base, exactGear: { ring1: { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 10 } } } });
   const hi = s.evaluate({ ...base, exactGear: { ring1: { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 20 } } } });
-  assert.equal(both.sheet.life, lo.sheet.life + 10);
+  const empty = s.evaluate(base);
+  const reversed = s.evaluate({ ...base, exactGear: { ring1: req.exactGear.ring2, ring2: req.exactGear.ring1 } });
+  assert.equal(both.sheet.life, empty.sheet.life + 30);
+  assert.equal(reversed.sheet.life, both.sheet.life);
+  assert.equal(both.sheet.life, lo.sheet.life + 20);
   assert.equal(hi.sheet.life, lo.sheet.life + 10);
   const gear = Object.fromEntries(both.gear.map((g) => [g.slot, g.exact]));
   assert.deepEqual(gear.ring1!.rolls, { "2:hp": 10 });
@@ -34,6 +38,10 @@ test("two Rings of Engagement keep distinct life rolls through evaluation", () =
 
 test("roll overrides reject unknown keys and out-of-range values", () => {
   const mods = s.items.find("Ring of Engagement")[0].mods;
+  assert.throws(() => applyRolls(mods, { "2:hp": 12.5 }), /whole number/);
+  const gloves = s.items.find("Magefist")[0].mods;
+  const fixed = gloves.find(m => m.stat === "item_fastercastrate")!;
+  assert.throws(() => applyRolls(gloves, { [fixed.src!]: fixed.min }), /read-only/);
   assert.throws(() => applyRolls(mods, { "99:nope": 1 }), /Unknown roll override/);
   assert.throws(() => applyRolls(mods, { "2:hp": 21 }), /between 10 and 20/);
   assert.throws(() => s.evaluate({ ...base, exactGear: { ring1: { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 99 } } } }), /between 10 and 20/);
@@ -111,4 +119,21 @@ test("set progress counts distinct worn pieces and thresholds", () => {
   assert.equal(d.set!.piecesWorn, 2);
   assert.ok(d.set!.bonuses.some((b) => b.need === 2 && b.active));
   assert.ok(d.set!.bonuses.some((b) => b.need === 3 && !b.active));
+});
+
+test("manual equipment validates shared inventory without a primary or complete ranks", () => {
+  const armor = { id: "unique:Spirit Forge", base: "xng", fillers: ["r09", null] };
+  const lore = s.items.find("Lore").find(it => it.runes)!;
+  const helm = { id: lore.id, base: "cap" };
+  const inventory = { items: ["Spirit Forge"], runes: ["Ort", "Sol"], bases: [{ code: "cap", sockets: 2 }] };
+  s.optimizer.validateEquipment("Sorceress", 80, "avg", { armor }, inventory);
+  assert.throws(() => s.optimizer.validateEquipment("Sorceress", 80, "avg", { armor, helm }, inventory), /Insufficient inventory/);
+  s.optimizer.validateEquipment("Sorceress", 80, "avg", { armor, helm }, { ...inventory, runes: ["Ort", "Ort", "Sol"] });
+});
+
+test("set previews report a lost threshold once per bonus and ignore duplicate pieces", () => {
+  const visor = s.items.find("Sigon's Visor")[0].id, shelter = s.items.find("Sigon's Shelter")[0].id;
+  const loss = s.setChanges([visor, shelter], [visor, visor]);
+  assert.match(loss.join(" "), /Lost Sigon.*2 pieces/);
+  assert.deepEqual(s.setChanges([visor, shelter], [shelter, visor]), []);
 });

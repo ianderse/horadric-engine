@@ -851,3 +851,4 @@ td:last-child {
     min-height: 38px;
   }
 }
+#item-fields { border: 0; margin: 0; padding: 0; min-width: 0; }

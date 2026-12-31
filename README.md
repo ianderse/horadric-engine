@@ -12,6 +12,8 @@ Use Node 24 or newer, npm and Git. From the repository root run
 
 Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editable level 30 Sorceress. Choose **New build** for an empty character. Edits autosave to this browser's local storage (IndexedDB, scoped to the origin including port) and the last active draft is restored on reopen. The **Builds** menu names, duplicates, deletes, imports and exports builds; a JSON export is the portable backup, and imports are limited to 256 KiB. The server listens on loopback only.
 
+If another tab saves first, choose **Builds → Save as** to keep your edits separately before switching or importing. Exporting the active row backs up the current editor draft even after a save conflict.
+
 ![Horadric Engine with equipment, the Fire skill tree and the character sheet](docs/planner.png)
 
 1. Pick a primary damage skill. Select a skill in its tree to adjust **Hard points**. The sheet updates without spending any other points.
@@ -28,6 +30,8 @@ The skill editor shows the table description, unlock and rank limits, hard and e
 ## Item details
 
 Open **Details** from a slot picker to inspect an item: requirements, every property with its roll range, socket sources and set thresholds. Variable properties can be rolled per copy (for example, two Rings of Engagement with different life), and each native socket can hold its own filler or stay empty. Fixed values — damage ranges, procs, level-scaled effects and runeword recipes — stay read-only. Exact rolls and fillers persist in saves, export, Undo and locked optimization replay; in inventory mode, socket runes draw from the same pool as crafted runewords.
+
+The planner checks whole-number rolls and shared inventory before enabling **Equip**, even when you have yet to choose a primary skill. Swap previews list set bonuses gained or lost.
 
 ## Comparing builds
 
@@ -113,6 +117,8 @@ The optimizer is a heuristic search and takes around 6 to 9 seconds. Across five
     npm run build
     npm run typecheck
     npm test
+
+Run `npm run test:browser` with Google Chrome installed for desktop and phone-width regression tests. The tests launch an isolated planner on a temporary loopback port and use fresh browser storage.
 
 ## Damage references
 

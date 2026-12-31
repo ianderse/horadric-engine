@@ -37595,16 +37595,24 @@ function resolveFillers(exact, sockets, level, gems, bases, isRuneword) {
   }
   return list;
 }
+function rollRestriction(group) {
+  if (!group.some((m) => m.min < m.max)) return "Fixed value";
+  if (group.some((m) => m.perLevel)) return "Scales with character level";
+  if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) return "Damage range endpoints";
+  if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) return "Proc or charge level";
+  if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) return "Fixed item property";
+  if (group.some((m) => m.min !== group[0].min || m.max !== group[0].max)) return "Multiple ranges";
+}
 function applyRolls(mods, rolls) {
   if (!rolls) return mods;
   const out = mods.map((m) => ({ ...m }));
   for (const [key, value] of Object.entries(rolls)) {
     const group = out.filter((m) => m.src === key);
     if (!group.length) throw new Error(`Unknown roll override "${key}".`);
-    if (!Number.isFinite(value)) throw new Error(`Roll override "${key}" must be a finite number.`);
-    const lo = Math.min(...group.map((m) => m.min)), hi = Math.max(...group.map((m) => m.max));
-    if (group.some((m) => m.min !== group[0].min || m.max !== group[0].max))
-      throw new Error(`Roll override "${key}" spans multiple ranges and cannot be set as one value.`);
+    if (!Number.isSafeInteger(value)) throw new Error(`Roll override "${key}" must be a whole number.`);
+    const reason = rollRestriction(group);
+    if (reason) throw new Error(`Roll override "${key}" is read-only (${reason}).`);
+    const { min: lo, max: hi } = group[0];
     if (value < lo || value > hi) throw new Error(`Roll override "${key}" must be between ${lo} and ${hi}.`);
     for (const m of group) {
       m.min = value;
@@ -37614,6 +37622,13 @@ function applyRolls(mods, rolls) {
   return out;
 }
 var EMPTY = { name: "(empty)", vec: [], types: /* @__PURE__ */ new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
+function socketRunes(gear) {
+  const demand = /* @__PURE__ */ new Map();
+  for (const c of gear) for (const code of c.fixedFillers ?? []) {
+    if (code && /^r\d\d$/.test(code)) demand.set(code, (demand.get(code) ?? 0) + 1);
+  }
+  return demand;
+}
 var Optimizer = class {
   d;
   items;
@@ -37761,7 +37776,6 @@ var Optimizer = class {
     if (req.locked) checkSlots(req.locked);
     const lockedNames = new Set(Object.values(req.locked ?? {}).map((s) => s.toLowerCase()));
     const exactIds = new Set(Object.values(req.exactGear ?? {}).map((item) => item.id));
-    const exactFor = (it, base) => Object.values(req.exactGear ?? {}).find((e) => e.id === it.id && e.base === base.code);
     const dual = (t, two) => !two && (p.cls === "ass" ? t.has("h2h") : p.cls === "bar" ? t.has("weap") && !t.has("miss") : false);
     for (const it of this.items.all) {
       const isLocked = catalog || exactIds.has(it.id) || lockedNames.has(it.name.toLowerCase());
@@ -37769,8 +37783,8 @@ var Optimizer = class {
       if (it.kind !== "runeword" && !it.slot) continue;
       for (const base of it.kind === "runeword" ? stock ? stock.bases : this.bases(p, it, catalog || exactIds.has(it.id)) : [it.base]) {
         if (stock && (it.runes && !this.items.fits(it, base) || !stock.allows(it, base))) continue;
-        const c = this.cand(p, it, base, exactFor(it, base)?.rolls);
-        if (stock && c && !exactFor(it, base)) c.sockets = 0;
+        const c = this.cand(p, it, base);
+        if (stock && c) c.sockets = 0;
         if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
         const slot = it.slot ?? this.items.slotOf(base);
         if (slot === "ring") {
@@ -37785,7 +37799,8 @@ var Optimizer = class {
     for (const s of SLOTS) {
       const exact = req.exactGear?.[s];
       if (exact) {
-        const match = out[s].find((c) => c.item?.id === exact.id && c.base?.code === exact.base);
+        const row = out[s].find((c) => c.item?.id === exact.id && c.base?.code === exact.base);
+        const match = row && this.cand(p, row.item, row.base, exact.rolls);
         if (!match) throw new Error(`Invalid item or base for ${s}. Check level, class and inventory.`);
         const fillers = resolveFillers(exact, match.sockets, p.b.level, this.d.gems, this.d.bases, !!match.item?.runes);
         if (stock) {
@@ -37807,6 +37822,18 @@ var Optimizer = class {
       } else out[s].unshift(EMPTY);
     }
     return out;
+  }
+  // Manual gear edits are legal even before a primary or its prerequisites are chosen.
+  validateEquipment(character, level, roll, exactGear2, inventory2) {
+    const cls = parseClass(character);
+    const skill = [...this.d.skills.values()].find((s) => s.charclass === cls && num(s.reqlevel, 1) <= level);
+    const req = { class: character, level, roll, exactGear: exactGear2, skill: skill.skill, kinds: [] };
+    const stock = inventory2 && new Stock(inventory2, this.items, (n) => this.runeNumber(n));
+    const choices = this.candidates(this.prepare(req), req, stock);
+    if (!stock) return;
+    const gear = SLOTS.map((slot) => choices[slot][0]);
+    if (!stock.consume(gear, void 0, socketRunes(gear)))
+      throw new Error("Insufficient inventory. Check item copies and runes shared between sockets and recipes.");
   }
   budget(b) {
     return b.level - 1 + 4 * b.questTiers;
@@ -37965,7 +37992,7 @@ var Optimizer = class {
       const vs = [0, 1, 2].map((a) => toVec(this.d, keys, this.items.gemMods(g.code, a), b.level, p.roll));
       return { code: g.code, name: g.name, vecs: [vs[0].filter((x) => x[0] !== kEd), vs[1], vs[2]], eds: [vs[0].find((x) => x[0] === kEd)?.[1] ?? 0, 0, 0] };
     });
-    const exactRuneDemand = /* @__PURE__ */ new Map();
+    const exactRuneDemand = socketRunes(SLOTS.map((slot) => cands[slot][0]));
     for (const slot of SLOTS) {
       const c = cands[slot][0];
       if (!c?.fixedFillers?.length) continue;
@@ -37975,7 +38002,6 @@ var Optimizer = class {
         if (!f || !f.vecs[c.apply]) throw new Error(`Invalid socket filler for ${slot}`);
         c.vec = [...c.vec, ...f.vecs[c.apply]];
         if (slot === "weapon") c.ed += f.eds[c.apply];
-        if (/^r\d\d$/.test(code)) exactRuneDemand.set(code, (exactRuneDemand.get(code) ?? 0) + 1);
       }
     }
     const full = new Map([...this.items.setFull].map(([k, v]) => [k, v.map((x) => ({ need: x.need, vec: toVec(this.d, keys, x.mods, b.level, p.roll) }))]));
@@ -38851,6 +38877,28 @@ var Service = class {
     }
     return { total: hits.length, items: hits.slice(0, q.limit ?? 10).map((i) => this.item(i)) };
   }
+  setChanges(before, after) {
+    const active = (ids) => {
+      const worn = this.items.all.filter((it) => it.set && ids.includes(it.id));
+      const bonuses = /* @__PURE__ */ new Set();
+      for (const set2 of new Set(worn.map((it) => it.set))) {
+        const pieces = worn.filter((it) => it.set === set2);
+        const count = new Set(pieces.map((it) => it.name)).size;
+        const add = (bonus, source) => {
+          if (bonus.need <= count)
+            bonuses.add(`${this.data.text(set2)} (${bonus.need} pieces) \xB7 ${source}${this.items.lines(bonus.mods).join(", ")}`);
+        };
+        for (const bonus of this.items.setFull.get(set2) ?? []) add(bonus, "");
+        for (const it of pieces) for (const bonus of it.setBonuses ?? []) add(bonus, it.name + " \xB7 ");
+      }
+      return bonuses;
+    };
+    const old = active(before), next = active(after);
+    return [
+      ...[...old].filter((b) => !next.has(b)).map((b) => "Lost " + b),
+      ...[...next].filter((b) => !old.has(b)).map((b) => "Gained " + b)
+    ];
+  }
   itemDetail(q) {
     const it = this.items.all.find((x) => x.id === q.id);
     if (!it) throw new Error(`Unknown item "${q.id}".`);
@@ -38865,17 +38913,11 @@ var Service = class {
     for (let i = 0; i < it.mods.length; ) {
       const group = [it.mods[i]];
       let j = i + 1;
-      while (j < it.mods.length && it.mods[j].code === it.mods[i].code && it.mods[j].stat !== it.mods[i].stat) group.push(it.mods[j++]);
+      while (j < it.mods.length && it.mods[i].src && it.mods[j].src === it.mods[i].src) group.push(it.mods[j++]);
       const key = group[0].src ?? `${group[0].code}#${i}`;
       const min = Math.min(...group.map((m) => m.min)), max = Math.max(...group.map((m) => m.max));
-      const variable = group.some((m) => m.min < m.max);
-      let editable = false, reason;
-      if (!variable) reason = "Fixed value";
-      else if (group.some((m) => m.perLevel)) reason = "Scales with character level";
-      else if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) reason = "Damage range endpoints";
-      else if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) reason = "Proc or charge level";
-      else if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) reason = "Fixed item property";
-      else editable = true;
+      const reason = rollRestriction(group);
+      const editable = !reason;
       props.push({
         key,
         label: this.items.propLine(group),
@@ -39062,7 +39104,7 @@ var exactGear = external_exports.partialRecord(external_exports.enum(SLOTS), ext
   base: external_exports.string(),
   filler: external_exports.string().optional(),
   fillers: external_exports.array(external_exports.string().nullable()).optional(),
-  rolls: external_exports.record(external_exports.string(), external_exports.number()).optional()
+  rolls: external_exports.record(external_exports.string(), external_exports.number().int()).optional()
 })).optional();
 var optimizeShape = {
   minimumSkillPoints: ints("Hard rank floors, including utility skills. Adds prerequisites, then optimizes ranks and gear. Omit skillPoints."),

@@ -66,3 +66,8 @@ test("newRecord carries stable identity and monotonic revision start", () => {
   assert.equal(a.revision, 1);
   assert.equal(a.document.format, FORMAT);
 });
+
+test("import rejects fractional per-copy rolls", () => {
+  const draft = { ...starter(), equipment: { ring1: { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 12.5 } } } };
+  assert.throws(() => parseDocument(JSON.stringify({ format: FORMAT, version: CURRENT_VERSION, draft })), /whole number/);
+});

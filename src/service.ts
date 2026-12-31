@@ -2,7 +2,7 @@ import type { UpgradeOptions } from "./upgrades.ts";
 import { compile } from "./calc.ts";
 import { CLASS_NAMES, Data, findDataDir, num, parseClass, type Cls } from "./data.ts";
 import { Items, type Item, type Slot } from "./items.ts";
-import { checkSlots, Optimizer, SLOTS, type Request, type SlotName } from "./optimize.ts";
+import { checkSlots, Optimizer, rollRestriction, SLOTS, type Request, type SlotName } from "./optimize.ts";
 import { Recipes } from "./recipes.ts";
 import { Keys, Sim, type Build, type Difficulty } from "./sim.ts";
 
@@ -47,6 +47,29 @@ export class Service {
     }
     return { total: hits.length, items: hits.slice(0, q.limit ?? 10).map((i) => this.item(i)) };
   }
+  setChanges(before: string[], after: string[]) {
+    const active = (ids: string[]) => {
+      const worn = this.items.all.filter(it => it.set && ids.includes(it.id));
+      const bonuses = new Set<string>();
+      for (const set of new Set(worn.map(it => it.set!))) {
+        const pieces = worn.filter(it => it.set === set);
+        const count = new Set(pieces.map(it => it.name)).size;
+        const add = (bonus: NonNullable<Item["setBonuses"]>[number], source: string) => {
+          if (bonus.need <= count)
+            bonuses.add(`${this.data.text(set)} (${bonus.need} pieces) · ${source}${this.items.lines(bonus.mods).join(", ")}`);
+        };
+        for (const bonus of this.items.setFull.get(set) ?? []) add(bonus, "");
+        for (const it of pieces) for (const bonus of it.setBonuses ?? []) add(bonus, it.name + " · ");
+      }
+      return bonuses;
+    };
+    const old = active(before), next = active(after);
+    return [
+      ...[...old].filter(b => !next.has(b)).map(b => "Lost " + b),
+      ...[...next].filter(b => !old.has(b)).map(b => "Gained " + b),
+    ];
+  }
+
   itemDetail(q: { id: string; base: string; slot?: string; class: string; level: number; roll: Request["roll"]; rolls?: Record<string, number>; equipped?: Partial<Record<string, { id: string; base: string }>> }) {
     const it = this.items.all.find((x) => x.id === q.id);
     if (!it) throw new Error(`Unknown item "${q.id}".`);
@@ -61,17 +84,11 @@ export class Service {
     for (let i = 0; i < it.mods.length;) {
       const group = [it.mods[i]!];
       let j = i + 1;
-      while (j < it.mods.length && it.mods[j]!.code === it.mods[i]!.code && it.mods[j]!.stat !== it.mods[i]!.stat) group.push(it.mods[j++]!);
+      while (j < it.mods.length && it.mods[i]!.src && it.mods[j]!.src === it.mods[i]!.src) group.push(it.mods[j++]!);
       const key = group[0].src ?? `${group[0].code}#${i}`;
       const min = Math.min(...group.map((m) => m.min)), max = Math.max(...group.map((m) => m.max));
-      const variable = group.some((m) => m.min < m.max);
-      let editable = false, reason: string | undefined;
-      if (!variable) reason = "Fixed value";
-      else if (group.some((m) => m.perLevel)) reason = "Scales with character level";
-      else if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) reason = "Damage range endpoints";
-      else if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) reason = "Proc or charge level";
-      else if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) reason = "Fixed item property";
-      else editable = true;
+      const reason = rollRestriction(group);
+      const editable = !reason;
       props.push({
         key, label: this.items.propLine(group),
         stat: group[0].stat, min, max, editable, ...(reason ? { reason } : {}),

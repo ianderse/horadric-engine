@@ -224,6 +224,10 @@ async function importFile(file) {
     status(e.message, true);
     return;
   }
+  if (!(await flushSave())) {
+    status("Import canceled to protect unsaved edits. Choose Builds → Save as, then retry the import.", true);
+    return;
+  }
   const created = await lib.create(newRecord(parsed.name || "Imported build", parsed.draft, parsed.dataRevision));
   await switchTo(created);
   status(`Imported “${displayName(created)}” as a new build.`);
@@ -530,6 +534,50 @@ function open(title, html) {
   $("modal").showModal();
   $("content").scrollTop = 0;
 }
+// Both Equip buttons can commit only the exact snapshot validated by the server.
+// A missing primary or an incomplete skill tree prevents damage calculation, not gear editing.
+function equipmentPreview(button, el, candidate, errors = () => []) {
+  const source = d, revision = version;
+  let serial = 0;
+  const current = () => button.isConnected && $("modal").open && d === source && version === revision;
+  return async () => {
+    const run = ++serial;
+    button.disabled = true;
+    el.classList.remove("bad");
+    el.textContent = "Checking equipment…";
+    try {
+      const problems = errors();
+      if (problems.length) throw Error(problems.join(" "));
+      const next = candidate();
+      const a = await post("equipment-preview", { ...next, previous: Object.values(source.equipment).map(x => x.id) });
+      if (run !== serial || !current()) return;
+      const notes = [...a.changes];
+      if (!a.result) notes.push(a.error);
+      else if (!result) notes.push("Equip to see the sheet change.");
+      else {
+        const signed = n => (n > 0 ? "+" : "") + fmt(n);
+        notes.push(...a.result.unmet);
+        if (a.result.skillLevel !== result.skillLevel) notes.push("Skill level " + signed(a.result.skillLevel - result.skillLevel));
+        if (value(a.result) !== value(result))
+          notes.push((next.objective === "hit" ? "Per hit " : "DPS ") + signed(value(a.result) - value(result)));
+        for (const [key, val] of Object.entries(a.result.sheet))
+          if (val !== result.sheet[key]) notes.push((labels[key] || title(key)) + " " + signed(val - result.sheet[key]));
+      }
+      el.textContent = notes.join(" · ") || "No change to the sheet.";
+      button.onclick = () => {
+        if (run !== serial || !current()) return;
+        $("modal").close();
+        commit(next);
+      };
+      button.disabled = false;
+    } catch (e) {
+      if (run !== serial || !current()) return;
+      el.classList.add("bad");
+      el.textContent = e.message;
+    }
+  };
+}
+
 function picker(slot) {
   const x = item(slot);
   open(
@@ -541,18 +589,18 @@ function picker(slot) {
     return `<p>${esc(y.label)} · Level ${y.level} · ${y.strength} Str · ${y.dexterity} Dex · ${d.roll} roll</p>
     <p class="mods">${esc(y.stats.join(" · "))}</p>${y.runes ? `<p>${esc(y.runes.join(" + "))}</p>` : ""}`;
   }
-  let serial = 0;
   function select(y) {
     // Re-equipping the item already worn must keep its rolls and per-socket
     // fillers unless the picker filler control is changed.
     const currentEq = x === y ? d.equipment[slot] : undefined;
-    const initialFiller = currentEq?.filler ?? (currentEq?.fillers?.find(Boolean) ?? "");
+    const mixed = new Set(currentEq?.fillers).size > 1;
+    const initialFiller = mixed ? "mixed" : currentEq?.filler ?? currentEq?.fillers?.[0] ?? "";
     $("current").innerHTML =
       `<div class="line"><strong>${esc(y?.name || "Empty")}</strong><button id="remove">Remove</button></div>` +
       (y
         ? details(y) +
           (y.sockets
-            ? `<label>All ${y.sockets} sockets<select id="filler"><option value="">Leave empty</option>${cat.fillers.map((f) => `<option value="${esc(f.code)}" ${initialFiller === f.code ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>`
+            ? `<label>All ${y.sockets} sockets<select id="filler">${mixed ? '<option value="mixed" selected>Keep individual sockets</option>' : ""}<option value="">Leave empty</option>${cat.fillers.map((f) => `<option value="${esc(f.code)}" ${initialFiller === f.code ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>`
             : "") +
           '<p id="delta"></p><button id="details">Details</button><button class="gold" id="equip">Equip</button>'
         : "");
@@ -563,7 +611,6 @@ function picker(slot) {
       commit(next);
     };
     if (!y) return;
-    $("details").onclick = () => void itemDetail(slot, x === y ? d.equipment[slot] : { id: y.id, base: y.base });
     const choice = () => {
       const fillerChanged = !!$("filler") && $("filler").value !== initialFiller;
       if (currentEq && !fillerChanged) return structuredClone(currentEq);
@@ -573,37 +620,10 @@ function picker(slot) {
       else delete next.filler;
       return next;
     };
-    $("equip").onclick = () => {
-      const next = structuredClone(d);
-      next.equipment[slot] = choice();
-      $("modal").close();
-      commit(next);
-    };
-    async function delta() {
-      const id = ++serial,
-        el = $("delta");
-      if (!result) return;
-      try {
-        const a = await post("inspect", { ...d, equipment: { ...d.equipment, [slot]: choice() } });
-        if (id !== serial || !el.isConnected) return;
-        if (!a.result) {
-          el.textContent = a.error;
-          return;
-        }
-        const signed = (n) => (n > 0 ? "+" : "") + fmt(n);
-        const changes = Object.entries(a.result.sheet).filter(([k, v]) => v !== result.sheet[k]);
-        el.textContent =
-          [
-            ...a.result.unmet,
-            ...(value(a.result) !== value(result)
-              ? [(d.objective === "hit" ? "Per hit " : "DPS ") + signed(value(a.result) - value(result))]
-              : []),
-            ...changes.map(([k, v]) => (labels[k] || title(k)) + " " + signed(v - result.sheet[k])),
-          ].join(" · ") || "No change to the sheet.";
-      } catch (e) {
-        el.textContent = e.message;
-      }
-    }
+    $("details").onclick = () => void itemDetail(slot, choice());
+    const delta = equipmentPreview($("equip"), $("delta"), () => ({
+      ...d, equipment: { ...d.equipment, [slot]: choice() },
+    }));
     if ($("filler")) $("filler").onchange = delta;
     delta();
   }
@@ -621,7 +641,7 @@ function picker(slot) {
       const b = e.target.closest("[data-index]");
       if (b) {
         select(matches[b.dataset.index]);
-        $("equip").focus();
+        $("details").focus();
       }
     };
   }
@@ -634,21 +654,24 @@ async function itemDetail(slot, eq, { readOnly = false, equipped, context } = {}
   if (!eq) return;
   // Set progress must count the proposed swap, not the currently worn gear.
   const proposed = { ...(equipped ?? d.equipment), [slot]: eq };
+  const origin = $("content").firstElementChild, revision = version;
+  const roll = context?.roll ?? d.roll;
   let detail;
   try {
     detail = await post("item-detail", {
       id: eq.id, base: eq.base, slot,
-      class: context?.class ?? d.class, level: context?.level ?? d.level, roll: context?.roll ?? d.roll,
+      class: context?.class ?? d.class, level: context?.level ?? d.level, roll,
       rolls: eq.rolls, equipped: proposed,
     });
   } catch (e) {
     status(e.message, true);
     return;
   }
+  if (!origin?.isConnected || !$("modal").open || revision !== version) return;
   const currentFillers = eq.fillers ?? (eq.filler ? Array(detail.sockets).fill(eq.filler) : Array(detail.sockets).fill(null));
   const edits = { rolls: { ...(eq.rolls ?? {}) }, fillers: [...currentFillers] };
   const propRow = (p) => {
-    const value = edits.rolls[p.key] ?? (d.roll === "min" ? p.min : d.roll === "max" ? p.max : (p.min + p.max) / 2);
+    const value = edits.rolls[p.key] ?? (roll === "min" ? p.min : roll === "max" ? p.max : (p.min + p.max) / 2);
     return `<div class="line"><span>${esc(p.label)}<br><small>${p.min}–${p.max}${p.editable ? "" : " · " + esc(p.reason || "fixed")}</small></span>${
       p.editable
         ? `<input type="number" min="${p.min}" max="${p.max}" step="1" value="${value}" data-roll="${esc(p.key)}" aria-label="${esc(p.label)}">`
@@ -663,54 +686,27 @@ async function itemDetail(slot, eq, { readOnly = false, equipped, context } = {}
     ${detail.runes ? `<p>Runes (fixed recipe): ${esc(detail.runes.join(" + "))}</p>` : ""}
     ${detail.set ? `<h3>${esc(detail.set.name)} · ${detail.set.piecesWorn}/${detail.set.totalPieces} pieces</h3>
       ${detail.set.bonuses.map((b) => `<p class="${b.active ? "" : "hint"}">${b.need} pieces${b.active ? " — active" : " — not yet"}: ${esc(b.stats.join(" · "))}</p>`).join("")}` : ""}
-    <h3>Rolls</h3><div id="detail-props">${detail.props.map(propRow).join("")}</div>
+    <fieldset id="item-fields" ${readOnly ? "disabled" : ""}><h3>Rolls</h3><div id="detail-props">${detail.props.map(propRow).join("")}</div>
     ${detail.sockets ? `<h3>Sockets</h3>${detail.sockets ? edits.fillers.map((f, i) => `<label>Socket ${i + 1}<select data-socket="${i}" ${detail.recipeFixed ? "disabled" : ""}><option value="">Empty</option>${cat.fillers.map((x) => `<option value="${esc(x.code)}" ${f === x.code ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`).join("") : ""}` : ""}
     ${detail.recipeFixed ? `<p class="hint">Runeword sockets are fixed by the recipe.</p>` : ""}
     ${detail.notes?.length ? `<p class="hint">${esc(detail.notes.join(" "))}</p>` : ""}
-    <p id="detail-delta"></p>
+    </fieldset><p id="detail-delta" aria-live="polite"></p>
     ${readOnly ? "" : `<div class="actions sticky"><button id="detail-reset">Reset rolls</button><button class="gold" id="detail-equip">Equip</button></div>`}`,
   );
   if (readOnly) return;
-  let serial = 0;
   const candidate = () => {
     const entry = { id: eq.id, base: eq.base };
     if (detail.sockets) entry.fillers = [...edits.fillers];
     if (Object.keys(edits.rolls).length) entry.rolls = { ...edits.rolls };
     return { ...d, equipment: { ...d.equipment, [slot]: entry } };
   };
-  const preview = async () => {
-    const run = ++serial, el = $("detail-delta");
-    const invalid = validateEdits(detail, edits);
-    if (invalid.length) { if (el) { el.textContent = invalid.join(" "); el.classList.add("bad"); } return; }
-    try {
-      const a = await post("inspect", candidate());
-      if (run !== serial || !el.isConnected) return;
-      if (!a.result) { el.textContent = a.error || "This item cannot be evaluated with the current draft."; return; }
-      if (!result) { el.textContent = "Equip to see the sheet change."; return; }
-      const signed = (n) => (n > 0 ? "+" : "") + fmt(n);
-      const changes = Object.entries(a.result.sheet).filter(([k, v]) => v !== result.sheet[k]);
-      el.textContent = [...a.result.unmet, ...(value(a.result) !== value(result) ? [(d.objective === "hit" ? "Per hit " : "DPS ") + signed(value(a.result) - value(result))] : []), ...changes.map(([k, v]) => (labels[k] || title(k)) + " " + signed(v - result.sheet[k]))].join(" · ") || "No change to the sheet.";
-    } catch (e) {
-      if (run === serial) el.textContent = e.message;
-    }
-  };
-  $("content").onchange = (e) => {
-    if (e.target.dataset.roll) edits.rolls[e.target.dataset.roll] = Number(e.target.value);
+  const preview = equipmentPreview($("detail-equip"), $("detail-delta"), candidate, () => validateEdits(detail, edits));
+  $("item-fields").oninput = (e) => {
+    if (e.target.dataset.roll) edits.rolls[e.target.dataset.roll] = e.target.valueAsNumber;
     if (e.target.dataset.socket !== undefined) edits.fillers[+e.target.dataset.socket] = e.target.value || null;
     void preview();
   };
-  $("detail-reset").onclick = () => { edits.rolls = {}; openDetailAgain(); };
-  $("detail-equip").onclick = () => {
-    const errors = validateEdits(detail, edits);
-    if (errors.length) {
-      const el = $("detail-delta");
-      if (el) { el.textContent = errors.join(" "); el.classList.add("bad"); }
-      status("Fix the highlighted rolls before equipping: " + errors.join(" "), true);
-      return;
-    }
-    $("modal").close();
-    commit(candidate());
-  };
+  $("detail-reset").onclick = openDetailAgain;
   function openDetailAgain() { void itemDetail(slot, { ...eq, rolls: {}, fillers: edits.fillers }); }
   void preview();
 }
@@ -901,7 +897,10 @@ async function showLibrary() {
       await switchTo(record);
       $("modal").close();
     } else if (b.dataset.export) {
-      exportRecord(record);
+      // The active row may have a newer draft than IndexedDB, especially after a failed write.
+      if (id === activeRecord?.id) {
+        exportRecord({ ...activeRecord, document: serializeDocument(activeRecord.name, d, activeRecord.document.dataRevision) });
+      } else exportRecord(record);
     } else if (b.dataset.duplicate) {
       const copy = await lib.create(newRecord(displayName(record) + " copy", record.document.draft));
       status(`Duplicated as “${displayName(copy)}”.`);
@@ -993,8 +992,11 @@ async function compareBuilds() {
     if (r.unit === "text") return "";
     return sign + fmt(r.delta);
   };
+  const body = $("cmp-body");
   async function evaluate() {
     const run = ++serial;
+    const current = () => run === serial && body.isConnected && $("modal").open;
+    body.textContent = "Evaluating…";
     const aRec = byId.get(aId), bRec = byId.get(bId);
     if (!aRec || !bRec) return;
     const drafts = { a: validateDraft(aRec.document.draft), b: validateDraft(bRec.document.draft) };
@@ -1003,6 +1005,7 @@ async function compareBuilds() {
     if (mode === "b") { drafts.a = withAssumptions(drafts.a, drafts.b); }
     // Staleness: the stored revisions must still match the snapshots loaded.
     const freshA = await lib.load(aId), freshB = await lib.load(bId);
+    if (!current()) return;
     stale = freshA?.revision !== aRec.revision || freshB?.revision !== bRec.revision;
     $("cmp-stale").hidden = !stale;
     $("cmp-refresh").hidden = !stale;
@@ -1015,7 +1018,7 @@ async function compareBuilds() {
       }
     };
     const [sideA, sideB] = await Promise.all([inspectSide(drafts.a), inspectSide(drafts.b)]);
-    if (run !== serial || !$("cmp-body")) return;
+    if (!current()) return;
     const { rows, errors } = buildComparison(sideA, sideB, {
       diffOnly,
       gearLabels: Object.fromEntries(slots.map((s) => [s, gearLabelFor(s)])),
@@ -1060,8 +1063,10 @@ async function init() {
     channel.onmessage = async (e) => {
       if (e.data?.type !== "saved" || e.data.id !== activeRecord?.id || e.data.revision <= activeRecord.revision) return;
       // Never adopt a remote revision over unsaved local edits.
-      if (conflictState || saveFailed || saveTimer || saveTail === undefined) return;
+      if (conflictState || saveFailed || saveTimer || saveState !== "Saved") return;
+      const source = activeRecord, local = d;
       const fresh = await lib.load(e.data.id);
+      if (source !== activeRecord || local !== d || saveState !== "Saved") return;
       if (fresh && fresh.revision === e.data.revision) {
         activeRecord = fresh;
         d = validateDraft(fresh.document.draft);

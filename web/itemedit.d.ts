@@ -1,0 +1,1 @@
+export function validateEdits(detail: { sockets?: number; props?: { key: string; label: string; min: number; max: number; editable?: boolean }[] }, edits: { rolls?: Record<string, number>; fillers?: (string | null)[] }): string[];

@@ -39057,7 +39057,13 @@ var inventory = external_exports.strictObject({
   bases: external_exports.array(external_exports.strictObject({ code: external_exports.string(), sockets: external_exports.number().int().positive() })).optional(),
   runes: external_exports.array(external_exports.string()).optional()
 }).optional().describe("Only use listed unique/set names, finished runewords, socketed base codes and rune names. Repeat entries for copies. Loose sockets remain empty.");
-var exactGear = external_exports.partialRecord(external_exports.enum(SLOTS), external_exports.strictObject({ id: external_exports.string(), base: external_exports.string(), filler: external_exports.string().optional() })).optional();
+var exactGear = external_exports.partialRecord(external_exports.enum(SLOTS), external_exports.strictObject({
+  id: external_exports.string(),
+  base: external_exports.string(),
+  filler: external_exports.string().optional(),
+  fillers: external_exports.array(external_exports.string().nullable()).optional(),
+  rolls: external_exports.record(external_exports.string(), external_exports.number()).optional()
+})).optional();
 var optimizeShape = {
   minimumSkillPoints: ints("Hard rank floors, including utility skills. Adds prerequisites, then optimizes ranks and gear. Omit skillPoints."),
   exactGear,

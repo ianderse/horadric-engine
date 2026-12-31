@@ -5,6 +5,7 @@ import {
 } from "./builddoc.js";
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
 import { buildComparison } from "./compare.js";
+import { validateEdits } from "./itemedit.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(
@@ -76,6 +77,7 @@ let lib,
   saveTail = Promise.resolve(),
   saveState = "Saved",
   conflictState = null,
+  saveFailed = false,
   channel;
 const historyFor = (id) => {
   let h = histories.get(id ?? "session");
@@ -136,13 +138,15 @@ function autosave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveTail = saveTail.then(runSave, runSave); }, 120);
 }
+/** Flush pending autosaves. Resolves false when the current draft could not
+ *  be persisted; callers must not switch builds in that case. */
 async function flushSave() {
   clearTimeout(saveTimer);
   saveTail = saveTail.then(runSave, runSave);
-  await saveTail;
+  return saveTail;
 }
 async function runSave() {
-  if (!activeRecord) return;
+  if (!activeRecord) return true;
   const id = activeRecord.id, expected = activeRecord.revision;
   let rec;
   try {
@@ -150,17 +154,20 @@ async function runSave() {
   } catch (e) {
     setSaveState("Save failed");
     status("The draft could not be encoded for saving: " + e.message, true);
-    return;
+    return false;
   }
   try {
     const saved = await lib.saveActive(rec, expected);
-    if (activeRecord?.id !== id) return;
+    if (activeRecord?.id !== id) return true;
     activeRecord = saved;
     conflictState = null;
+    saveFailed = false;
     setSaveState("Saved");
     channel?.postMessage({ type: "saved", id, revision: saved.revision });
+    return true;
   } catch (e) {
-    if (activeRecord?.id !== id) return;
+    if (activeRecord?.id !== id) return true;
+    saveFailed = true;
     if (e instanceof ConflictError) {
       conflictState = { id, expected };
       setSaveState("Save conflict");
@@ -169,6 +176,7 @@ async function runSave() {
       setSaveState("Save failed");
       status("Local save failed: " + e.message + " Your draft is still editable; use Builds → Export to back it up.", true);
     }
+    return false;
   }
 }
 async function switchTo(record) {
@@ -183,12 +191,16 @@ async function switchTo(record) {
   selected = d.skill || "";
   activeRecord = record;
   conflictState = null;
+  saveFailed = false;
   try { await lib.activate(record.id); } catch { /* pointer is best-effort; the record itself is authoritative */ }
   setSaveState("Saved");
   refresh(true);
 }
 async function newBuild() {
-  await flushSave();
+  if (!(await flushSave())) {
+    status("Your current edits could not be saved, so the build was not switched. Resolve the conflict first (Builds → Save as).", true);
+    return;
+  }
   const created = await lib.create(newRecord("", blank(d.class)));
   await switchTo(created);
   status("New build started. The previous draft stays in Builds.");
@@ -531,12 +543,16 @@ function picker(slot) {
   }
   let serial = 0;
   function select(y) {
+    // Re-equipping the item already worn must keep its rolls and per-socket
+    // fillers unless the picker filler control is changed.
+    const currentEq = x === y ? d.equipment[slot] : undefined;
+    const initialFiller = currentEq?.filler ?? (currentEq?.fillers?.find(Boolean) ?? "");
     $("current").innerHTML =
       `<div class="line"><strong>${esc(y?.name || "Empty")}</strong><button id="remove">Remove</button></div>` +
       (y
         ? details(y) +
           (y.sockets
-            ? `<label>All ${y.sockets} sockets<select id="filler"><option value="">Leave empty</option>${cat.fillers.map((f) => `<option value="${esc(f.code)}" ${x === y && d.equipment[slot]?.filler === f.code ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>`
+            ? `<label>All ${y.sockets} sockets<select id="filler"><option value="">Leave empty</option>${cat.fillers.map((f) => `<option value="${esc(f.code)}" ${initialFiller === f.code ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>`
             : "") +
           '<p id="delta"></p><button id="details">Details</button><button class="gold" id="equip">Equip</button>'
         : "");
@@ -548,11 +564,15 @@ function picker(slot) {
     };
     if (!y) return;
     $("details").onclick = () => void itemDetail(slot, x === y ? d.equipment[slot] : { id: y.id, base: y.base });
-    const choice = () => ({
-      id: y.id,
-      base: y.base,
-      ...($("filler")?.value ? { filler: $("filler").value } : {}),
-    });
+    const choice = () => {
+      const fillerChanged = !!$("filler") && $("filler").value !== initialFiller;
+      if (currentEq && !fillerChanged) return structuredClone(currentEq);
+      const next = currentEq && fillerChanged ? { ...structuredClone(currentEq) } : { id: y.id, base: y.base };
+      delete next.fillers;
+      if ($("filler")?.value) next.filler = $("filler").value;
+      else delete next.filler;
+      return next;
+    };
     $("equip").onclick = () => {
       const next = structuredClone(d);
       next.equipment[slot] = choice();
@@ -610,14 +630,16 @@ function picker(slot) {
   $("query").oninput = filter;
   $("query").focus();
 }
-async function itemDetail(slot, eq, { readOnly = false } = {}) {
+async function itemDetail(slot, eq, { readOnly = false, equipped, context } = {}) {
   if (!eq) return;
+  // Set progress must count the proposed swap, not the currently worn gear.
+  const proposed = { ...(equipped ?? d.equipment), [slot]: eq };
   let detail;
   try {
     detail = await post("item-detail", {
       id: eq.id, base: eq.base, slot,
-      class: d.class, level: d.level, roll: d.roll,
-      rolls: eq.rolls, equipped: d.equipment,
+      class: context?.class ?? d.class, level: context?.level ?? d.level, roll: context?.roll ?? d.roll,
+      rolls: eq.rolls, equipped: proposed,
     });
   } catch (e) {
     status(e.message, true);
@@ -658,6 +680,8 @@ async function itemDetail(slot, eq, { readOnly = false } = {}) {
   };
   const preview = async () => {
     const run = ++serial, el = $("detail-delta");
+    const invalid = validateEdits(detail, edits);
+    if (invalid.length) { if (el) { el.textContent = invalid.join(" "); el.classList.add("bad"); } return; }
     try {
       const a = await post("inspect", candidate());
       if (run !== serial || !el.isConnected) return;
@@ -677,6 +701,13 @@ async function itemDetail(slot, eq, { readOnly = false } = {}) {
   };
   $("detail-reset").onclick = () => { edits.rolls = {}; openDetailAgain(); };
   $("detail-equip").onclick = () => {
+    const errors = validateEdits(detail, edits);
+    if (errors.length) {
+      const el = $("detail-delta");
+      if (el) { el.textContent = errors.join(" "); el.classList.add("bad"); }
+      status("Fix the highlighted rolls before equipping: " + errors.join(" "), true);
+      return;
+    }
     $("modal").close();
     commit(candidate());
   };
@@ -863,7 +894,10 @@ async function showLibrary() {
     const record = records.find((r) => r.id === id);
     if (!record) return;
     if (b.dataset.open) {
-      await flushSave();
+      if (record.id !== activeRecord?.id && !(await flushSave())) {
+        status("Your current edits could not be saved, so the build was not switched. Resolve the conflict first (Builds → Save as).", true);
+        return;
+      }
       await switchTo(record);
       $("modal").close();
     } else if (b.dataset.export) {
@@ -888,7 +922,10 @@ async function showLibrary() {
     } else if (b.dataset.delete) {
       if (!confirm(`Delete “${displayName(record)}”? This cannot be undone.`)) return;
       if (record.id === activeRecord?.id) {
-        await flushSave();
+        if (!(await flushSave())) {
+          status("Your current edits could not be saved, so the build was not deleted. Resolve the conflict first.", true);
+          return;
+        }
         const created = await lib.create(newRecord("", blank(d.class)));
         await switchTo(created);
         await lib.remove(record.id);
@@ -906,6 +943,7 @@ const gearLabelFor = (slot) => (eq) => {
   let text = (found?.name || eq.id) + " · " + (found?.label || eq.base);
   const fillers = eq.fillers ?? (eq.filler ? Array(found?.sockets || 1).fill(eq.filler) : []);
   if (fillers.length) text += " · " + fillers.map((f) => (f ? cat.fillers.find((x) => x.code === f)?.name || f : "empty")).join(", ");
+  if (eq.rolls) text += " · rolls " + Object.entries(eq.rolls).map(([k, v]) => `${k}=${v}`).join(", ");
   return text;
 };
 function withAssumptions(draft, source) {
@@ -992,9 +1030,9 @@ async function compareBuilds() {
         section = r.section;
         html += `<h3>${esc(section)}</h3><table><thead><tr><th>${esc(r.section === "Equipment" ? "Slot" : "Row")}</th><th>A · ${esc(displayName(aRec))}</th><th>B · ${esc(displayName(bRec))}</th><th>Δ (B − A)</th></tr></thead><tbody>`;
       }
-      const detailBtn = r.section === "Equipment" && (drafts.a.equipment?.[r.label] || drafts.b.equipment?.[r.label])
-        ? ` <button data-cmp-detail="${esc(r.label)}">Details</button>` : "";
-      html += `<tr><th>${esc(r.label)}</th><td>${cell(r.a)}</td><td>${cell(r.b)}</td><td>${deltaCell(r)}${detailBtn}</td></tr>`;
+      const detailBtn = (side) => r.section === "Equipment" && drafts[side].equipment?.[r.label]
+        ? ` <button data-cmp-detail="${esc(r.label)}" data-cmp-side="${side}">Details</button>` : "";
+      html += `<tr><th>${esc(r.label)}</th><td>${cell(r.a)}${detailBtn("a")}</td><td>${cell(r.b)}${detailBtn("b")}</td><td>${deltaCell(r)}</td></tr>`;
     }
     if (section) html += "</tbody></table>";
     $("cmp-body").innerHTML = html || "<p>No differences.</p>";
@@ -1007,8 +1045,9 @@ async function compareBuilds() {
   $("cmp-body").onclick = (e) => {
     const b = e.target.closest("[data-cmp-detail]");
     if (!b) return;
-    const eq = lastDrafts?.a.equipment?.[b.dataset.cmpDetail] ?? lastDrafts?.b.equipment?.[b.dataset.cmpDetail];
-    if (eq) void itemDetail(b.dataset.cmpDetail, eq, { readOnly: true });
+    const side = lastDrafts?.[b.dataset.cmpSide ?? "a"];
+    const eq = side?.equipment?.[b.dataset.cmpDetail];
+    if (eq) void itemDetail(b.dataset.cmpDetail, eq, { readOnly: true, equipped: side.equipment, context: { class: side.class, level: side.level, roll: side.roll } });
   };
   $("cmp-refresh").onclick = () => { void compareBuilds(); };
   $("cmp-close").onclick = () => $("modal").close();
@@ -1020,7 +1059,8 @@ async function init() {
     channel = new BroadcastChannel("horadric-engine");
     channel.onmessage = async (e) => {
       if (e.data?.type !== "saved" || e.data.id !== activeRecord?.id || e.data.revision <= activeRecord.revision) return;
-      if (saveTimer || saveTail === undefined) return;
+      // Never adopt a remote revision over unsaved local edits.
+      if (conflictState || saveFailed || saveTimer || saveTail === undefined) return;
       const fresh = await lib.load(e.data.id);
       if (fresh && fresh.revision === e.data.revision) {
         activeRecord = fresh;
@@ -1060,6 +1100,7 @@ async function init() {
   }
   if (!activeRecord) {
     activeRecord = await lib.create(newRecord("", starterDraft()));
+    await lib.activate(activeRecord.id);
     if (!(await lib.seeded())) await lib.markSeeded();
   }
   selected = d.skill || "";

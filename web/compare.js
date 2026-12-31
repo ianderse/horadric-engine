@@ -81,10 +81,11 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
   const sheetKeys = new Set([...Object.keys(a.result?.sheet ?? {}), ...Object.keys(b.result?.sheet ?? {})]);
   for (const k of [...sheetKeys].sort())
     rows.push(row("Sheet", k, num(a.result?.sheet?.[k]), num(b.result?.sheet?.[k]), PCT_POINT_KEYS.has(k) ? "pp" : "number"));
-  // Damage. Suppressed when assumptions differ or a side failed.
+  // Damage. Suppressed when assumptions differ, a side failed, or either
+  // side is infeasible (its damage is not a comparable optimum).
   const dmgA = num(a.result?.damageExact) ?? num(a.result?.averageDamagePerHit);
   const dmgB = num(b.result?.damageExact) ?? num(b.result?.averageDamagePerHit);
-  if (comparable && a.result && b.result) {
+  if (comparable && a.result && b.result && a.result.feasible && b.result.feasible) {
     rows.push(pctRow("Damage", "Average damage per hit", dmgA, dmgB));
     const dpsA = unroundedDps(a), dpsB = unroundedDps(b);
     if (dpsA !== null && dpsB !== null) rows.push(pctRow("Damage", "Expected DPS", dpsA, dpsB));
@@ -92,7 +93,11 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
     rows.push(row("Damage", "Frames", num(a.result.throughput?.frames), num(b.result.throughput?.frames)));
     rows.push(row("Damage", "Next breakpoint", num(a.result.throughput?.nextBreakpoint), num(b.result.throughput?.nextBreakpoint)));
   } else {
-    const reason = !a.result || !b.result ? "One side could not be evaluated" : "Assumptions differ: primary, objective, difficulty or target";
+    const reason = !a.result || !b.result
+      ? "One side could not be evaluated"
+      : !a.result.feasible || !b.result.feasible
+        ? "One side does not meet its requirements"
+        : "Assumptions differ: primary, objective, difficulty or target";
     rows.push(suppressed("Damage", "Average damage per hit", dmgA, dmgB, reason));
     rows.push(suppressed("Damage", "Expected DPS", unroundedDps(a), unroundedDps(b), reason));
   }

@@ -41,7 +41,12 @@ const inventory = z.strictObject({
   bases: z.array(z.strictObject({ code: z.string(), sockets: z.number().int().positive() })).optional(),
   runes: z.array(z.string()).optional(),
 }).optional().describe("Only use listed unique/set names, finished runewords, socketed base codes and rune names. Repeat entries for copies. Loose sockets remain empty.");
-const exactGear = z.partialRecord(z.enum(SLOTS), z.strictObject({ id: z.string(), base: z.string(), filler: z.string().optional() })).optional();
+const exactGear = z.partialRecord(z.enum(SLOTS), z.strictObject({
+  id: z.string(), base: z.string(),
+  filler: z.string().optional(),
+  fillers: z.array(z.string().nullable()).optional(),
+  rolls: z.record(z.string(), z.number()).optional(),
+})).optional();
 const optimizeShape = {
   minimumSkillPoints: ints("Hard rank floors, including utility skills. Adds prerequisites, then optimizes ranks and gear. Omit skillPoints."),
   exactGear,

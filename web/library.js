@@ -19,6 +19,19 @@ export class MemoryBackend {
   async transact(ops) {
     await this._tick();
     if (this.failNext) { this.failNext = false; const e = new Error("Storage quota exceeded."); e.name = "QuotaExceededError"; throw e; }
+    // Revision checks run here, in the same atomic step as the writes, so
+    // two writers racing past a read cannot both overwrite each other.
+    for (const o of ops) {
+      if (o.expectRevision === undefined && !o.expectAbsent) continue;
+      const key = o.op === "put" ? o.value.key ?? o.value.id : o.key;
+      const current = this.stores[o.store].get(key);
+      if (o.expectAbsent && current) {
+        const e = new Error(`Record ${key} already exists.`); e.name = "AlreadyExists"; e.actual = current.revision; throw e;
+      }
+      if (o.expectRevision !== undefined && current?.revision !== o.expectRevision) {
+        const e = new Error(`Revision conflict on ${key}.`); e.name = "RevisionConflict"; e.actual = current?.revision; throw e;
+      }
+    }
     // Apply to copies first so a bad op cannot leave a partial write.
     const staged = new Map(ops.map((o) => [o, structuredClone(o.value)]));
     for (const o of ops) {
@@ -69,14 +82,40 @@ export function indexedDBBackend(dbName = "horadric-engine", version = 1) {
       return values.map((v) => structuredClone(v));
     },
     async transact(ops) {
+      const db = await open();
       const stores = [...new Set(ops.map((o) => o.store))];
-      await run("readwrite", stores, (tx) => {
-        for (const o of ops) {
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(stores, "readwrite");
+        let captured;
+        const apply = (o) => new Promise((res, rej) => {
           const store = tx.objectStore(o.store);
-          if (o.op === "put") store.put(structuredClone(o.value));
-          else if (o.op === "del") store.delete(o.key);
-          else throw new Error(`Unknown storage op "${o.op}".`);
-        }
+          const key = o.op === "put" ? o.value.key ?? o.value.id : o.key;
+          const doWrite = () => {
+            const r = o.op === "put" ? store.put(structuredClone(o.value)) : store.delete(o.key);
+            r.onsuccess = () => res(); r.onerror = () => rej(r.error);
+          };
+          if (o.expectRevision === undefined && !o.expectAbsent) { doWrite(); return; }
+          const req = store.get(key);
+          req.onsuccess = () => {
+            const current = req.result;
+            if (o.expectAbsent && current) {
+              const e = new Error(`Record ${key} already exists.`); e.name = "AlreadyExists"; e.actual = current.revision;
+              captured ??= e; rej(e); return;
+            }
+            if (o.expectRevision !== undefined && current?.revision !== o.expectRevision) {
+              const e = new Error(`Revision conflict on ${key}.`); e.name = "RevisionConflict"; e.actual = current?.revision;
+              captured ??= e; rej(e); return;
+            }
+            doWrite();
+          };
+          req.onerror = () => rej(req.error);
+        });
+        let chain = Promise.resolve();
+        for (const o of ops) chain = chain.then(() => apply(o)).catch((e) => { captured ??= e; tx.abort(); throw e; });
+        chain.catch(() => {});
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(captured ?? tx.error ?? new Error("Storage transaction aborted."));
       });
     },
   };
@@ -105,34 +144,42 @@ export class Library {
   /** Create a brand-new record (revision 1). Returns the stored record. */
   async create(record) {
     return this._queue(record.id, async () => {
-      if (await this.backend.get("builds", record.id)) throw new Error(`Record ${record.id} already exists.`);
       record.revision = 1; record.updatedAt = this.now();
-      await this.backend.transact([{ op: "put", store: "builds", value: structuredClone(record) }]);
+      try {
+        await this.backend.transact([{ op: "put", store: "builds", value: structuredClone(record), expectAbsent: true }]);
+      } catch (e) {
+        if (e?.name === "AlreadyExists") throw new Error(`Record ${record.id} already exists.`);
+        throw e;
+      }
       return structuredClone(record);
     });
   }
   /** Persist edits to an existing record, guarded by its expected revision. */
   async save(record, expectedRevision) {
     return this._queue(record.id, async () => {
-      const current = await this.backend.get("builds", record.id);
-      if (!current) throw new ConflictError(record.id, expectedRevision, undefined);
-      if (current.revision !== expectedRevision) throw new ConflictError(record.id, expectedRevision, current.revision);
-      const next = { ...structuredClone(record), revision: current.revision + 1, updatedAt: this.now() };
-      await this.backend.transact([{ op: "put", store: "builds", value: next }]);
+      const next = { ...structuredClone(record), revision: expectedRevision + 1, updatedAt: this.now() };
+      try {
+        await this.backend.transact([{ op: "put", store: "builds", value: next, expectRevision: expectedRevision }]);
+      } catch (e) {
+        if (e?.name === "RevisionConflict") throw new ConflictError(record.id, expectedRevision, e.actual);
+        throw e;
+      }
       return next;
     });
   }
   /** Save a record and move the active pointer in one transaction. */
   async saveActive(record, expectedRevision) {
     return this._queue(record.id, async () => {
-      const current = await this.backend.get("builds", record.id);
-      if (!current) throw new ConflictError(record.id, expectedRevision, undefined);
-      if (current.revision !== expectedRevision) throw new ConflictError(record.id, expectedRevision, current.revision);
-      const next = { ...structuredClone(record), revision: current.revision + 1, updatedAt: this.now() };
-      await this.backend.transact([
-        { op: "put", store: "builds", value: next },
-        { op: "put", store: "meta", value: { key: "active", id: record.id, revision: next.revision } },
-      ]);
+      const next = { ...structuredClone(record), revision: expectedRevision + 1, updatedAt: this.now() };
+      try {
+        await this.backend.transact([
+          { op: "put", store: "builds", value: next, expectRevision: expectedRevision },
+          { op: "put", store: "meta", value: { key: "active", id: record.id, revision: next.revision } },
+        ]);
+      } catch (e) {
+        if (e?.name === "RevisionConflict") throw new ConflictError(record.id, expectedRevision, e.actual);
+        throw e;
+      }
       return next;
     });
   }

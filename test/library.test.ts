@@ -31,6 +31,33 @@ test("stale revision conflicts without touching the stored record", async () => 
   assert.equal((await lib.load(rec.id))?.document.draft.level, 31);
 });
 
+test("two writers racing on one backend: exactly one save wins", async () => {
+  const backend = new MemoryBackend();
+  backend.delayMs = 10;
+  const a = new Library(backend), b = new Library(backend);
+  const rec = await a.create(newRecord("Main", starter()));
+  const attempt = (lib: Library, level: number) =>
+    lib.saveActive({ ...rec, document: { ...rec.document, draft: { ...rec.document.draft, level } } }, 1);
+  const results = await Promise.allSettled([attempt(a, 31), attempt(b, 32)]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  const loser = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+  assert.ok(loser.reason instanceof ConflictError);
+  assert.equal((await a.load(rec.id))?.revision, 2);
+});
+
+test("concurrent create of the same id: exactly one record is stored", async () => {
+  const backend = new MemoryBackend();
+  backend.delayMs = 10;
+  const a = new Library(backend), b = new Library(backend);
+  const base = newRecord("Main", starter());
+  const results = await Promise.allSettled([
+    a.create({ ...base }),
+    b.create({ ...base }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await a.list()).length, 1);
+});
+
 test("quota failure leaves the previous record intact", async () => {
   const backend = new MemoryBackend();
   const lib = new Library(backend);

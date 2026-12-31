@@ -126,6 +126,7 @@ if (!isMainThread) {
     ["/builddoc.js", ["builddoc.js", "text/javascript"]],
     ["/library.js", ["library.js", "text/javascript"]],
     ["/compare.js", ["compare.js", "text/javascript"]],
+    ["/itemedit.js", ["itemedit.js", "text/javascript"]],
   ]);
   let active = 0;
   const server = createServer(async (req, res) => {

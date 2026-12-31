@@ -64,6 +64,17 @@ test("mismatched primary or target suppresses damage deltas but keeps per-side v
   assert.match(dmg.reason!, /Assumptions differ/);
 });
 
+test("infeasible side suppresses damage deltas even when assumptions match", () => {
+  const a = { draft: draft(), result: result({ feasible: false, damageExact: 10, unmet: ["fcr: need 105"] }) };
+  const b = { draft: draft(), result: result({ feasible: true, damageExact: 11.07 }) };
+  const { rows } = buildComparison(a, b);
+  const dmg = byLabel(rows, "Average damage per hit");
+  assert.equal(dmg.delta, null);
+  assert.equal(dmg.comparable, false);
+  assert.match(dmg.reason ?? "", /requirements/);
+  assert.equal(byLabel(rows, "Feasible").a, false);
+});
+
 test("one failed side keeps the other readable with no misleading gain", () => {
   const a = { draft: draft(), result: result() };
   const b = { draft: draft({ ranks: { "Fire Ball": 1 } }), result: null, error: "Fire Ball requires a hard point in Fire Bolt." };

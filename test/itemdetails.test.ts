@@ -85,6 +85,22 @@ test("locked optimization replay keeps custom rolls and fillers", () => {
   assert.deepEqual(ring.exact, { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 17 } });
 });
 
+test("set progress counts the proposed swap, not the currently worn gear", () => {
+  const visor = s.items.find("Sigon's Visor")[0]!;
+  const shelter = s.items.find("Sigon's Shelter")[0]!;
+  const d = s.itemDetail({
+    id: visor.id, base: visor.base!.code!, class: "Sorceress", level: 80, roll: "avg",
+    equipped: { armor: { id: shelter.id, base: shelter.base!.code! } },
+  });
+  // The Visor is not yet worn, so only the Shelter counts.
+  assert.equal(d.set!.piecesWorn, 1);
+  const proposed = s.itemDetail({
+    id: visor.id, base: visor.base!.code!, class: "Sorceress", level: 80, roll: "avg",
+    equipped: { armor: { id: shelter.id, base: shelter.base!.code! }, helm: { id: visor.id, base: visor.base!.code! } },
+  });
+  assert.equal(proposed.set!.piecesWorn, 2);
+});
+
 test("set progress counts distinct worn pieces and thresholds", () => {
   const visor = s.items.find("Sigon's Visor")[0]!;
   const shelter = s.items.find("Sigon's Shelter")[0]!;

@@ -39024,6 +39024,12 @@ var Items = class {
     const exact = this.all.filter((i) => i.name.toLowerCase() === q || i.id.toLowerCase() === q);
     return exact.length ? exact : this.all.filter((i) => i.name.toLowerCase().includes(q));
   }
+  index;
+  /** Catalog lookup by id; `all` is a few thousand entries, so linear scans in
+   *  hot paths (eligibility checks over every item) are not enough. */
+  byId(id) {
+    return (this.index ??= new Map(this.all.map((i) => [i.id, i]))).get(id);
+  }
   fits(rw, b) {
     const t = this.d.baseTypes(b);
     return rw.baseTypesAllowed.some((x) => t.has(x)) && !rw.baseTypesExcluded.some((x) => t.has(x));

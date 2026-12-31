@@ -47,6 +47,60 @@ export class Service {
     }
     return { total: hits.length, items: hits.slice(0, q.limit ?? 10).map((i) => this.item(i)) };
   }
+  itemDetail(q: { id: string; base: string; slot?: string; class: string; level: number; roll: Request["roll"]; rolls?: Record<string, number>; equipped?: Partial<Record<string, { id: string; base: string }>> }) {
+    const it = this.items.all.find((x) => x.id === q.id);
+    if (!it) throw new Error(`Unknown item "${q.id}".`);
+    const base = this.data.bases.get(q.base);
+    if (!base) throw new Error(`Unknown base "${q.base}".`);
+    const cls = parseClass(q.class);
+    const first = [...this.data.skills.values()].find((s) => s.charclass === cls)!;
+    const p = this.optimizer.prepare({ class: q.class, skill: first.skill!, level: q.level, roll: q.roll });
+    const cand = this.optimizer.candForDetail(p, it, base, q.rolls);
+    if (!cand) throw new Error(`${it.name} cannot be used by a level ${q.level} ${CLASS_NAMES[cls]} on base ${q.base}.`);
+    const props = [];
+    for (let i = 0; i < it.mods.length;) {
+      const group = [it.mods[i]!];
+      let j = i + 1;
+      while (j < it.mods.length && it.mods[j]!.code === it.mods[i]!.code && it.mods[j]!.stat !== it.mods[i]!.stat) group.push(it.mods[j++]!);
+      const key = group[0].src ?? `${group[0].code}#${i}`;
+      const min = Math.min(...group.map((m) => m.min)), max = Math.max(...group.map((m) => m.max));
+      const variable = group.some((m) => m.min < m.max);
+      let editable = false, reason: string | undefined;
+      if (!variable) reason = "Fixed value";
+      else if (group.some((m) => m.perLevel)) reason = "Scales with character level";
+      else if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) reason = "Damage range endpoints";
+      else if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) reason = "Proc or charge level";
+      else if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) reason = "Fixed item property";
+      else editable = true;
+      props.push({
+        key, label: this.items.propLine(group),
+        stat: group[0].stat, min, max, editable, ...(reason ? { reason } : {}),
+        value: q.rolls?.[key] ?? undefined,
+      });
+      i = j;
+    }
+    const worn = new Set(Object.values(q.equipped ?? {}).map((e) => e?.id).filter(Boolean) as string[]);
+    const setMembers = it.set ? this.items.all.filter((x) => x.set === it.set) : [];
+    const piecesWorn = setMembers.filter((x) => worn.has(x.id)).length;
+    const set = it.set ? {
+      name: this.data.text(it.set),
+      piecesWorn,
+      totalPieces: setMembers.length,
+      bonuses: [...(it.setBonuses ?? []), ...(this.items.setFull.get(it.set) ?? [])]
+        .sort((a, b) => a.need - b.need)
+        .map((b) => ({ need: b.need, stats: this.items.lines(b.mods), active: piecesWorn >= b.need })),
+    } : undefined;
+    return {
+      id: it.id, name: it.name, kind: it.kind, levelReq: cand.levelReq,
+      base: this.data.baseName(q.base), slot: q.slot ?? it.slot ?? this.items.slotOf(base) ?? "not equippable",
+      requirements: { strength: cand.reqStr, dexterity: cand.reqDex, ethereal: cand.eth },
+      sockets: cand.sockets, apply: cand.apply,
+      ...(it.runes ? { runes: it.runes.map(this.runeName), recipeFixed: true } : {}),
+      stats: this.items.lines(it.mods), props,
+      ...(set ? { set } : {}),
+      ...(it.notes.length ? { notes: [...new Set(it.notes)] } : {}),
+    };
+  }
   skill(clsName: string, name: string, level: number, points?: Record<string, number>) {
     const cls: Cls = parseClass(clsName), s = this.data.findSkill(name, cls);
     const pts = new Map<string, number>([[s.skill!, Math.min(level, num(s.maxlvl, 20))]]);

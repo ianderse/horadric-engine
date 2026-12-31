@@ -52,7 +52,7 @@ export class Stock {
     return this.consume([{ item: it, base }]);
   }
 
-  consume(gear: Pick<Cand, "item" | "base">[], report?: Consumption[]): boolean {
+  consume(gear: Pick<Cand, "item" | "base">[], report?: Consumption[], exactRunes?: Map<string, number>): boolean {
     const spent = new Map<string, number>();
     const take = (k: string) => {
       const n = (spent.get(k) ?? 0) + 1;
@@ -60,6 +60,12 @@ export class Stock {
       spent.set(k, n);
       return true;
     };
+    // Exact socket fillers draw from the same rune pool as crafts.
+    if (exactRunes) for (const [code, n] of exactRunes) {
+      const owned = this.counts.get(code) ?? 0;
+      if ((spent.get(code) ?? 0) + n > owned) return false;
+      spent.set(code, (spent.get(code) ?? 0) + n);
+    }
     for (const c of gear) {
       if (!c.item) continue;
       const { name, runes } = c.item, base = c.base!.code!;

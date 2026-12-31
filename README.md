@@ -19,7 +19,11 @@ Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editab
 3. Pick equipment and lock any slots you want to keep. Locking an empty offhand keeps it empty. Use **Settings** for minimum stats, target, roll policy, inventory and custom timing.
 4. Choose **Optimize**. Compare changes to items, skills and stats before applying. Discard the proposal or undo an applied build. Editing during a search cancels the old result.
 
-The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support one filler type per item. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
+The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support an independent filler per socket. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
+
+## Item details
+
+Open **Details** from a slot picker to inspect an item: requirements, every property with its roll range, socket sources and set thresholds. Variable properties can be rolled per copy (for example, two Rings of Engagement with different life), and each native socket can hold its own filler or stay empty. Fixed values — damage ranges, procs, level-scaled effects and runeword recipes — stay read-only. Exact rolls and fillers persist in saves, export, Undo and locked optimization replay; in inventory mode, socket runes draw from the same pool as crafted runewords.
 
 ## Comparing builds
 

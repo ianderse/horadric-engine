@@ -46,7 +46,11 @@ const draft = character
     ranks: numbers,
     keep: numbers,
     locks: z.array(z.enum(SLOTS)).max(10),
-    equipment: z.partialRecord(z.enum(SLOTS), z.object({ id: name, base: name, filler: name.optional() })),
+    equipment: z.partialRecord(z.enum(SLOTS), z.object({
+      id: name, base: name, filler: name.optional(),
+      fillers: z.array(z.string().nullable()).max(6).optional(),
+      rolls: z.record(z.string(), z.number().finite()).optional(),
+    })),
   })
   .strict();
 type Draft = z.infer<typeof draft>;
@@ -152,6 +156,16 @@ if (!isMainThread) {
         if (raw.length > 65536) return send({ error: "Draft too large" }, 413);
       }
       const data = JSON.parse(raw);
+      if (path === "/item-detail") {
+        const q = z.object({
+          id: name, base: name, slot: name.optional(),
+          class: name, level: z.number().int().min(1).max(99),
+          roll: z.enum(["min", "avg", "max"]),
+          rolls: z.record(z.string(), z.number().finite()).optional(),
+          equipped: z.partialRecord(z.enum(SLOTS), z.object({ id: name, base: name })).optional(),
+        }).parse(data);
+        return send(service.itemDetail(q));
+      }
       if (path === "/catalog") {
         const q = character.parse(data);
         return send(catalog(service, q.class, q.level, q.roll));

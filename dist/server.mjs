@@ -37015,7 +37015,7 @@ var Stock = class {
   allows(it, base) {
     return this.consume([{ item: it, base }]);
   }
-  consume(gear, report) {
+  consume(gear, report, exactRunes) {
     const spent2 = /* @__PURE__ */ new Map();
     const take = (k) => {
       const n = (spent2.get(k) ?? 0) + 1;
@@ -37023,6 +37023,11 @@ var Stock = class {
       spent2.set(k, n);
       return true;
     };
+    if (exactRunes) for (const [code, n] of exactRunes) {
+      const owned = this.counts.get(code) ?? 0;
+      if ((spent2.get(code) ?? 0) + n > owned) return false;
+      spent2.set(code, (spent2.get(code) ?? 0) + n);
+    }
     for (const c of gear) {
       if (!c.item) continue;
       const { name, runes } = c.item, base = c.base.code;
@@ -37548,6 +37553,39 @@ function checkSlots(gear) {
     if (typeof item !== "string" || !item.trim()) throw new Error(`Specify an item or "empty" for ${slot}.`);
   }
 }
+function resolveFillers(exact, sockets, level, gems, bases, isRuneword) {
+  if (exact.filler !== void 0 && exact.fillers !== void 0)
+    throw new Error("Exact equipment mixes legacy filler with fillers.");
+  if (isRuneword && (exact.filler !== void 0 || exact.fillers?.length))
+    throw new Error("Runeword sockets are fixed by the recipe and cannot be replaced.");
+  const list = exact.fillers ?? (exact.filler !== void 0 ? Array(sockets).fill(exact.filler) : Array(sockets).fill(null));
+  if (list.length !== sockets) throw new Error(`Expected ${sockets} socket fillers, got ${list.length}.`);
+  for (const f of list) {
+    if (f === null) continue;
+    const g = gems.get(f);
+    if (!g) throw new Error(`Unknown socket filler "${f}".`);
+    if (num(bases.get(f)?.levelreq) > level) throw new Error(`Socket filler "${g.name}" needs level ${bases.get(f)?.levelreq}.`);
+  }
+  return list;
+}
+function applyRolls(mods, rolls) {
+  if (!rolls) return mods;
+  const out = mods.map((m) => ({ ...m }));
+  for (const [key, value] of Object.entries(rolls)) {
+    const group = out.filter((m) => m.src === key);
+    if (!group.length) throw new Error(`Unknown roll override "${key}".`);
+    if (!Number.isFinite(value)) throw new Error(`Roll override "${key}" must be a finite number.`);
+    const lo = Math.min(...group.map((m) => m.min)), hi = Math.max(...group.map((m) => m.max));
+    if (group.some((m) => m.min !== group[0].min || m.max !== group[0].max))
+      throw new Error(`Roll override "${key}" spans multiple ranges and cannot be set as one value.`);
+    if (value < lo || value > hi) throw new Error(`Roll override "${key}" must be between ${lo} and ${hi}.`);
+    for (const m of group) {
+      m.min = value;
+      m.max = value;
+    }
+  }
+  return out;
+}
 var EMPTY = { name: "(empty)", vec: [], types: /* @__PURE__ */ new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
 var Optimizer = class {
   d;
@@ -37616,18 +37654,22 @@ var Optimizer = class {
     if (/kick|Dragon T/i.test(s.skill)) out.push("Kick base damage is not included.");
     return out;
   }
+  /** Detail view only: resolve one item/base without the search constraints. */
+  candForDetail(p, it, base, rolls) {
+    return this.cand(p, it, base, rolls);
+  }
   skillAllows(skill, types) {
     const want = [skill.itypea1, skill.itypea2, skill.itypea3].filter(Boolean);
     const not = [skill.etypea1, skill.etypea2].filter(Boolean);
     return (!want.length || want.some((t) => types.has(t))) && !not.some((t) => types.has(t));
   }
-  cand(p, it, base) {
+  cand(p, it, base, rolls) {
     const { d, keys, roll, b } = p, isW = base._table === "weapons";
     const wearer = d.baseClass(base);
     if (wearer && wearer !== b.cls) return void 0;
     const twoHanded = base["2handed"] === "1" && !(base["1or2handed"] === "1" && b.cls === "bar");
     const apply = num(base.gemapplytype);
-    let mods = it.mods;
+    let mods = applyRolls(it.mods, rolls);
     if (it.runes) mods = [...mods, ...it.runes.flatMap((r) => this.items.gemMods(r, apply))];
     const levelReq = Math.max(it.levelReq, num(base.levelreq));
     if (levelReq > b.level) return void 0;
@@ -37692,6 +37734,7 @@ var Optimizer = class {
     if (req.locked) checkSlots(req.locked);
     const lockedNames = new Set(Object.values(req.locked ?? {}).map((s) => s.toLowerCase()));
     const exactIds = new Set(Object.values(req.exactGear ?? {}).map((item) => item.id));
+    const exactFor = (it, base) => Object.values(req.exactGear ?? {}).find((e) => e.id === it.id && e.base === base.code);
     const dual = (t, two) => !two && (p.cls === "ass" ? t.has("h2h") : p.cls === "bar" ? t.has("weap") && !t.has("miss") : false);
     for (const it of this.items.all) {
       const isLocked = catalog || exactIds.has(it.id) || lockedNames.has(it.name.toLowerCase());
@@ -37699,8 +37742,8 @@ var Optimizer = class {
       if (it.kind !== "runeword" && !it.slot) continue;
       for (const base of it.kind === "runeword" ? stock ? stock.bases : this.bases(p, it, catalog || exactIds.has(it.id)) : [it.base]) {
         if (stock && (it.runes && !this.items.fits(it, base) || !stock.allows(it, base))) continue;
-        const c = this.cand(p, it, base);
-        if (stock && c) c.sockets = 0;
+        const c = this.cand(p, it, base, exactFor(it, base)?.rolls);
+        if (stock && c && !exactFor(it, base)) c.sockets = 0;
         if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
         const slot = it.slot ?? this.items.slotOf(base);
         if (slot === "ring") {
@@ -37717,8 +37760,12 @@ var Optimizer = class {
       if (exact) {
         const match = out[s].find((c) => c.item?.id === exact.id && c.base?.code === exact.base);
         if (!match) throw new Error(`Invalid item or base for ${s}. Check level, class and inventory.`);
-        if (exact.filler && !match.sockets) throw new Error(`No available sockets on ${s}.`);
-        out[s] = [{ ...match, fixedSockets: match.sockets, sockets: 0 }];
+        const fillers = resolveFillers(exact, match.sockets, p.b.level, this.d.gems, this.d.bases, !!match.item?.runes);
+        if (stock) {
+          for (const f of fillers) if (f && !/^r\d\d$/.test(f))
+            throw new Error(`Socket gem "${f}" in ${s} is not tracked by inventory. Use runes or remove the inventory restriction.`);
+        }
+        out[s] = [{ ...match, fixedSockets: match.sockets, fixedFillers: fillers, sockets: 0 }];
         continue;
       }
       const want = req.locked?.[s];
@@ -37891,14 +37938,18 @@ var Optimizer = class {
       const vs = [0, 1, 2].map((a) => toVec(this.d, keys, this.items.gemMods(g.code, a), b.level, p.roll));
       return { code: g.code, name: g.name, vecs: [vs[0].filter((x) => x[0] !== kEd), vs[1], vs[2]], eds: [vs[0].find((x) => x[0] === kEd)?.[1] ?? 0, 0, 0] };
     });
+    const exactRuneDemand = /* @__PURE__ */ new Map();
     for (const slot of SLOTS) {
-      const exact = req.exactGear?.[slot];
-      if (!exact?.filler) continue;
-      const f = fillers.find((x) => x.code === exact.filler), c = cands[slot][0];
-      if (!f || !f.vecs[c.apply]) throw new Error(`Invalid socket filler for ${slot}`);
-      const count = c.fixedSockets;
-      c.vec = [...c.vec, ...f.vecs[c.apply].map(([k, v]) => [k, v * count])];
-      if (slot === "weapon") c.ed += count * f.eds[c.apply];
+      const c = cands[slot][0];
+      if (!c?.fixedFillers?.length) continue;
+      for (const code of c.fixedFillers) {
+        if (!code) continue;
+        const f = fillers.find((x) => x.code === code);
+        if (!f || !f.vecs[c.apply]) throw new Error(`Invalid socket filler for ${slot}`);
+        c.vec = [...c.vec, ...f.vecs[c.apply]];
+        if (slot === "weapon") c.ed += f.eds[c.apply];
+        if (/^r\d\d$/.test(code)) exactRuneDemand.set(code, (exactRuneDemand.get(code) ?? 0) + 1);
+      }
     }
     const full = new Map([...this.items.setFull].map(([k, v]) => [k, v.map((x) => ({ need: x.need, vec: toVec(this.d, keys, x.mods, b.level, p.roll) }))]));
     sim.bindAuras();
@@ -37907,7 +37958,7 @@ var Optimizer = class {
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
     const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s) => {
-      if (stock && !stock.consume(s.c)) return false;
+      if (stock && !stock.consume(s.c, void 0, exactRuneDemand)) return false;
       const w = s.c[W], o = s.c[O];
       if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
       if (o.base) {
@@ -38337,7 +38388,7 @@ var Optimizer = class {
     evalState(best);
     const hits = this.hitInfo(p, S);
     const consumption = [];
-    stock?.consume(best.c, consumption);
+    stock?.consume(best.c, consumption, exactRuneDemand);
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
       ...comparison ? { comparison } : {},
@@ -38362,9 +38413,15 @@ var Optimizer = class {
       gear: SLOTS.map((sl, i) => {
         const c = best.c[i];
         if (!c.base) return { slot: sl, name: "(empty)", kind: "", base: "", levelReq: 0, stats: [] };
+        const exactIn = req.exactGear?.[sl];
         return {
-          exact: { id: c.item.id, base: c.base.code, filler: req.exactGear?.[sl]?.filler ?? (c.sockets && best.f[i] >= 0 ? fillers[best.f[i]].code : void 0) },
-          ...req.exactGear?.[sl]?.filler ? { sockets: `${c.fixedSockets}x ${this.d.gems.get(req.exactGear[sl].filler).name}` } : {},
+          exact: {
+            id: c.item.id,
+            base: c.base.code,
+            ...exactIn?.fillers ? { fillers: exactIn.fillers } : exactIn?.filler ? { filler: exactIn.filler } : c.sockets && best.f[i] >= 0 ? { filler: fillers[best.f[i]].code } : {},
+            ...exactIn?.rolls ? { rolls: exactIn.rolls } : {}
+          },
+          ...c.fixedFillers?.length ? { sockets: c.fixedFillers.map((f) => f ? this.d.gems.get(f).name : "empty").join(", ") } : {},
           slot: sl,
           name: c.name,
           kind: c.item.kind + (c.item.runes ? `: ${c.item.runes.map((r) => this.d.gems.get(r).name.replace(" Rune", "")).join(" ")}` : c.set ? ` (${this.d.text(c.set)})` : ""),
@@ -38447,7 +38504,7 @@ var Items = class {
       it.set = r.set;
       it.setBonuses = [];
       for (let i = 1; i <= 5; i++) {
-        const mods = ["a", "b"].flatMap((s) => this.mods(r[`aprop${i}${s}`], r[`apar${i}${s}`], r[`amin${i}${s}`], r[`amax${i}${s}`], it.notes));
+        const mods = ["a", "b"].flatMap((s) => this.mods(r[`aprop${i}${s}`], r[`apar${i}${s}`], r[`amin${i}${s}`], r[`amax${i}${s}`], it.notes, i));
         if (mods.length) it.setBonuses.push({ need: r["add func"] === "2" ? i + 1 : 1, mods });
       }
       this.all.push(it);
@@ -38456,10 +38513,10 @@ var Items = class {
       if (!r.index) continue;
       const out = [], notes = [];
       for (let n = 2; n <= 5; n++) {
-        const mods = ["a", "b"].flatMap((s) => this.mods(r[`PCode${n}${s}`], r[`PParam${n}${s}`], r[`PMin${n}${s}`], r[`PMax${n}${s}`], notes));
+        const mods = ["a", "b"].flatMap((s) => this.mods(r[`PCode${n}${s}`], r[`PParam${n}${s}`], r[`PMin${n}${s}`], r[`PMax${n}${s}`], notes, n));
         if (mods.length) out.push({ need: n, mods });
       }
-      const full = Array.from({ length: 8 }, (_, i) => i + 1).flatMap((i) => this.mods(r[`FCode${i}`], r[`FParam${i}`], r[`FMin${i}`], r[`FMax${i}`], notes));
+      const full = Array.from({ length: 8 }, (_, i) => i + 1).flatMap((i) => this.mods(r[`FCode${i}`], r[`FParam${i}`], r[`FMin${i}`], r[`FMax${i}`], notes, i));
       if (full.length) out.push({ need: this.all.filter((x) => x.set === r.index).length || 99, mods: full });
       this.setFull.set(r.index, out);
     }
@@ -38467,7 +38524,7 @@ var Items = class {
       if (r.complete !== "1") continue;
       const notes = [];
       const runes = [1, 2, 3, 4, 5, 6].map((i) => r[`Rune${i}`]).filter(Boolean);
-      const mods = [1, 2, 3, 4, 5, 6, 7].flatMap((i) => this.mods(r[`T1Code${i}`], r[`T1Param${i}`], r[`T1Min${i}`], r[`T1Max${i}`], notes));
+      const mods = [1, 2, 3, 4, 5, 6, 7].flatMap((i) => this.mods(r[`T1Code${i}`], r[`T1Param${i}`], r[`T1Min${i}`], r[`T1Max${i}`], notes, i));
       this.all.push({
         id: "runeword:" + r.Name,
         name: d.text(r.Name),
@@ -38491,11 +38548,11 @@ var Items = class {
     const base = this.d.bases.get(code);
     if (!base) return void 0;
     const notes = [];
-    const mods = Array.from({ length: n }, (_, i) => i + 1).flatMap((i) => this.mods(r[`prop${i}`], r[`par${i}`], r[`min${i}`], r[`max${i}`], notes));
+    const mods = Array.from({ length: n }, (_, i) => i + 1).flatMap((i) => this.mods(r[`prop${i}`], r[`par${i}`], r[`min${i}`], r[`max${i}`], notes, i));
     return { id: `${kind}:${index}`, name: this.d.text(index), kind, slot: this.slotOf(base), base, mods, notes, levelReq: Math.max(num(r["lvl req"]), num(base.levelreq)) + sumMod(mods, "item_levelreq") };
   }
   /** Expands one property code into stats, following properties.json. */
-  mods(code, par, min, max, notes) {
+  mods(code, par, min, max, notes, srcIndex) {
     if (!code || code.startsWith("*")) return [];
     const p = this.d.props.get(code.toLowerCase());
     if (!p) {
@@ -38577,6 +38634,7 @@ var Items = class {
           notes.push(`Property "${code}" (function ${f}) is not modeled`);
       }
     }
+    if (srcIndex !== void 0) for (const m of out) m.src = `${srcIndex}:${code}`;
     return out;
   }
   /** What a gem or rune grants in a weapon (0), helm/armor (1) or shield (2). */
@@ -38608,6 +38666,10 @@ var Items = class {
       i += n - 1;
     }
     return out;
+  }
+  /** Public render of one grouped property, used by item detail metadata. */
+  propLine(g) {
+    return this.line(g, this.d.props.get(g[0].code.toLowerCase()));
   }
   line(g, p) {
     const m = g[0], range = m.min === m.max ? `${m.min}` : `${m.min}-${m.max}`;
@@ -38758,6 +38820,69 @@ var Service = class {
       hits = scored.map((x) => x.it);
     }
     return { total: hits.length, items: hits.slice(0, q.limit ?? 10).map((i) => this.item(i)) };
+  }
+  itemDetail(q) {
+    const it = this.items.all.find((x) => x.id === q.id);
+    if (!it) throw new Error(`Unknown item "${q.id}".`);
+    const base = this.data.bases.get(q.base);
+    if (!base) throw new Error(`Unknown base "${q.base}".`);
+    const cls = parseClass(q.class);
+    const first = [...this.data.skills.values()].find((s) => s.charclass === cls);
+    const p = this.optimizer.prepare({ class: q.class, skill: first.skill, level: q.level, roll: q.roll });
+    const cand = this.optimizer.candForDetail(p, it, base, q.rolls);
+    if (!cand) throw new Error(`${it.name} cannot be used by a level ${q.level} ${CLASS_NAMES[cls]} on base ${q.base}.`);
+    const props = [];
+    for (let i = 0; i < it.mods.length; ) {
+      const group = [it.mods[i]];
+      let j = i + 1;
+      while (j < it.mods.length && it.mods[j].code === it.mods[i].code && it.mods[j].stat !== it.mods[i].stat) group.push(it.mods[j++]);
+      const key = group[0].src ?? `${group[0].code}#${i}`;
+      const min = Math.min(...group.map((m) => m.min)), max = Math.max(...group.map((m) => m.max));
+      const variable = group.some((m) => m.min < m.max);
+      let editable = false, reason;
+      if (!variable) reason = "Fixed value";
+      else if (group.some((m) => m.perLevel)) reason = "Scales with character level";
+      else if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) reason = "Damage range endpoints";
+      else if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) reason = "Proc or charge level";
+      else if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) reason = "Fixed item property";
+      else editable = true;
+      props.push({
+        key,
+        label: this.items.propLine(group),
+        stat: group[0].stat,
+        min,
+        max,
+        editable,
+        ...reason ? { reason } : {},
+        value: q.rolls?.[key] ?? void 0
+      });
+      i = j;
+    }
+    const worn = new Set(Object.values(q.equipped ?? {}).map((e) => e?.id).filter(Boolean));
+    const setMembers = it.set ? this.items.all.filter((x) => x.set === it.set) : [];
+    const piecesWorn = setMembers.filter((x) => worn.has(x.id)).length;
+    const set2 = it.set ? {
+      name: this.data.text(it.set),
+      piecesWorn,
+      totalPieces: setMembers.length,
+      bonuses: [...it.setBonuses ?? [], ...this.items.setFull.get(it.set) ?? []].sort((a, b) => a.need - b.need).map((b) => ({ need: b.need, stats: this.items.lines(b.mods), active: piecesWorn >= b.need }))
+    } : void 0;
+    return {
+      id: it.id,
+      name: it.name,
+      kind: it.kind,
+      levelReq: cand.levelReq,
+      base: this.data.baseName(q.base),
+      slot: q.slot ?? it.slot ?? this.items.slotOf(base) ?? "not equippable",
+      requirements: { strength: cand.reqStr, dexterity: cand.reqDex, ethereal: cand.eth },
+      sockets: cand.sockets,
+      apply: cand.apply,
+      ...it.runes ? { runes: it.runes.map(this.runeName), recipeFixed: true } : {},
+      stats: this.items.lines(it.mods),
+      props,
+      ...set2 ? { set: set2 } : {},
+      ...it.notes.length ? { notes: [...new Set(it.notes)] } : {}
+    };
   }
   skill(clsName, name, level, points) {
     const cls = parseClass(clsName), s = this.data.findSkill(name, cls);

@@ -474,7 +474,7 @@ function picker(slot) {
           (y.sockets
             ? `<label>All ${y.sockets} sockets<select id="filler"><option value="">Leave empty</option>${cat.fillers.map((f) => `<option value="${esc(f.code)}" ${x === y && d.equipment[slot]?.filler === f.code ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>`
             : "") +
-          '<p id="delta"></p><button class="gold" id="equip">Equip</button>'
+          '<p id="delta"></p><button id="details">Details</button><button class="gold" id="equip">Equip</button>'
         : "");
     $("remove").onclick = () => {
       const next = structuredClone(d);
@@ -483,6 +483,7 @@ function picker(slot) {
       commit(next);
     };
     if (!y) return;
+    $("details").onclick = () => void itemDetail(slot, x === y ? d.equipment[slot] : { id: y.id, base: y.base });
     const choice = () => ({
       id: y.id,
       base: y.base,
@@ -544,6 +545,79 @@ function picker(slot) {
   filter();
   $("query").oninput = filter;
   $("query").focus();
+}
+async function itemDetail(slot, eq, { readOnly = false } = {}) {
+  if (!eq) return;
+  let detail;
+  try {
+    detail = await post("item-detail", {
+      id: eq.id, base: eq.base, slot,
+      class: d.class, level: d.level, roll: d.roll,
+      rolls: eq.rolls, equipped: d.equipment,
+    });
+  } catch (e) {
+    status(e.message, true);
+    return;
+  }
+  const currentFillers = eq.fillers ?? (eq.filler ? Array(detail.sockets).fill(eq.filler) : Array(detail.sockets).fill(null));
+  const edits = { rolls: { ...(eq.rolls ?? {}) }, fillers: [...currentFillers] };
+  const propRow = (p) => {
+    const value = edits.rolls[p.key] ?? (d.roll === "min" ? p.min : d.roll === "max" ? p.max : (p.min + p.max) / 2);
+    return `<div class="line"><span>${esc(p.label)}<br><small>${p.min}–${p.max}${p.editable ? "" : " · " + esc(p.reason || "fixed")}</small></span>${
+      p.editable
+        ? `<input type="number" min="${p.min}" max="${p.max}" step="1" value="${value}" data-roll="${esc(p.key)}" aria-label="${esc(p.label)}">`
+        : `<b>${fmt(value)}</b>`
+    }</div>`;
+  };
+  open(
+    detail.name,
+    `<p>${esc(detail.kind)} · ${esc(detail.base)} · Level ${detail.levelReq} · ${esc(detail.slot)}</p>
+    <p class="mods">${esc(detail.stats.join(" · "))}</p>
+    <p>Requirements: ${detail.requirements.strength} Str · ${detail.requirements.dexterity} Dex${detail.requirements.ethereal ? " · ethereal" : ""}</p>
+    ${detail.runes ? `<p>Runes (fixed recipe): ${esc(detail.runes.join(" + "))}</p>` : ""}
+    ${detail.set ? `<h3>${esc(detail.set.name)} · ${detail.set.piecesWorn}/${detail.set.totalPieces} pieces</h3>
+      ${detail.set.bonuses.map((b) => `<p class="${b.active ? "" : "hint"}">${b.need} pieces${b.active ? " — active" : " — not yet"}: ${esc(b.stats.join(" · "))}</p>`).join("")}` : ""}
+    <h3>Rolls</h3><div id="detail-props">${detail.props.map(propRow).join("")}</div>
+    ${detail.sockets ? `<h3>Sockets</h3>${detail.sockets ? edits.fillers.map((f, i) => `<label>Socket ${i + 1}<select data-socket="${i}" ${detail.recipeFixed ? "disabled" : ""}><option value="">Empty</option>${cat.fillers.map((x) => `<option value="${esc(x.code)}" ${f === x.code ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`).join("") : ""}` : ""}
+    ${detail.recipeFixed ? `<p class="hint">Runeword sockets are fixed by the recipe.</p>` : ""}
+    ${detail.notes?.length ? `<p class="hint">${esc(detail.notes.join(" "))}</p>` : ""}
+    <p id="detail-delta"></p>
+    ${readOnly ? "" : `<div class="actions sticky"><button id="detail-reset">Reset rolls</button><button class="gold" id="detail-equip">Equip</button></div>`}`,
+  );
+  if (readOnly) return;
+  let serial = 0;
+  const candidate = () => {
+    const entry = { id: eq.id, base: eq.base };
+    if (detail.sockets) entry.fillers = [...edits.fillers];
+    if (Object.keys(edits.rolls).length) entry.rolls = { ...edits.rolls };
+    return { ...d, equipment: { ...d.equipment, [slot]: entry } };
+  };
+  const preview = async () => {
+    const run = ++serial, el = $("detail-delta");
+    try {
+      const a = await post("inspect", candidate());
+      if (run !== serial || !el.isConnected) return;
+      if (!a.result) { el.textContent = a.error || "This item cannot be evaluated with the current draft."; return; }
+      if (!result) { el.textContent = "Equip to see the sheet change."; return; }
+      const signed = (n) => (n > 0 ? "+" : "") + fmt(n);
+      const changes = Object.entries(a.result.sheet).filter(([k, v]) => v !== result.sheet[k]);
+      el.textContent = [...a.result.unmet, ...(value(a.result) !== value(result) ? [(d.objective === "hit" ? "Per hit " : "DPS ") + signed(value(a.result) - value(result))] : []), ...changes.map(([k, v]) => (labels[k] || title(k)) + " " + signed(v - result.sheet[k]))].join(" · ") || "No change to the sheet.";
+    } catch (e) {
+      if (run === serial) el.textContent = e.message;
+    }
+  };
+  $("content").onchange = (e) => {
+    if (e.target.dataset.roll) edits.rolls[e.target.dataset.roll] = Number(e.target.value);
+    if (e.target.dataset.socket !== undefined) edits.fillers[+e.target.dataset.socket] = e.target.value || null;
+    void preview();
+  };
+  $("detail-reset").onclick = () => { edits.rolls = {}; openDetailAgain(); };
+  $("detail-equip").onclick = () => {
+    $("modal").close();
+    commit(candidate());
+  };
+  function openDetailAgain() { void itemDetail(slot, { ...eq, rolls: {}, fillers: edits.fillers }); }
+  void preview();
 }
 function options() {
   const advanced = ["enemyResist", "constraints", "extraStats", "inventory", "timing"];
@@ -786,7 +860,7 @@ async function compareBuilds() {
   }
   let aId = activeRecord?.id ?? records[0].id;
   let bId = records.find((r) => r.id !== aId)?.id ?? records[0].id;
-  let mode = "saved", diffOnly = false, serial = 0, stale = false;
+  let mode = "saved", diffOnly = false, serial = 0, stale = false, lastDrafts = null;
   const byId = new Map(records.map((r) => [r.id, r]));
   const option = (r, selected) => `<option value="${esc(r.id)}" ${r.id === selected ? "selected" : ""}>${esc(displayName(r))}</option>`;
   open(
@@ -822,6 +896,7 @@ async function compareBuilds() {
     const aRec = byId.get(aId), bRec = byId.get(bId);
     if (!aRec || !bRec) return;
     const drafts = { a: validateDraft(aRec.document.draft), b: validateDraft(bRec.document.draft) };
+    lastDrafts = drafts;
     if (mode === "a") { drafts.b = withAssumptions(drafts.b, drafts.a); }
     if (mode === "b") { drafts.a = withAssumptions(drafts.a, drafts.b); }
     // Staleness: the stored revisions must still match the snapshots loaded.
@@ -853,7 +928,9 @@ async function compareBuilds() {
         section = r.section;
         html += `<h3>${esc(section)}</h3><table><thead><tr><th>${esc(r.section === "Equipment" ? "Slot" : "Row")}</th><th>A · ${esc(displayName(aRec))}</th><th>B · ${esc(displayName(bRec))}</th><th>Δ (B − A)</th></tr></thead><tbody>`;
       }
-      html += `<tr><th>${esc(r.label)}</th><td>${cell(r.a)}</td><td>${cell(r.b)}</td><td>${deltaCell(r)}</td></tr>`;
+      const detailBtn = r.section === "Equipment" && (drafts.a.equipment?.[r.label] || drafts.b.equipment?.[r.label])
+        ? ` <button data-cmp-detail="${esc(r.label)}">Details</button>` : "";
+      html += `<tr><th>${esc(r.label)}</th><td>${cell(r.a)}</td><td>${cell(r.b)}</td><td>${deltaCell(r)}${detailBtn}</td></tr>`;
     }
     if (section) html += "</tbody></table>";
     $("cmp-body").innerHTML = html || "<p>No differences.</p>";
@@ -863,6 +940,12 @@ async function compareBuilds() {
   $("cmp-swap").onclick = () => { [aId, bId] = [bId, aId]; $("cmp-a").value = aId; $("cmp-b").value = bId; void evaluate(); };
   $("cmp-mode").onchange = (e) => { mode = e.target.value; void evaluate(); };
   $("cmp-diff").onchange = (e) => { diffOnly = e.target.checked; void evaluate(); };
+  $("cmp-body").onclick = (e) => {
+    const b = e.target.closest("[data-cmp-detail]");
+    if (!b) return;
+    const eq = lastDrafts?.a.equipment?.[b.dataset.cmpDetail] ?? lastDrafts?.b.equipment?.[b.dataset.cmpDetail];
+    if (eq) void itemDetail(b.dataset.cmpDetail, eq, { readOnly: true });
+  };
   $("cmp-refresh").onclick = () => { void compareBuilds(); };
   $("cmp-close").onclick = () => $("modal").close();
   void evaluate();

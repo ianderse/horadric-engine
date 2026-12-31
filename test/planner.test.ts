@@ -38,7 +38,7 @@ test("manual replay preserves an exact runeword, socketed armor and empty offhan
   const req = { ...sor, level: 80, exactGear, skillPoints: { "Fire Bolt": 1, "Fire Ball": 1 } };
   const a = service.evaluate(req);
   assert.equal(a.gear.find((g) => g.slot === "offhand")?.name, "(empty)");
-  assert.equal(a.gear.find((g) => g.slot === "armor")?.sockets, "2x Ort Rune");
+  assert.equal(a.gear.find((g) => g.slot === "armor")?.sockets, "Ort Rune, Ort Rune");
   const replay = Object.fromEntries(a.gear.filter((g) => g.exact).map((g) => [g.slot, g.exact]));
   assert.deepEqual(JSON.parse(JSON.stringify(replay)), exactGear);
   assert.deepEqual(service.evaluate({ ...req, exactGear: replay }), a);

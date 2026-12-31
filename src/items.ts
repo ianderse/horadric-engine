@@ -2,8 +2,9 @@ import { Data, num, CLASSES, CLASS_NAMES, type Cls, type Row } from "./data.ts";
 
 export type Slot = "helm" | "armor" | "weapon" | "offhand" | "gloves" | "belt" | "boots" | "amulet" | "ring";
 export const LOC: Record<string, Slot> = { head: "helm", tors: "armor", rarm: "weapon", larm: "offhand", glov: "gloves", belt: "belt", feet: "boots", neck: "amulet", rrin: "ring", lrin: "ring" };
-/** A stat with its roll range. `param` is a skill, tab, class or element. */
-export interface Mod { stat: string; param?: string; min: number; max: number; code: string; perLevel?: boolean }
+/** A stat with its roll range. `param` is a skill, tab, class or element.
+ *  `src` is the stable source property position ("<index>:<code>") on the item. */
+export interface Mod { stat: string; param?: string; min: number; max: number; code: string; perLevel?: boolean; src?: string }
 export interface SetBonus { need: number; mods: Mod[] }
 export interface Item {
   id: string; name: string; kind: "unique" | "set" | "runeword"; slot?: Slot;
@@ -33,7 +34,7 @@ export class Items {
       it.set = r.set;
       it.setBonuses = [];
       for (let i = 1; i <= 5; i++) {
-        const mods = ["a", "b"].flatMap((s) => this.mods(r[`aprop${i}${s}`], r[`apar${i}${s}`], r[`amin${i}${s}`], r[`amax${i}${s}`], it.notes));
+        const mods = ["a", "b"].flatMap((s) => this.mods(r[`aprop${i}${s}`], r[`apar${i}${s}`], r[`amin${i}${s}`], r[`amax${i}${s}`], it.notes, i));
         // "add func" 2 unlocks bonus i once i+1 pieces are worn; without it the bonus is always on.
         if (mods.length) it.setBonuses.push({ need: r["add func"] === "2" ? i + 1 : 1, mods });
       }
@@ -43,10 +44,10 @@ export class Items {
       if (!r.index) continue;
       const out: SetBonus[] = [], notes: string[] = [];
       for (let n = 2; n <= 5; n++) {
-        const mods = ["a", "b"].flatMap((s) => this.mods(r[`PCode${n}${s}`], r[`PParam${n}${s}`], r[`PMin${n}${s}`], r[`PMax${n}${s}`], notes));
+        const mods = ["a", "b"].flatMap((s) => this.mods(r[`PCode${n}${s}`], r[`PParam${n}${s}`], r[`PMin${n}${s}`], r[`PMax${n}${s}`], notes, n));
         if (mods.length) out.push({ need: n, mods });
       }
-      const full = Array.from({ length: 8 }, (_, i) => i + 1).flatMap((i) => this.mods(r[`FCode${i}`], r[`FParam${i}`], r[`FMin${i}`], r[`FMax${i}`], notes));
+      const full = Array.from({ length: 8 }, (_, i) => i + 1).flatMap((i) => this.mods(r[`FCode${i}`], r[`FParam${i}`], r[`FMin${i}`], r[`FMax${i}`], notes, i));
       if (full.length) out.push({ need: this.all.filter((x) => x.set === r.index).length || 99, mods: full });
       this.setFull.set(r.index, out);
     }
@@ -54,7 +55,7 @@ export class Items {
       if (r.complete !== "1") continue;
       const notes: string[] = [];
       const runes = [1, 2, 3, 4, 5, 6].map((i) => r[`Rune${i}`]).filter(Boolean) as string[];
-      const mods = [1, 2, 3, 4, 5, 6, 7].flatMap((i) => this.mods(r[`T1Code${i}`], r[`T1Param${i}`], r[`T1Min${i}`], r[`T1Max${i}`], notes));
+      const mods = [1, 2, 3, 4, 5, 6, 7].flatMap((i) => this.mods(r[`T1Code${i}`], r[`T1Param${i}`], r[`T1Min${i}`], r[`T1Max${i}`], notes, i));
       this.all.push({
         id: "runeword:" + r.Name, name: d.text(r.Name), kind: "runeword", runes, mods, notes,
         baseTypesAllowed: [1, 2, 3, 4, 5, 6].map((i) => r[`itype${i}`]).filter(Boolean) as string[],
@@ -73,11 +74,11 @@ export class Items {
     const base = this.d.bases.get(code);
     if (!base) return undefined;
     const notes: string[] = [];
-    const mods = Array.from({ length: n }, (_, i) => i + 1).flatMap((i) => this.mods(r[`prop${i}`], r[`par${i}`], r[`min${i}`], r[`max${i}`], notes));
+    const mods = Array.from({ length: n }, (_, i) => i + 1).flatMap((i) => this.mods(r[`prop${i}`], r[`par${i}`], r[`min${i}`], r[`max${i}`], notes, i));
     return { id: `${kind}:${index}`, name: this.d.text(index), kind, slot: this.slotOf(base), base, mods, notes, levelReq: Math.max(num(r["lvl req"]), num(base.levelreq)) + sumMod(mods, "item_levelreq") };
   }
   /** Expands one property code into stats, following properties.json. */
-  mods(code: string | undefined, par: string | undefined, min: string | undefined, max: string | undefined, notes: string[]): Mod[] {
+  mods(code: string | undefined, par: string | undefined, min: string | undefined, max: string | undefined, notes: string[], srcIndex?: number): Mod[] {
     if (!code || code.startsWith("*")) return [];
     const p = this.d.props.get(code.toLowerCase());
     if (!p) { this.unmodeled.set(code, (this.unmodeled.get(code) ?? 0) + 1); notes.push(`Random or grouped property "${code}" is not modeled`); return []; }
@@ -120,6 +121,7 @@ export class Items {
         default: notes.push(`Property "${code}" (function ${f}) is not modeled`);
       }
     }
+    if (srcIndex !== undefined) for (const m of out) m.src = `${srcIndex}:${code}`;
     return out;
   }
   /** What a gem or rune grants in a weapon (0), helm/armor (1) or shield (2). */
@@ -151,6 +153,10 @@ export class Items {
       i += n - 1;
     }
     return out;
+  }
+  /** Public render of one grouped property, used by item detail metadata. */
+  propLine(g: Mod[]): string {
+    return this.line(g, this.d.props.get(g[0].code.toLowerCase()));
   }
   private line(g: Mod[], p: Row | undefined): string {
     const m = g[0]!, range = m.min === m.max ? `${m.min}` : `${m.min}-${m.max}`;

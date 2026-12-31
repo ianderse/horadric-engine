@@ -1,0 +1,211 @@
+// Versioned, portable build documents and stable library record identity.
+// Pure functions only: no DOM, no storage. The planner server validates the
+// same draft shape independently; this codec guards files and local saves.
+export const FORMAT = "horadric-build";
+export const CURRENT_VERSION = 2;
+// Version 1 used a single `filler` per equipped item. Version 2 adds ordered
+// `fillers` (one entry per native socket, null = empty) and per-copy `rolls`.
+export const MAX_IMPORT_BYTES = 262144; // 256 KiB; a complete draft is a few KiB.
+export const MAX_HISTORY = 20;
+
+export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"];
+const DIFFICULTIES = ["normal", "nightmare", "hell"];
+const SPARE = ["strength", "dexterity", "energy", "vitality"];
+const ROLLS = ["min", "avg", "max"];
+const OBJECTIVES = ["hit", "dps"];
+const VERSUS = ["demon", "undead"];
+const DRAFT_KEYS = new Set([
+  "class", "level", "difficulty", "questsDone", "spareStats", "roll", "objective",
+  "constraints", "skill", "equipment", "locks", "ranks", "keep",
+  "monster", "enemyResist", "sundered", "versus", "extraStats", "timing", "inventory",
+]);
+const INVENTORY_KEYS = new Set(["items", "runes", "bases", "runewords"]);
+const TIMING_KEYS = new Set(["stat", "hitsPerCycle", "hitChance", "breakpoints"]);
+
+const fail = (msg) => { throw new Error(msg); };
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const name = (v, what) => {
+  if (typeof v !== "string" || !v.trim() || v.length > 150) fail(`${what} must be a non-empty string of at most 150 characters.`);
+  return v;
+};
+const numberMap = (v, what) => {
+  if (!isObj(v)) fail(`${what} must be an object of finite numbers.`);
+  for (const [k, n] of Object.entries(v)) if (!Number.isFinite(n)) fail(`${what}.${k} must be a finite number.`);
+  return structuredClone(v);
+};
+const intMap = (v, what) => {
+  if (!isObj(v)) fail(`${what} must be an object of nonnegative integers.`);
+  for (const [k, n] of Object.entries(v)) if (!Number.isInteger(n) || n < 0) fail(`${what}.${k} must be a nonnegative integer.`);
+  return structuredClone(v);
+};
+const enumOf = (v, values, what) => {
+  if (!values.includes(v)) fail(`${what} must be one of: ${values.join(", ")}.`);
+  return v;
+};
+
+function validateTiming(v) {
+  if (!isObj(v)) fail("timing must be an object.");
+  for (const k of Object.keys(v)) if (!TIMING_KEYS.has(k)) fail(`Unknown timing field "${k}".`);
+  enumOf(v.stat, ["ias", "fcr"], "timing.stat");
+  if (!Array.isArray(v.breakpoints) || v.breakpoints.length > 100) fail("timing.breakpoints must be an array of at most 100 entries.");
+  for (const bp of v.breakpoints) {
+    if (!isObj(bp) || !Number.isFinite(bp.minimum) || !Number.isFinite(bp.frames)) fail("timing.breakpoints entries need numeric minimum and frames.");
+  }
+  for (const k of ["hitsPerCycle", "hitChance"])
+    if (v[k] !== undefined && !Number.isFinite(v[k])) fail(`timing.${k} must be a finite number.`);
+  return structuredClone(v);
+}
+
+function validateInventory(v) {
+  if (!isObj(v)) fail("inventory must be an object.");
+  for (const k of Object.keys(v)) if (!INVENTORY_KEYS.has(k)) fail(`Unknown inventory field "${k}".`);
+  const out = structuredClone(v);
+  for (const k of ["items", "runes"]) {
+    if (out[k] !== undefined && (!Array.isArray(out[k]) || out[k].some((x) => typeof x !== "string"))) fail(`inventory.${k} must be an array of strings.`);
+  }
+  if (out.bases !== undefined) {
+    if (!Array.isArray(out.bases)) fail("inventory.bases must be an array.");
+    for (const b of out.bases) if (!isObj(b) || typeof b.code !== "string" || !Number.isInteger(b.sockets)) fail("inventory.bases entries need a code and integer sockets.");
+  }
+  if (out.runewords !== undefined) {
+    if (!Array.isArray(out.runewords)) fail("inventory.runewords must be an array.");
+    for (const r of out.runewords) if (!isObj(r) || typeof r.base !== "string" || typeof r.name !== "string") fail("inventory.runewords entries need base and name.");
+  }
+  return out;
+}
+
+function validateEquipment(v) {
+  if (!isObj(v)) fail("equipment must be an object keyed by slot.");
+  const out = {};
+  for (const [slot, eq] of Object.entries(v)) {
+    if (!SLOTS.includes(slot)) fail(`Unknown equipment slot "${slot}".`);
+    if (!isObj(eq)) fail(`equipment.${slot} must be an object.`);
+    for (const k of Object.keys(eq)) if (!["id", "base", "filler", "fillers", "rolls"].includes(k)) fail(`Unknown equipment.${slot} field "${k}".`);
+    name(eq.id, `equipment.${slot}.id`);
+    name(eq.base, `equipment.${slot}.base`);
+    const entry = { id: eq.id, base: eq.base };
+    if (eq.filler !== undefined) {
+      if (typeof eq.filler !== "string" || !eq.filler) fail(`equipment.${slot}.filler must be a non-empty string.`);
+      entry.filler = eq.filler;
+    }
+    if (eq.fillers !== undefined) {
+      if (!Array.isArray(eq.fillers) || eq.fillers.length > 6) fail(`equipment.${slot}.fillers must be an array of at most 6 positions.`);
+      for (const f of eq.fillers) if (f !== null && (typeof f !== "string" || !f)) fail(`equipment.${slot}.fillers entries must be strings or null.`);
+      entry.fillers = [...eq.fillers];
+    }
+    if (eq.filler !== undefined && eq.fillers !== undefined) fail(`equipment.${slot} mixes legacy filler with fillers.`);
+    if (eq.rolls !== undefined) {
+      if (!isObj(eq.rolls)) fail(`equipment.${slot}.rolls must be an object.`);
+      for (const [k, n] of Object.entries(eq.rolls)) if (!Number.isFinite(n)) fail(`equipment.${slot}.rolls.${k} must be a finite number.`);
+      entry.rolls = structuredClone(eq.rolls);
+    }
+    out[slot] = entry;
+  }
+  return out;
+}
+
+/** Validate and normalize a draft. Missing optional keys stay missing; explicit
+ *  zeroes and empty objects are preserved. Returns a deep copy. */
+export function validateDraft(input) {
+  if (!isObj(input)) fail("Draft must be a JSON object.");
+  for (const k of Object.keys(input)) if (!DRAFT_KEYS.has(k)) fail(`Unknown draft field "${k}".`);
+  name(input.class, "class");
+  if (!Number.isInteger(input.level) || input.level < 1 || input.level > 99) fail("level must be an integer from 1 to 99.");
+  const out = {
+    class: input.class,
+    level: input.level,
+    difficulty: enumOf(input.difficulty, DIFFICULTIES, "difficulty"),
+    questsDone: typeof input.questsDone === "boolean" ? input.questsDone : fail("questsDone must be a boolean."),
+    spareStats: enumOf(input.spareStats, SPARE, "spareStats"),
+    roll: enumOf(input.roll, ROLLS, "roll"),
+    objective: enumOf(input.objective, OBJECTIVES, "objective"),
+    constraints: numberMap(input.constraints ?? {}, "constraints"),
+    equipment: validateEquipment(input.equipment ?? {}),
+    locks: Array.isArray(input.locks) ? input.locks : fail("locks must be an array."),
+    ranks: intMap(input.ranks ?? {}, "ranks"),
+    keep: intMap(input.keep ?? {}, "keep"),
+  };
+  if (new Set(out.locks).size !== out.locks.length || out.locks.some((s) => !SLOTS.includes(s)) || out.locks.length > 10)
+    fail("locks must list each known slot at most once.");
+  if (input.skill !== undefined) {
+    if (typeof input.skill !== "string" || input.skill.length > 150) fail("skill must be a string.");
+    out.skill = input.skill;
+  }
+  if (input.monster !== undefined) out.monster = name(input.monster, "monster");
+  if (input.enemyResist !== undefined) out.enemyResist = numberMap(input.enemyResist, "enemyResist");
+  if (input.sundered !== undefined) {
+    if (typeof input.sundered !== "boolean") fail("sundered must be a boolean.");
+    out.sundered = input.sundered;
+  }
+  if (input.versus !== undefined) out.versus = enumOf(input.versus, VERSUS, "versus");
+  if (input.extraStats !== undefined) out.extraStats = numberMap(input.extraStats, "extraStats");
+  if (input.timing !== undefined) out.timing = validateTiming(input.timing);
+  if (input.inventory !== undefined) out.inventory = validateInventory(input.inventory);
+  return out;
+}
+
+/** Expand a version-1 single filler into the version-2 ordered list, when the
+ *  socket count is known. Without a count the legacy field is preserved and the
+ *  server expands it against the resolved item. */
+export function expandLegacyEquipment(draft, socketCounts = {}) {
+  const out = structuredClone(draft);
+  for (const [slot, eq] of Object.entries(out.equipment ?? {})) {
+    if (eq.filler !== undefined && eq.fillers === undefined) {
+      const n = socketCounts[slot] ?? eq.sockets;
+      if (Number.isInteger(n) && n > 0) { eq.fillers = Array(n).fill(eq.filler); delete eq.filler; }
+    }
+  }
+  return out;
+}
+
+export function serializeDocument(nameValue, draft, dataRevision) {
+  return {
+    format: FORMAT,
+    version: CURRENT_VERSION,
+    name: nameValue ?? "",
+    ...(dataRevision ? { dataRevision } : {}),
+    draft: validateDraft(draft),
+  };
+}
+
+export function parseDocument(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch { fail("Import failed: the file is not valid JSON."); }
+  if (!isObj(doc)) fail("Import failed: the build document must be a JSON object.");
+  if (doc.format !== FORMAT) fail(`Import failed: expected format "${FORMAT}".`);
+  if (!Number.isInteger(doc.version) || doc.version < 1) fail("Import failed: document version is missing or invalid.");
+  if (doc.version > CURRENT_VERSION) fail(`Import failed: this build uses format version ${doc.version}, but this planner supports up to version ${CURRENT_VERSION}.`);
+  if (doc.name !== undefined && typeof doc.name !== "string") fail("Import failed: document name must be a string.");
+  if (!isObj(doc.draft)) fail("Import failed: document has no draft.");
+  let draft;
+  try { draft = validateDraft(doc.draft); }
+  catch (e) { fail(`Import failed: ${e.message}`); }
+  return { name: doc.name ?? "", version: doc.version, dataRevision: typeof doc.dataRevision === "string" ? doc.dataRevision : undefined, draft };
+}
+
+/** Size-gated import: rejects oversized payloads before parsing. */
+export function importDocument(text) {
+  if (typeof text !== "string") fail("Import failed: expected file contents as text.");
+  if (new TextEncoder().encode(text).length > MAX_IMPORT_BYTES)
+    fail(`Import failed: file exceeds the ${MAX_IMPORT_BYTES} byte limit for build documents.`);
+  return parseDocument(text);
+}
+
+export function newRecordId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "build-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
+/** A library record: stable identity, monotonic revision, portable document. */
+export function newRecord(nameValue, draft, dataRevision) {
+  return {
+    id: newRecordId(),
+    name: nameValue ?? "",
+    revision: 1,
+    updatedAt: Date.now(),
+    document: serializeDocument(nameValue ?? "", draft, dataRevision),
+  };
+}
+
+export function isUntitled(record) { return !record.name?.trim(); }
+export function displayName(record) { return record.name?.trim() || "Untitled draft"; }

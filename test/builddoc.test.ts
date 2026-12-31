@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  CURRENT_VERSION, FORMAT, MAX_IMPORT_BYTES, expandLegacyEquipment, importDocument,
+  newRecord, parseDocument, serializeDocument, validateDraft,
+} from "../web/builddoc.js";
+
+const starter = () => ({
+  class: "Sorceress", level: 30, difficulty: "normal", questsDone: true,
+  spareStats: "vitality", roll: "avg", objective: "hit", constraints: {},
+  skill: "Fire Ball", equipment: {}, locks: [], ranks: {}, keep: {},
+});
+
+test("round trip preserves missing vs empty inventory, zeroes and exact gear", () => {
+  const withInventory = { ...starter(), inventory: {}, constraints: { life: 0, fcr: 0 }, ranks: { "Fire Ball": 0, "Fire Bolt": 1 }, extraStats: { item_allskills: 0 } };
+  const doc = serializeDocument("Test", withInventory);
+  const back = parseDocument(JSON.stringify(doc));
+  assert.equal(back.version, CURRENT_VERSION);
+  assert.deepEqual(back.draft, validateDraft(withInventory));
+  assert.ok("inventory" in back.draft);
+  assert.deepEqual(back.draft.inventory, {});
+  assert.equal(back.draft.constraints.life, 0);
+  assert.equal(back.draft.ranks["Fire Ball"], 0);
+
+  const noInventory = parseDocument(JSON.stringify(serializeDocument("", starter())));
+  assert.ok(!("inventory" in noInventory.draft));
+  assert.ok(!("extraStats" in noInventory.draft));
+});
+
+test("legacy single filler expands when socket count is known, preserved otherwise", () => {
+  const draft = { ...starter(), equipment: { armor: { id: "runeword:Spirit Forge", base: "qui", filler: "r01" } } };
+  const expanded = expandLegacyEquipment(draft, { armor: 2 });
+  assert.deepEqual(expanded.equipment.armor, { id: "runeword:Spirit Forge", base: "qui", fillers: ["r01", "r01"] });
+  const kept = expandLegacyEquipment(draft);
+  assert.equal(kept.equipment.armor.filler, "r01");
+  assert.ok(!("fillers" in kept.equipment.armor));
+});
+
+test("version 1 documents parse; future versions and malformed files reject", () => {
+  const v1 = { format: FORMAT, version: 1, name: "Old", draft: starter() };
+  assert.equal(parseDocument(JSON.stringify(v1)).version, 1);
+  assert.throws(() => parseDocument(JSON.stringify({ ...v1, version: CURRENT_VERSION + 1 })), /supports up to/);
+  assert.throws(() => parseDocument("{not json"), /not valid JSON/);
+  assert.throws(() => parseDocument(JSON.stringify({ ...v1, format: "other" })), /expected format/);
+  assert.throws(() => parseDocument(JSON.stringify({ ...v1, draft: { ...starter(), level: 100 } })), /level/);
+  assert.throws(() => parseDocument(JSON.stringify({ ...v1, draft: { ...starter(), locks: ["helm", "helm"] } })), /locks/);
+  assert.throws(() => parseDocument(JSON.stringify({ ...v1, draft: { ...starter(), equipment: { helm: { id: "x", base: "y", filler: "r01", fillers: ["r01"] } } } })), /mixes/);
+});
+
+test("partially edited trees and unknown fields are handled explicitly", () => {
+  const partial = { ...starter(), ranks: { "Fire Ball": 1 } }; // no Fire Bolt prerequisite
+  assert.deepEqual(validateDraft(partial).ranks, { "Fire Ball": 1 });
+  assert.throws(() => validateDraft({ ...starter(), surprise: 1 }), /Unknown draft field/);
+  assert.throws(() => validateDraft({ ...starter(), ranks: { "Fire Ball": -1 } }), /nonnegative/);
+  assert.throws(() => validateDraft({ ...starter(), ranks: { "Fire Ball": 1.5 } }), /nonnegative/);
+});
+
+test("importDocument enforces the size bound before parsing", () => {
+  assert.throws(() => importDocument(" ".repeat(MAX_IMPORT_BYTES + 1)), /exceeds/);
+  assert.equal(importDocument(JSON.stringify(serializeDocument("Ok", starter()))).name, "Ok");
+});
+
+test("newRecord carries stable identity and monotonic revision start", () => {
+  const a = newRecord("One", starter()), b = newRecord("Two", starter());
+  assert.notEqual(a.id, b.id);
+  assert.equal(a.revision, 1);
+  assert.equal(a.document.format, FORMAT);
+});

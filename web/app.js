@@ -1,4 +1,9 @@
 import { icon, glyph } from "./art.js";
+import {
+  MAX_HISTORY, displayName, expandLegacyEquipment, importDocument, isUntitled,
+  newRecord, serializeDocument, validateDraft,
+} from "./builddoc.js";
+import { ConflictError, Library, indexedDBBackend } from "./library.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(
@@ -39,7 +44,7 @@ const blank = (cls = "Sorceress") => ({
   ranks: {},
   keep: {},
 });
-let d = {
+const starterDraft = () => ({
   ...blank(),
   skill: "Fire Ball",
   ranks: { "Fire Ball": 12, "Fire Bolt": 6, Warmth: 3, Teleport: 1, Telekinesis: 1 },
@@ -50,7 +55,8 @@ let d = {
     weapon: { id: "runeword:Leaf", base: "sst" },
   },
   locks: ["gloves"],
-};
+});
+let d = starterDraft();
 let cat,
   tab,
   selected = d.skill,
@@ -58,11 +64,28 @@ let cat,
   timer,
   search,
   preview,
-  undo,
   result,
   reservation,
   conflict,
   manualError;
+let lib,
+  activeRecord = null,
+  histories = new Map(),
+  saveTimer,
+  saveTail = Promise.resolve(),
+  saveState = "Saved",
+  conflictState = null,
+  channel;
+const historyFor = (id) => {
+  let h = histories.get(id ?? "session");
+  if (!h) histories.set(id ?? "session", (h = { undo: [], redo: [] }));
+  return h;
+};
+const setSaveState = (text) => {
+  saveState = text;
+  const el = $("savestate");
+  if (el) el.textContent = text;
+};
 const skill = (id) => cat.skills.find((s) => s.id === id);
 const item = (slot, eq = d.equipment[slot]) =>
   eq && cat.gear[slot].find((x) => x.id === eq.id && x.base === eq.base);
@@ -74,6 +97,124 @@ const status = (message = "", bad = false) => {
   $("status").textContent = message;
   $("status").classList.toggle("bad", bad);
 };
+// One mutation boundary: capture the prior draft, clear redo on divergence,
+// persist the new revision, then refresh. Undo/redo go through the same
+// autosave but record no new history.
+function commit(next, { reload = false, pointsOnly = false } = {}) {
+  const h = historyFor(activeRecord?.id);
+  h.undo.push(structuredClone(d));
+  if (h.undo.length > MAX_HISTORY) h.undo.shift();
+  h.redo.length = 0;
+  d = structuredClone(next);
+  autosave();
+  refresh(reload, pointsOnly);
+}
+function undoStep() {
+  const h = historyFor(activeRecord?.id);
+  const prev = h.undo.pop();
+  if (!prev) return;
+  h.redo.push(structuredClone(d));
+  d = prev;
+  selected = d.skill || selected;
+  autosave();
+  refresh(true);
+}
+function redoStep() {
+  const h = historyFor(activeRecord?.id);
+  const next = h.redo.pop();
+  if (!next) return;
+  h.undo.push(structuredClone(d));
+  d = next;
+  selected = d.skill || selected;
+  autosave();
+  refresh(true);
+}
+function autosave() {
+  if (!activeRecord) return;
+  setSaveState("Saving…");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveTail = saveTail.then(runSave, runSave); }, 120);
+}
+async function flushSave() {
+  clearTimeout(saveTimer);
+  saveTail = saveTail.then(runSave, runSave);
+  await saveTail;
+}
+async function runSave() {
+  if (!activeRecord) return;
+  const id = activeRecord.id, expected = activeRecord.revision;
+  let rec;
+  try {
+    rec = { ...activeRecord, document: serializeDocument(activeRecord.name, d) };
+  } catch (e) {
+    setSaveState("Save failed");
+    status("The draft could not be encoded for saving: " + e.message, true);
+    return;
+  }
+  try {
+    const saved = await lib.saveActive(rec, expected);
+    if (activeRecord?.id !== id) return;
+    activeRecord = saved;
+    conflictState = null;
+    setSaveState("Saved");
+    channel?.postMessage({ type: "saved", id, revision: saved.revision });
+  } catch (e) {
+    if (activeRecord?.id !== id) return;
+    if (e instanceof ConflictError) {
+      conflictState = { id, expected };
+      setSaveState("Save conflict");
+      status("This build changed in another tab. Your edits are kept locally — open Builds and choose Save as to keep both.", true);
+    } else {
+      setSaveState("Save failed");
+      status("Local save failed: " + e.message + " Your draft is still editable; use Builds → Export to back it up.", true);
+    }
+  }
+}
+async function switchTo(record) {
+  stop();
+  clearTimeout(saveTimer);
+  try {
+    d = expandLegacyEquipment(validateDraft(record.document.draft));
+  } catch (e) {
+    status("Saved build could not be read: " + e.message, true);
+    return;
+  }
+  selected = d.skill || "";
+  activeRecord = record;
+  conflictState = null;
+  try { await lib.activate(record.id); } catch { /* pointer is best-effort; the record itself is authoritative */ }
+  setSaveState("Saved");
+  refresh(true);
+}
+async function newBuild() {
+  await flushSave();
+  const created = await lib.create(newRecord("", blank(d.class)));
+  await switchTo(created);
+  status("New build started. The previous draft stays in Builds.");
+}
+function download(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function exportRecord(record) {
+  const slug = (record.name || "untitled").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "untitled";
+  download(`horadric-${slug}.json`, JSON.stringify(record.document, null, 2));
+}
+async function importFile(file) {
+  const text = await file.text();
+  let parsed;
+  try {
+    parsed = importDocument(text);
+  } catch (e) {
+    status(e.message, true);
+    return;
+  }
+  const created = await lib.create(newRecord(parsed.name || "Imported build", parsed.draft, parsed.dataRevision));
+  await switchTo(created);
+  status(`Imported “${displayName(created)}” as a new build.`);
+}
 async function post(route, data, signal) {
   const response = await fetch("/" + route, {
     method: "POST",
@@ -225,7 +366,9 @@ async function refresh(reload = false, pointsOnly = false) {
   preview = null;
   $("stats").removeAttribute("aria-busy");
   if (!pointsOnly) result = reservation = conflict = manualError = null;
-  $("undo").disabled = !undo;
+  const h = historyFor(activeRecord?.id);
+  $("undo").disabled = !h.undo.length;
+  $("redo").disabled = !h.redo.length;
   if (reload) {
     $("columns").inert = true;
     $("damage").textContent = "—";
@@ -296,12 +439,13 @@ function choose(id) {
   btn?.focus({ preventScroll: true });
 }
 function rank(field, n) {
-  const map = field === "rank" ? d.ranks : d.keep;
   const value = Math.min(skill(selected).max, Math.max(0, Math.trunc(n)));
+  const next = structuredClone(d);
+  const map = field === "rank" ? next.ranks : next.keep;
   if (value) map[selected] = value;
   else delete map[selected];
+  commit(next, { pointsOnly: true });
   $(field).value = value;
-  refresh(false, true);
 }
 function open(title, html) {
   $("title").textContent = title;
@@ -332,9 +476,10 @@ function picker(slot) {
           '<p id="delta"></p><button class="gold" id="equip">Equip</button>'
         : "");
     $("remove").onclick = () => {
-      delete d.equipment[slot];
+      const next = structuredClone(d);
+      delete next.equipment[slot];
       $("modal").close();
-      refresh();
+      commit(next);
     };
     if (!y) return;
     const choice = () => ({
@@ -343,9 +488,10 @@ function picker(slot) {
       ...($("filler")?.value ? { filler: $("filler").value } : {}),
     });
     $("equip").onclick = () => {
-      d.equipment[slot] = choice();
+      const next = structuredClone(d);
+      next.equipment[slot] = choice();
       $("modal").close();
-      refresh();
+      commit(next);
     };
     async function delta() {
       const id = ++serial,
@@ -451,8 +597,7 @@ function options() {
     next.roll = $("roll").value;
     next.spareStats = $("spare").value;
     $("modal").close();
-    d = next;
-    refresh(true);
+    commit(next, { reload: true });
   };
 }
 function compare(a) {
@@ -500,10 +645,8 @@ function compare(a) {
   $("discard").onclick = () => $("modal").close();
   $("apply").onclick = () => {
     if (preview !== a || a.status !== "ready") return;
-    undo = structuredClone(d);
-    d = a.next;
     $("modal").close();
-    refresh();
+    commit(a.next);
   };
 }
 async function optimize() {
@@ -532,23 +675,149 @@ async function optimize() {
     if (search === control) stop();
   }
 }
+async function showLibrary() {
+  let records;
+  try {
+    records = await lib.list();
+  } catch (e) {
+    status("Builds could not be read: " + e.message, true);
+    return;
+  }
+  const row = (r) => {
+    const meta = `${esc(r.document.draft.class)} · level ${r.document.draft.level} · ${new Date(r.updatedAt).toLocaleString()}`;
+    return `<div class="library-row ${r.id === activeRecord?.id ? "active" : ""}">
+      <div><strong>${esc(displayName(r))}</strong>${isUntitled(r) ? ' <small>(scratch)</small>' : ""}<br><small>${meta}</small></div>
+      <div class="actions">
+        <button data-open="${esc(r.id)}" ${r.id === activeRecord?.id ? "disabled" : ""}>Open</button>
+        <button data-rename="${esc(r.id)}">Rename</button>
+        <button data-duplicate="${esc(r.id)}">Duplicate</button>
+        <button data-export="${esc(r.id)}">Export</button>
+        <button data-delete="${esc(r.id)}">Delete</button>
+      </div></div>`;
+  };
+  open(
+    "Your builds",
+    `<p class="hint">Stored only in this browser and origin. Export a JSON file for a portable backup. ${conflictState ? '<span class="bad">A conflict is pending: your local edits are kept. Save as to keep both copies.</span>' : ""}</p>
+    <form id="saveas"><input name="name" placeholder="Name for this build" value="${esc(activeRecord?.name ?? "")}" aria-label="Build name"><button class="gold">Save as</button></form>
+    <label class="import">Import JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
+    <div id="library-list">${records.map(row).join("") || "<p>No saved builds yet.</p>"}</div>`,
+  );
+  $("saveas").onsubmit = async (e) => {
+    e.preventDefault();
+    const nameValue = new FormData(e.target).get("name").trim();
+    if (!nameValue) return;
+    await flushSave();
+    const created = await lib.create(newRecord(nameValue, d));
+    await switchTo(created);
+    $("modal").close();
+    status(`Saved as “${nameValue}”.`);
+  };
+  $("import-file").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (file) await importFile(file);
+    $("modal").close();
+  };
+  $("library-list").onclick = async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const id = b.dataset.open || b.dataset.rename || b.dataset.duplicate || b.dataset.export || b.dataset.delete;
+    const record = records.find((r) => r.id === id);
+    if (!record) return;
+    if (b.dataset.open) {
+      await flushSave();
+      await switchTo(record);
+      $("modal").close();
+    } else if (b.dataset.export) {
+      exportRecord(record);
+    } else if (b.dataset.duplicate) {
+      const copy = await lib.create(newRecord(displayName(record) + " copy", record.document.draft));
+      status(`Duplicated as “${displayName(copy)}”.`);
+      $("modal").close();
+      showLibrary();
+    } else if (b.dataset.rename) {
+      const nameValue = prompt("Name for this build", record.name || "");
+      if (nameValue === null) return;
+      const next = { ...record, name: nameValue.trim() };
+      if (record.id === activeRecord?.id) {
+        activeRecord = next;
+        await flushSave();
+      } else {
+        await lib.save(next, record.revision);
+      }
+      $("modal").close();
+      showLibrary();
+    } else if (b.dataset.delete) {
+      if (!confirm(`Delete “${displayName(record)}”? This cannot be undone.`)) return;
+      if (record.id === activeRecord?.id) {
+        await flushSave();
+        const created = await lib.create(newRecord("", blank(d.class)));
+        await switchTo(created);
+        await lib.remove(record.id);
+      } else {
+        await lib.remove(record.id);
+      }
+      $("modal").close();
+      showLibrary();
+    }
+  };
+}
+async function init() {
+  lib = new Library(indexedDBBackend());
+  if ("BroadcastChannel" in window) {
+    channel = new BroadcastChannel("horadric-engine");
+    channel.onmessage = async (e) => {
+      if (e.data?.type !== "saved" || e.data.id !== activeRecord?.id || e.data.revision <= activeRecord.revision) return;
+      if (saveTimer || saveTail === undefined) return;
+      const fresh = await lib.load(e.data.id);
+      if (fresh && fresh.revision === e.data.revision) {
+        activeRecord = fresh;
+        d = validateDraft(fresh.document.draft);
+        refresh(true);
+      }
+    };
+  }
+  let active = null;
+  try {
+    active = await lib.loadActive();
+    if (active) {
+      d = expandLegacyEquipment(validateDraft(active.document.draft));
+      activeRecord = active;
+    }
+  } catch (e) {
+    if (active) {
+      // Preserve the source record: export it before anything replaces it.
+      open(
+        "Saved build needs recovery",
+        `<p class="bad">The saved build could not be read: ${esc(e.message)}</p>
+        <p>Nothing was overwritten. Export the original record, then start a new build if needed.</p>
+        <div class="actions sticky"><button id="recover-export">Export original</button><button class="gold" id="recover-new">Start new build</button></div>`,
+      );
+      $("recover-export").onclick = () => exportRecord(active);
+      $("recover-new").onclick = async () => {
+        $("modal").close();
+        activeRecord = await lib.create(newRecord("", starterDraft()));
+        selected = "";
+        refresh(true);
+      };
+    } else {
+      status("Saved build could not be read: " + e.message + " Start a new build to continue.", true);
+    }
+    refresh(true);
+    return;
+  }
+  if (!activeRecord) {
+    activeRecord = await lib.create(newRecord("", starterDraft()));
+    if (!(await lib.seeded())) await lib.markSeeded();
+  }
+  selected = d.skill || "";
+  setSaveState("Saved");
+  refresh(true);
+}
 $("optimize").onclick = optimize;
-$("undo").onclick = () => {
-  if (undo) {
-    d = undo;
-    undo = null;
-    selected = d.skill;
-    refresh(true);
-  }
-};
-$("reset").onclick = () => {
-  if (confirm("Start an empty build? You can undo this.")) {
-    undo = structuredClone(d);
-    d = blank(d.class);
-    selected = "";
-    refresh(true);
-  }
-};
+$("undo").onclick = undoStep;
+$("redo").onclick = redoStep;
+$("reset").onclick = () => { void newBuild(); };
+$("builds").onclick = () => { void showLibrary(); };
 $("close").onclick = () => $("modal").close();
 $("modal").onclose = () => {
   preview = null;
@@ -560,15 +829,16 @@ $("settings").onchange = (e) => {
       e.target.value = d.class;
       return;
     }
-    undo = structuredClone(d);
-    d = blank(value);
     selected = "";
+    commit(blank(value), { reload: true });
   } else if (id === "primary") {
-    d.skill = value;
     selected = value;
-  } else if (id === "level") d.level = Math.max(1, Math.min(99, Math.trunc(+value)));
-  else d[id] = value;
-  refresh(id === "class" || id === "level");
+    commit({ ...d, skill: value });
+  } else if (id === "level") {
+    commit({ ...d, level: Math.max(1, Math.min(99, Math.trunc(+value))) }, { reload: true });
+  } else {
+    commit({ ...d, [id]: value });
+  }
 };
 $("editor").onchange = (e) => {
   if (e.target.tagName === "INPUT") rank(e.target.id, +e.target.value);
@@ -591,8 +861,10 @@ document.querySelector("main").addEventListener("click", (e) => {
     picker(a.slot);
   }
   if (a.lock) {
-    d.locks = d.locks.includes(a.lock) ? d.locks.filter((x) => x !== a.lock) : [...d.locks, a.lock];
-    refresh();
+    commit({
+      ...d,
+      locks: d.locks.includes(a.lock) ? d.locks.filter((x) => x !== a.lock) : [...d.locks, a.lock],
+    });
   }
   if (a.tab) choose(cat.skills.find((x) => x.tab === a.tab).id);
   if (a.skill || a.jump) {
@@ -601,8 +873,7 @@ document.querySelector("main").addEventListener("click", (e) => {
   }
   if (a.step) rank(a.field, +$(a.field).value + Number(a.step));
   if (b.id === "make") {
-    d.skill = selected;
-    refresh();
+    commit({ ...d, skill: selected });
   }
   if (b.id === "options") {
     if (search) {
@@ -613,4 +884,4 @@ document.querySelector("main").addEventListener("click", (e) => {
   }
 });
 document.querySelector('[data-view="skills"]').setAttribute("aria-pressed", "true");
-refresh(true);
+void init();

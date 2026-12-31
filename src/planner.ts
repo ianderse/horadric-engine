@@ -118,6 +118,8 @@ if (!isMainThread) {
     ["/style.css", ["style.css", "text/css"]],
     ["/app.js", ["app.js", "text/javascript"]],
     ["/art.js", ["art.js", "text/javascript"]],
+    ["/builddoc.js", ["builddoc.js", "text/javascript"]],
+    ["/library.js", ["library.js", "text/javascript"]],
   ]);
   let active = 0;
   const server = createServer(async (req, res) => {

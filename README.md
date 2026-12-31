@@ -10,7 +10,7 @@ Use Node 24 or newer, npm and Git. From the repository root run
     npm run fetch-data
     npm run planner
 
-Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editable level 30 Sorceress. Choose **New build** for an empty character. Drafts live in the current page and reset on reload. The server listens on loopback only.
+Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editable level 30 Sorceress. Choose **New build** for an empty character. Edits autosave to this browser's local storage (IndexedDB, scoped to the origin including port) and the last active draft is restored on reopen. The **Builds** menu names, duplicates, deletes, imports and exports builds; a JSON export is the portable backup, and imports are limited to 256 KiB. The server listens on loopback only.
 
 ![Horadric Engine with equipment, the Fire skill tree and the character sheet](docs/planner.png)
 

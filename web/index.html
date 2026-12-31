@@ -14,14 +14,14 @@
           <div>Horadric Engine<small>Diablo II Reimagined</small></div>
         </div>
         <div class="actions">
-          <button id="reset">New build</button><button id="undo" disabled>Undo</button
+          <button id="builds">Builds</button><button id="reset">New build</button><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button
           ><button class="gold" id="optimize">✧ Optimize</button>
         </div>
       </div>
     </header>
     <main class="wrap">
       <section id="settings" class="panel"></section>
-      <div class="summary"><span id="focus"></span><span id="budget"></span><span id="damage"></span></div>
+      <div class="summary"><span id="focus"></span><span id="budget"></span><span id="damage"></span><span id="savestate" role="status">Saved</span></div>
       <div id="priorities" aria-label="Skills to keep"></div>
       <nav id="views" aria-label="Planner sections">
         <button data-view="gear">Equipment</button><button data-view="skills">Skills</button

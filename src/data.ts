@@ -18,6 +18,11 @@ export function parseClass(s: string): Cls {
   return c;
 }
 
+/** Revision of the local Reimagined table checkout this planner is verified
+ *  against (upstream D2R-Reimagined/d2r-reimagined-mod). Evidence profiles are
+ *  labelled with it so a claim can never outlive the data that justified it. */
+export const DATA_REVISION = "f47a440";
+
 export function findDataDir(explicit?: string): string {
   const here = dirname(fileURLToPath(import.meta.url));
   const tries = [explicit, process.env.D2RR_DATA, join(here, "../data"), "data"].filter(Boolean) as string[];

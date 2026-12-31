@@ -12,6 +12,28 @@ const each = (f: (e: Elem) => string) => Object.fromEntries(ELEMS.map((e) => [e,
 const MASTERY = each((e) => `passive_${PASSIVE[e]}_mastery`), PIERCE = each((e) => `passive_${PASSIVE[e]}_pierce`), EMIN = each((e) => LONG[e] + "mindam"), EMAX = each((e) => LONG[e] + "maxdam");
 const ATTR_PCT: Record<string, string> = Object.fromEntries(["strength", "dexterity", "vitality", "energy"].map((k) => [k, `item_${k}_percent`]));
 
+/** Stats `Sim.run` actually reads. A stat in itemstatcost alone proves nothing:
+ *  charm and hireling contributions are only scored when this returns true, so
+ *  an unmodeled stat is disclosed instead of silently contributing zero. */
+const MODELED_STATS = new Set([
+  "strength", "dexterity", "vitality", "energy", ...Object.values(ATTR_PCT),
+  "maxhp", "maxmana", "maxdamage", "mindamage", "maxdamage_percent", "pl_maxdamage_percent", "pl_mindamage_percent",
+  "damagepercent", "damage_percent", "damageresist", "item_normaldamage", "item_deadlystrike", "passive_critical_strike",
+  "item_crushingblow", "item_openwounds", "lifedrainmindam", "manadrainmindam",
+  "fireresist", "coldresist", "lightresist", "poisonresist",
+  "item_fastercastrate", "item_fasterattackrate", "item_fastergethitrate", "item_fastermovevelocity",
+  "item_maxhp_percent", "item_maxmana_percent", "item_armor_percent", "item_magicbonus", "item_goldbonus", "item_addexperience",
+  "item_demondamage_percent", "item_undeaddamage_percent", "item_cannotbefrozen",
+  "passive_mastery_melee_crit", "passive_mastery_melee_dmg", "passive_mastery_throw_crit", "passive_mastery_throw_dmg",
+  "item_allskills",
+]);
+const SKILL_GRANT_STATS = ["item_singleskill", "item_addclassskills", "item_addskill_tab", "item_elemskill", "item_nonclassskill"];
+export function isModeledStat(stat: string): boolean {
+  if (MODELED_STATS.has(stat)) return true;
+  const generated = [...Object.values(MASTERY), ...Object.values(PIERCE), ...Object.values(EMIN), ...Object.values(EMAX)];
+  return generated.includes(stat) || SKILL_GRANT_STATS.includes(stat);
+}
+
 export interface Build {
   cls: Cls; level: number; difficulty: Difficulty;
   /** hard points, keyed by table skill name */

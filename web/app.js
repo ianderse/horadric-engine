@@ -106,6 +106,16 @@ async function persistStash(next, expectedRevision) {
   channel?.postMessage({ type: "stash", revision: stashRevision });
   return saved;
 }
+/** Adopt a newer stored stash before another editor opens it, so the revision
+ *  check below has something honest to compare against. */
+async function syncStash() {
+  const current = await lib.loadStash();
+  if (current && current.revision !== stashRevision) {
+    stashDoc = current;
+    stashRevision = current.revision;
+  }
+  return current;
+}
 const historyFor = (id) => {
   let h = histories.get(id ?? "session");
   if (!h) histories.set(id ?? "session", (h = { undo: [], redo: [] }));
@@ -1456,74 +1466,378 @@ async function showMercenary() {
   };
 }
 
+let charmData = null;
+async function charmCatalogData() {
+  if (!charmData) charmData = await post("charm-catalog", {});
+  return charmData;
+}
+const charmFootprint = (catalog, code) => catalog?.bases.find((b) => b.code === code);
+const charmCells = (fp, x, y) => {
+  const cells = [];
+  for (let dy = 0; dy < fp.height; dy++) for (let dx = 0; dx < fp.width; dx++) cells.push([x + dx, y + dy]);
+  return cells;
+};
+/** Copy label: table footprint plus whether the values come from the tables. */
+function charmCopyText(catalog, copy) {
+  const fp = charmFootprint(catalog, copy.code ?? copy.base);
+  const known = catalog?.charms.find((c) => c.name.toLowerCase() === copy.name.toLowerCase());
+  return `${copy.name}${fp ? ` · ${fp.width}×${fp.height}` : " · unknown base"}${known ? "" : " · declared properties"}`;
+}
+
+/** Edit one owned charm copy. A charm with a table counterpart edits its rolls
+ *  inside the table ranges; only a charm without one may declare properties. */
+function charmCopyEditor(catalog, copy, onSave) {
+  const known = catalog.charms.find((c) => c.name.toLowerCase() === copy.name.toLowerCase());
+  const fp = charmFootprint(catalog, copy.code ?? copy.base);
+  const rolls = { ...(copy.rolls ?? {}) };
+  const declared = structuredClone(copy.mods ?? []);
+  const declaredRows = () => declared
+    .map((m, i) => `<div class="line"><input data-stat="${i}" value="${esc(m.stat)}" placeholder="stat name" aria-label="Property ${i + 1} stat">
+      <input data-min="${i}" type="number" step="any" value="${esc(m.min)}" aria-label="Property ${i + 1} minimum">
+      <input data-max="${i}" type="number" step="any" value="${esc(m.max)}" aria-label="Property ${i + 1} maximum">
+      <button data-drop="${i}" type="button">Remove</button></div>`)
+    .join("") || "<p>No declared properties.</p>";
+  function renderDeclared() {
+    const box = $("charm-declared");
+    box.innerHTML = declaredRows();
+    box.querySelectorAll("[data-stat]").forEach((input) => { input.oninput = () => { declared[+input.dataset.stat].stat = input.value.trim(); }; });
+    box.querySelectorAll("[data-min]").forEach((input) => { input.oninput = () => { declared[+input.dataset.min].min = input.valueAsNumber; }; });
+    box.querySelectorAll("[data-max]").forEach((input) => { input.oninput = () => { declared[+input.dataset.max].max = input.valueAsNumber; }; });
+    box.querySelectorAll("[data-drop]").forEach((button) => { button.onclick = () => { declared.splice(+button.dataset.drop, 1); renderDeclared(); }; });
+  }
+  // A property only ever scores if the engine reads that stat, whatever the
+  // document claims, so say up front which ones do.
+  const modeledStats = new Set((known?.mods ?? []).filter((m, i) => known.modeled[i]).map((m) => m.stat));
+  open(known ? copy.name : "Charm properties", `
+    <p class="hint">${esc(charmCopyText(catalog, copy))} · base ${esc(copy.code ?? copy.base ?? "?")}${fp ? ` · ${fp.width}×${fp.height} cells` : ""}${catalog.grid ? ` · hero grid ${catalog.grid.width}×${catalog.grid.height}` : ""}</p>
+    ${known
+      ? `<p class="mods">${esc(known.stats.join(" · "))}</p>
+      <p>Leave a value empty to keep the table range. Only properties the engine simulates can ever be scored.</p>
+      <div id="charm-props">${known.props.map((p) => `<div class="line"><span>${esc(p.label)}<br><small>${p.min}–${p.max}${p.editable ? "" : " · " + esc(p.reason || "fixed")}</small></span>${
+        p.editable
+          ? `<input type="number" min="${p.min}" max="${p.max}" step="1" value="${rolls[p.key] ?? ""}" placeholder="${p.min}–${p.max}" data-prop="${esc(p.key)}" aria-label="${esc(p.label)}">`
+          : `<b>${fmt(p.min === p.max ? p.min : (p.min + p.max) / 2)}</b>`}
+      ${modeledStats.has(p.stat) ? "" : "<small class=\"hint\"> Not simulated by the engine, so never scored.</small>"
+      }</div>`).join("")}</div>`
+      : `<p class="bad">This charm has no table counterpart, so its properties are yours. They stay labelled as declared, and a property the engine does not simulate is disclosed instead of scored.</p>
+      <div id="charm-declared">${declaredRows()}</div>
+      <button id="charm-add-declared" type="button">Add property</button>`}
+    ${known?.notes?.length ? `<p class="hint">${esc(known.notes.join(" "))}</p>` : ""}
+    <p id="charm-copy-msg" role="status"></p>
+    <div class="actions sticky"><button id="charm-copy-cancel" type="button">Back</button><button class="gold" id="charm-copy-save">Save copy</button></div>`);
+  $("charm-copy-cancel").onclick = () => onSave(null);
+  if (!known) {
+    $("charm-add-declared").onclick = () => {
+      if (declared.length >= 12) { $("charm-copy-msg").textContent = "At most 12 declared properties per copy."; return; }
+      declared.push({ stat: "", min: 0, max: 0 });
+      renderDeclared();
+    };
+    renderDeclared();
+  }
+  $("charm-props")?.querySelectorAll("[data-prop]").forEach((input) => {
+    input.oninput = () => {
+      if (input.value === "") delete rolls[input.dataset.prop];
+      else rolls[input.dataset.prop] = input.valueAsNumber;
+    };
+  });
+  $("charm-copy-save").onclick = () => {
+    const msg = $("charm-copy-msg");
+    msg.classList.remove("bad");
+    if (known) {
+      for (const [key, value] of Object.entries(rolls)) {
+        const prop = known.props.find((p) => p.key === key);
+        if (!prop) { msg.textContent = `Unknown property "${key}".`; msg.classList.add("bad"); return; }
+        if (!Number.isSafeInteger(value)) { msg.textContent = `${prop.label} needs a whole number.`; msg.classList.add("bad"); return; }
+        if (value < prop.min || value > prop.max) { msg.textContent = `${prop.label} must be between ${prop.min} and ${prop.max}.`; msg.classList.add("bad"); return; }
+      }
+      onSave({ rolls, mods: null });
+      return;
+    }
+    for (const m of declared) {
+      if (!m.stat) { msg.textContent = "Every declared property needs a stat name."; msg.classList.add("bad"); return; }
+      if (!Number.isFinite(m.min) || !Number.isFinite(m.max) || m.max < m.min) { msg.textContent = `${m.stat || "A property"} needs numbers with max at least min.`; msg.classList.add("bad"); return; }
+    }
+    onSave({ mods: declared.length ? declared.map((m) => ({ stat: m.stat, min: m.min, max: m.max })) : null, rolls: null });
+  };
+}
+
 async function showCharms() {
-  const grid = d.charms?.grid ?? { width: 10, height: 8 };
-  let working = structuredClone(d.charms ?? { grid, placements: [], verified: false });
+  let catalog;
+  try {
+    await syncStash();
+    catalog = await charmCatalogData();
+  } catch (e) {
+    status("Charm bases could not be read: " + e.message, true);
+    return;
+  }
+  const board = catalog.grid;
+  const stored = d.charms ? structuredClone(d.charms) : null;
+  const oversized = !!stored && (stored.grid.width > board.width || stored.grid.height > board.height);
+  let working = stored && !oversized ? stored : { grid: structuredClone(board), placements: [] };
   const copies = stashDoc.copies.filter((c) => c.kind === "charm");
+  let selected = null, moving = null, reserve = false, result = null, report = null;
+  let charmSearch = null, serial = 0, minCode = "", minCount = 0;
+  const copyName = (id) => copies.find((c) => c.id === id)?.name ?? id;
+  const signature = () => JSON.stringify(working);
+  const cellCharm = (x, y) => working.placements.find((p) => {
+    const fp = charmFootprint(catalog, p.code);
+    return fp && charmCells(fp, p.x, p.y).some(([cx, cy]) => cx === x && cy === y);
+  });
+  /** Why a whole footprint cannot sit at x,y, or null when it fits. */
+  const conflictMessage = (code, x, y, skipId) => {
+    const fp = charmFootprint(catalog, code);
+    if (!fp) return `Base ${code} is not a charm in the current tables.`;
+    for (const [cx, cy] of charmCells(fp, x, y)) {
+      if (cx >= working.grid.width || cy >= working.grid.height)
+        return `The ${fp.width}×${fp.height} footprint would leave the ${working.grid.width}×${working.grid.height} board.`;
+    }
+    const reserved = new Set((working.reserved ?? []).map(([rx, ry]) => `${rx},${ry}`));
+    for (const p of working.placements) {
+      if (p.copyId === skipId) continue;
+      const other = charmFootprint(catalog, p.code);
+      if (!other) continue;
+      const hit = charmCells(other, p.x, p.y).find(([px, py]) => charmCells(fp, x, y).some(([cx, cy]) => px === cx && py === cy));
+      if (hit) return `${copyName(p.copyId)} already occupies ${hit[0]},${hit[1]}.`;
+    }
+    const inside = charmCells(fp, x, y).find(([cx, cy]) => reserved.has(`${cx},${cy}`));
+    if (inside) return `Cell ${inside[0]},${inside[1]} is reserved.`;
+    return null;
+  };
+  const reportHtml = () => {
+    if (!report) return "<p>Choose cells to see what each charm contributes.</p>";
+    const counted = report.counted.map((c) => `<li>${esc(c.name ?? c.copyId)} · ${esc(c.stat)} ${fmt(c.value)} · ${esc(c.cells)} · from ${esc(c.source)}</li>`).join("");
+    const excluded = report.excluded.map((e) => `<li>${esc(copyName(e.copyId))}${e.stat ? " · " + esc(e.stat) : ""} — ${esc(e.reason)}</li>`).join("");
+    return `<p>${report.verified ? "A locally measured activation region applies." : "Nothing is scored: " + esc(report.activation.note)}</p>
+      ${counted ? `<h4>Counted</h4><ul>${counted}</ul>` : "<p>Nothing is counted.</p>"}
+      ${excluded ? `<h4>Excluded</h4><ul class="hint">${excluded}</ul>` : ""}
+      ${report.overlap?.length ? `<p class="bad">Also set as a manual bonus: ${esc(report.overlap.join(", "))}. Manual stats stay separate and unchanged.</p>` : ""}`;
+  };
+  /** One row per placement, with what the server said about it last time. */
+  const listHtml = () => working.placements.map((p) => {
+    const fp = charmFootprint(catalog, p.code);
+    const state = report?.counted?.some((c) => c.copyId === p.copyId) ? "counted"
+      : (report?.excluded ?? []).find((e) => e.copyId === p.copyId)?.reason ?? "not checked yet";
+    return `<div class="library-row"><div><strong>${esc(copyName(p.copyId))}</strong> <small>${esc(p.code)} · ${fp ? fp.width + "×" + fp.height : "?"} · ${p.x},${p.y}${
+      p.locked ? " · locked" : ""} · ${esc(state)}${p.snapshot ? " · values accepted at apply" : ""}</small></div>
+      <div class="actions"><button data-move="${esc(p.copyId)}" aria-pressed="${moving === p.copyId}">${moving === p.copyId ? "Cancel move" : "Move"}</button>
+      <button data-lock="${esc(p.copyId)}" aria-pressed="${!!p.locked}">${p.locked ? "Unlock" : "Lock"}</button>
+      <button data-remove="${esc(p.copyId)}">Remove</button></div></div>`;
+  }).join("") || "<p>No placements yet.</p>";
+  const searchSummary = () => {
+    const before = new Map(result.before.placements.map((p) => [p.copyId, `${p.x},${p.y}`]));
+    const after = new Map(result.layout.placements.map((p) => [p.copyId, `${p.x},${p.y}`]));
+    let moved = 0, added = 0, removed = 0;
+    for (const [id, at] of after) { if (!before.has(id)) added++; else if (before.get(id) !== at) moved++; }
+    for (const id of before.keys()) if (!after.has(id)) removed++;
+    return `<h3>Proposed layout</h3>
+      <p>Objective ${esc(result.objective)} · score ${fmt(result.beforeScore)} → ${fmt(result.score)} · ${added} added, ${moved} moved, ${removed} removed · ${result.visited} layouts scored of ${result.work} examined${result.truncated ? " (stopped at the work limit)" : ""}.</p>
+      ${result.minimums?.length ? `<p>Minimums: ${result.minimums.map((m) => `at least ${m.count}× ${esc(m.code)} → ${m.placed} ${m.met ? "met" : "not met"}`).join(" · ")}</p>` : ""}
+      ${result.stalled ? `<p>Searching would prove nothing yet: ${esc(result.stalled)} at revision ${esc(result.evidence?.revision ?? "the current tables")}, so every legal board scores the same as this one. The layout you arrange is still yours to apply.</p>`
+        : !result.improved ? "<p>No legal layout beat the current board, so Apply is disabled and nothing will change.</p>" : ""}`;
+  };
+  const refreshReport = async () => {
+    const run = ++serial;
+    const msg = $("charm-msg");
+    try {
+      const a = await post("charm-report", withStash({ ...d, charms: structuredClone(working) }));
+      if (run !== serial || !$("modal").open || !$("charm-report")) return;
+      report = a.report;
+      $("charm-report").innerHTML = `<legend>Contributions</legend>${reportHtml()}`;
+      // Row states come from the same answer, so refresh them together.
+      $("charm-list").innerHTML = listHtml();
+    } catch (e) {
+      if (run !== serial || !$("modal").open) return;
+      report = null;
+      msg.textContent = e.message;
+      msg.classList.add("bad");
+    }
+  };
+  const placeOrMove = (x, y) => {
+    const msg = $("charm-msg");
+    msg.classList.remove("bad");
+    if (moving) {
+      const p = working.placements.find((q) => q.copyId === moving);
+      const keep = p.x, keepY = p.y;
+      const problem = conflictMessage(p.code, x, y, moving);
+      if (problem) { msg.textContent = `Move canceled: ${problem} ${copyName(moving)} stays at ${keep},${keepY}.`; msg.classList.add("bad"); return; }
+      working.placements = working.placements.map((q) => (q.copyId === moving ? { ...q, x, y } : q));
+      moving = null;
+      result = null;
+      render();
+      void refreshReport();
+      return;
+    }
+    if (!selected) { msg.textContent = "Choose a copy below, or select a placed charm to move it."; return; }
+    const copy = copies.find((c) => c.id === selected);
+    const problem = conflictMessage(copy.code ?? copy.base, x, y, selected);
+    if (problem) { msg.textContent = `Not placed: ${problem}`; msg.classList.add("bad"); return; }
+    working.placements = [...working.placements.filter((p) => p.copyId !== selected), { copyId: selected, code: copy.code ?? copy.base, x, y }];
+    result = null;
+    render();
+    void refreshReport();
+  };
   const render = () => {
-    const placed = new Map();
-    for (const p of working.placements) placed.set(`${p.x},${p.y}`, p);
+    const occupiedBy = new Map();
+    for (const p of working.placements) {
+      const fp = charmFootprint(catalog, p.code);
+      if (fp) for (const [x, y] of charmCells(fp, p.x, p.y)) occupiedBy.set(`${x},${y}`, p);
+    }
+    const anchors = new Map(working.placements.map((p) => [`${p.x},${p.y}`, p]));
+    const reserved = new Set((working.reserved ?? []).map(([x, y]) => `${x},${y}`));
+    const rows = [];
+    for (let y = 0; y < working.grid.height; y++) {
+      const cells = [];
+      for (let x = 0; x < working.grid.width; x++) {
+        const p = occupiedBy.get(`${x},${y}`), anchor = anchors.get(`${x},${y}`), isReserved = reserved.has(`${x},${y}`);
+        const chosen = p && p.copyId === (moving ?? selected);
+        cells.push(`<button role="gridcell" data-cell="${x},${y}" tabindex="${x === 0 && y === 0 ? 0 : -1}"${chosen ? ' class="selected"' : ""}
+          aria-label="${x},${y}${p ? " · " + esc(copyName(p.copyId)) + (anchor?.locked ? " · locked" : "") : isReserved ? " · reserved" : " · empty"}" aria-pressed="${!!chosen}">${
+          anchor ? esc(copyName(p.copyId).slice(0, 3)) : p ? "│" : isReserved ? "▨" : ""}</button>`);
+      }
+      rows.push(`<div role="row">${cells.join("")}</div>`);
+    }
     $("content").innerHTML = `
-    <p class="hint">Hero grid ${grid.width}×${grid.height} from the inventory table. Footprints come from the misc table (Small 1×1, Large 1×2, Grand 1×3). Activation region is unverified in Reimagined${working.verified ? "" : " — this layout is marked unverified"}. Supported mods apply once; unknown stats are disclosed, never invented.</p>
-    <label>Place charm<select id="charm-pick"><option value="">Select an owned charm copy…</option>${copies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.code ?? "?")})${working.placements.some((p) => p.copyId === c.id) ? " — placed" : ""}</option>`).join("")}</select></label>
-    <div id="charm-grid" role="grid" aria-label="Charm grid">${Array.from({ length: grid.height }, (_, y) => Array.from({ length: grid.width }, (_, x) => {
-      const p = placed.get(`${x},${y}`);
-      return `<button role="gridcell" data-cell="${x},${y}" aria-label="${x},${y}${p ? " — " + esc(p.copyId) : ""}" class="${p ? "filled" : ""}">${p ? "◆" : ""}</button>`;
-    }).join("")).join("")}</div>
-    <div id="charm-list">${working.placements.map((p) => `<div class="library-row"><div><strong>${esc(p.copyId)}</strong> <small>${esc(p.code)} · ${p.x},${p.y}${p.locked ? " · locked" : ""}</small></div>
-      <div class="actions"><button data-lock="${esc(p.copyId)}">${p.locked ? "Unlock" : "Lock"}</button><button data-remove="${esc(p.copyId)}">Remove</button></div></div>`).join("") || "<p>No placements yet.</p>"}</div>
+    <p class="hint">Board ${working.grid.width}×${working.grid.height} from the inventory table; footprints from the misc table. ${
+      catalog.activation.verified
+        ? "A locally measured activation region applies."
+        : `At revision ${esc(catalog.revision)} the activation region is unverified in Reimagined, so no charm is scored yet.`}</p>
+    ${oversized ? `<p class="bad">This build saved a ${stored.grid.width}×${stored.grid.height} board, larger than the ${board.width}×${board.height} table grid. The board was reset; nothing else was touched.</p>` : ""}
+    ${copies.length ? "" : `<p class="bad">No charm copies yet. Create one in Stash → Add charm copy.</p>`}
+    <label>Charm to place<select id="charm-pick"><option value="">Choose an owned copy…</option>${copies.map((c) => `<option value="${esc(c.id)}" ${selected === c.id ? "selected" : ""}>${esc(charmCopyText(catalog, c))}${working.placements.some((p) => p.copyId === c.id) ? " — placed" : ""}</option>`).join("")}</select></label>
+    <label class="import"><input type="checkbox" id="charm-reserve" ${reserve ? "checked" : ""}> Reserve or release the clicked empty cell</label>
+    <div id="charm-grid" role="grid" aria-label="Charm board">${rows.join("")}</div>
     <p id="charm-msg" role="status"></p>
-    <div class="actions sticky"><button id="charm-search">Search better layout</button><button id="charm-apply" class="gold">Apply layout</button></div>`;
-    $("charm-grid").onclick = (e) => {
+    <fieldset id="charm-report"><legend>Contributions</legend>${reportHtml()}</fieldset>
+    <div id="charm-list">${listHtml()}</div>
+    <p class="hint">Arrow keys move between cells, Enter places or selects, Delete removes the charm on the focused cell.</p>
+    <label>Search minimum: at least<input id="charm-min-count" type="number" min="0" value="${minCount}"> of base<input id="charm-min-code" value="${esc(minCode)}" placeholder="cm3"></label>
+    ${result ? searchSummary() : ""}
+    <div class="actions sticky"><button id="charm-search">${charmSearch ? "Cancel search" : "Search better layout"}</button><button id="charm-apply" class="gold" ${result && !result.improved && !result.stalled ? "disabled" : ""}>Apply layout</button></div>`;
+    $("charm-min-count").oninput = (e) => { minCount = Math.max(0, Math.trunc(+e.target.value || 0)); };
+    $("charm-min-code").oninput = (e) => { minCode = e.target.value.trim(); };
+    $("charm-pick").onchange = (e) => { selected = e.target.value || null; moving = null; render(); };
+    $("charm-reserve").onchange = (e) => { reserve = e.target.checked; };
+    const grid = $("charm-grid");
+    const activate = (x, y) => {
+      const msg = $("charm-msg");
+      const here = cellCharm(x, y);
+      // Reserve mode is about the cell, so it wins over a still-selected copy.
+      if (reserve && !here && !moving) {
+        const key = `${x},${y}`;
+        const rest = (working.reserved ?? []).filter(([rx, ry]) => `${rx},${ry}` !== key);
+        working.reserved = rest.length === (working.reserved ?? []).length ? [...rest, [x, y]] : rest;
+        render();
+        void refreshReport();
+        return;
+      }
+      if (moving || selected) { placeOrMove(x, y); return; }
+      if (here) { msg.textContent = `${copyName(here.copyId)} selected. Use Move, Lock or Remove below.`; return; }
+      msg.textContent = "Pick a copy above to place it here, or check the reserve box to keep this cell free.";
+    };
+    grid.onclick = (e) => {
       const cell = e.target.closest("button[data-cell]");
       if (!cell) return;
       const [x, y] = cell.dataset.cell.split(",").map(Number);
-      const pick = $("charm-pick").value;
-      const existing = working.placements.find((p) => p.x === x && p.y === y);
-      if (existing && !pick) {
-        working.placements = working.placements.filter((p) => p.copyId !== existing.copyId);
-        render();
+      activate(x, y);
+    };
+    grid.onkeydown = (e) => {
+      const cell = e.target.closest("button[data-cell]");
+      if (!cell) return;
+      const [x, y] = cell.dataset.cell.split(",").map(Number);
+      const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (step) {
+        e.preventDefault();
+        const next = grid.querySelector(`[data-cell="${Math.min(working.grid.width - 1, Math.max(0, x + step[0]))},${Math.min(working.grid.height - 1, Math.max(0, y + step[1]))}"]`);
+        grid.querySelectorAll("button").forEach((b) => { b.tabIndex = -1; });
+        next.tabIndex = 0;
+        next.focus({ preventScroll: true });
         return;
       }
-      if (!pick) { $("charm-msg").textContent = "Select a charm copy first, then click a cell."; return; }
-      const copy = copies.find((c) => c.id === pick);
-      if (!copy) return;
-      working.placements = [...working.placements.filter((p) => p.copyId !== pick), { copyId: pick, code: copy.code ?? copy.name, x, y }];
+      if (e.key !== "x" && e.key !== "Delete") return;
+      const here = cellCharm(x, y);
+      if (!here) return;
+      working.placements = working.placements.filter((p) => p.copyId !== here.copyId);
+      result = null;
       render();
+      void refreshReport();
     };
     $("charm-list").onclick = (e) => {
       const b = e.target.closest("button");
       if (!b) return;
       if (b.dataset.remove) working.placements = working.placements.filter((p) => p.copyId !== b.dataset.remove);
+      if (b.dataset.move) moving = moving === b.dataset.move ? null : b.dataset.move;
       if (b.dataset.lock) {
-        const p = working.placements.find((x) => x.copyId === b.dataset.lock);
+        const p = working.placements.find((q) => q.copyId === b.dataset.lock);
         if (p) p.locked = !p.locked;
       }
+      result = null;
       render();
+      void refreshReport();
     };
-    $("charm-apply").onclick = () => {
-      const next = structuredClone(d);
-      next.charms = structuredClone(working);
+    $("charm-apply").onclick = applyLayout;
+    $("charm-search").onclick = charmSearch ? () => charmSearch.abort() : runSearch;
+  };
+  const applyLayout = async () => {
+    const started = signature(), revision = stashRevision;
+    const msg = $("charm-msg");
+    msg.classList.remove("bad");
+    msg.textContent = "Replaying the layout…";
+    try {
+      // The draft must carry the staged layout, or the server would resolve the
+      // copies against a build that owns none and capture nothing.
+      const staged = { ...d, charms: structuredClone(working) };
+      const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(working) });
+      if (revision !== stashRevision || (await lib.loadStash())?.revision !== stashRevision) {
+        msg.textContent = "The shared stash changed. Nothing was applied; search again.";
+        msg.classList.add("bad");
+        return;
+      }
+      if (started !== signature()) {
+        msg.textContent = "The board changed while applying. Nothing was changed.";
+        msg.classList.add("bad");
+        return;
+      }
+      working = structuredClone(a.layout);
       $("modal").close();
-      commit(next);
-    };
-    $("charm-search").onclick = async () => {
-      $("charm-msg").textContent = "Searching layouts…";
-      try {
-        const answer = await post("charms", { draft: withStash({ ...d, charms: structuredClone(working) }) });
-        if (answer.error) throw Error(answer.error);
-        if (answer.token?.stashRevision !== undefined && answer.token.stashRevision !== stashRevision) {
-          $("charm-msg").textContent = "The stash changed during search. Search again.";
-          return;
-        }
-        working = answer.layout;
-        $("charm-msg").textContent = `Best layout found (score ${fmt(answer.score)}, ${answer.work} layouts tried${answer.truncated ? ", truncated at the work limit" : ""}). Apply to keep it.`;
-        render();
-      } catch (err) { $("charm-msg").textContent = err.message; $("charm-msg").classList.add("bad"); }
-    };
+      commit(validateDraft({ ...d, charms: a.layout }));
+      status(`Charm layout applied (${a.charms?.counted.length ?? 0} counted, ${a.charms?.excluded.length ?? 0} excluded). Undo restores the previous board.`);
+    } catch (err) {
+      msg.textContent = "Apply failed, board unchanged: " + err.message;
+      msg.classList.add("bad");
+    }
+  };
+  const runSearch = async () => {
+    const control = new AbortController();
+    charmSearch = control;
+    const started = signature(), revision = stashRevision;
+    const minimums = minCount > 0 && minCode ? [{ code: minCode, count: minCount }] : undefined;
+    $("charm-search").textContent = "Cancel search";
+    const msg = $("charm-msg");
+    msg.classList.remove("bad");
+    msg.textContent = "Searching layouts…";
+    try {
+      const a = await post("charms", { draft: withStash({ ...d, charms: structuredClone(working) }), ...(minimums ? { minimums } : {}) }, control.signal);
+      if (charmSearch !== control) return;
+      if (a.error) throw Error(a.error);
+      if (revision !== stashRevision) { msg.textContent = "The shared stash changed during the search. Nothing was changed."; return; }
+      if (started !== signature()) { msg.textContent = "The board changed during the search. Search again before applying."; return; }
+      result = a;
+      msg.textContent = "";
+      render();
+    } catch (err) {
+      if (charmSearch !== control) return;
+      msg.textContent = err.name === "AbortError" ? "Search canceled. The board is unchanged." : err.message;
+      msg.classList.add("bad");
+    } finally {
+      if (charmSearch === control) {
+        charmSearch = null;
+        $("charm-search").textContent = "Search better layout";
+      }
+    }
   };
   open("Charms", "");
   render();
+  void refreshReport();
 }
 
 async function showTarget() {
@@ -1746,6 +2060,17 @@ async function showStash() {
   if (!runewordCache) {
     try { runewordCache = await post("runewords", {}); } catch { runewordCache = []; }
   }
+  try {
+    await syncStash();
+  } catch (e) {
+    status("The stored stash could not be re-read: " + e.message, true);
+  }
+  let charmCatalog = null;
+  try {
+    charmCatalog = await charmCatalogData();
+  } catch (e) {
+    status("Charm bases could not be read: " + e.message, true);
+  }
   // Broadcast updates must not advance the revision of an already-open editor.
   let draftStash = structuredClone(stashDoc);
   let editorRevision = stashRevision;
@@ -1763,8 +2088,9 @@ async function showStash() {
     <p class="hint">One shared stash for this browser origin. Builds in <strong>Shared stash</strong> mode search only these copies and loose stock. A build's private inventory is separate. Installed fillers belong to their copy and never count as loose runes.</p>
     <p id="stash-msg" role="status"></p>
     <label>Search copies<input id="stash-q" type="search" value="${esc(q)}" placeholder="Name or base"></label>
-    <div id="stash-copies">${copies.map((c) => `<div class="library-row"><div><strong>${esc(c.name)}</strong> <small>${esc(c.kind)}${c.base ? " · " + esc(c.base) : ""}${c.fillers?.length ? " · " + esc(c.fillers.map((f) => f ?? "empty").join(", ")) : ""}${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</small></div>
-      <div class="actions">${c.kind !== "charm" ? `<button data-edit-copy="${esc(c.id)}">Edit copy</button>` : ""}<button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
+    <div id="stash-copies">${copies.map((c) => `<div class="library-row"><div><strong>${esc(c.name)}</strong> <small>${charmCatalog && c.kind === "charm" ? esc(charmCopyText(charmCatalog, c)) : esc(c.kind)}${c.base ? " · " + esc(c.base) : ""}${c.fillers?.length ? " · " + esc(c.fillers.map((f) => f ?? "empty").join(", ")) : ""}${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</small></div>
+      <div class="actions"><button data-edit-copy="${esc(c.id)}">Edit copy</button><button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
+    ${charmCatalog ? `<form id="add-charm"><label>Add charm copy<select id="add-charm-sel">${charmCatalog.charms.map((c) => `<option value="${esc(c.name)}|${esc(c.code)}">${esc(c.name)} · ${esc(c.code)}</option>`).join("")}${charmCatalog.bases.map((b) => `<option value="${esc(b.name)}|${esc(b.code)}">${esc(b.name)} · ${esc(b.code)} (${b.width}×${b.height})</option>`).join("")}</select></label><button>Add</button></form>` : ""}
     <form id="add-item"><label>Add item copy<select id="add-item-sel">${gearItems.map((g) => `<option value="${esc(g.id)}|${esc(g.base)}">${esc(g.name)} · ${esc(g.label)}</option>`).join("")}</select></label><button>Add</button></form>
     <form id="add-word"><label>Finished runeword<select id="add-word-sel">${runewordCache.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${esc(w.runes.join(" + "))}</option>`).join("")}</select></label><label>Base<input id="add-word-base" placeholder="e.g. qui" required></label><button>Add</button></form>
     <form id="add-base"><label>Base code<input id="add-base-code" placeholder="e.g. qui" required></label><label>Sockets<input id="add-base-sockets" type="number" min="1" max="6" value="4" required></label><label>Count (0 removes)<input id="add-base-count" type="number" min="0" value="1" required></label><button>Add</button></form>
@@ -1779,10 +2105,35 @@ async function showStash() {
       $("stash-q").focus();
       $("stash-q").setSelectionRange(caret, caret);
     };
+    $("add-charm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const [name, code] = $("add-charm-sel").value.split("|");
+      try {
+        draftStash = addCopy(draftStash, { kind: "charm", name, code });
+        render();
+        $("stash-msg").textContent = "Charm copy added. Save stash to keep it.";
+      } catch (err) { $("stash-msg").textContent = err.message; }
+    });
     $("stash-copies").onclick = async (e) => {
       const editId = e.target.closest("button")?.dataset.editCopy;
       if (editId) {
         const copy = draftStash.copies.find(c => c.id === editId);
+        if (copy.kind === "charm") {
+          if (!charmCatalog) { $("stash-msg").textContent = "Charm bases are unavailable, so properties cannot be checked."; return; }
+          charmCopyEditor(charmCatalog, copy, (patch) => {
+            $("title").textContent = "Shared stash";
+            let note = "";
+            if (patch) {
+              try {
+                draftStash = updateCopy(draftStash, editId, patch);
+                note = "Copy updated. Save stash to keep your changes.";
+              } catch (err) { note = err.message; }
+            }
+            render();
+            if (note) $("stash-msg").textContent = note;
+          });
+          return;
+        }
         const row = gearItems.find(g => g.name === copy.name && (!copy.base || g.base === copy.base));
         if (!row) {
           $("stash-msg").textContent = "Select a character with the required class and level to edit this item.";

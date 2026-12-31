@@ -858,3 +858,23 @@ td:last-child {
   }
 }
 #item-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+#charm-grid { display: grid; gap: 2px; margin: 8px 0; }
+#charm-grid [role="row"] { display: flex; gap: 2px; }
+#charm-grid button {
+  flex: 1 1 0;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#charm-grid button[aria-label*="· empty"] { color: transparent; }
+#charm-grid button:hover { color: var(--gold); }
+#charm-grid button[aria-pressed="true"] { border-color: var(--gold); background: #2a2317; }
+#charm-grid button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+#charm-report ul { margin: 4px 0; padding-left: 18px; }
+@media (max-width: 460px) {
+  #charm-grid button { font-size: 7px; }
+}

@@ -4,12 +4,17 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { z } from "zod";
 import { Service } from "./service.ts";
 import { catalog } from "./catalog.ts";
-import { num, parseClass } from "./data.ts";
+import { DATA_REVISION, num, parseClass } from "./data.ts";
 import { SLOTS, type Request, type Equipment, type SlotName } from "./optimize.ts";
 import { mapCharacter, parseCharacterId } from "./character-import.ts";
 import { stashToInventory } from "./inventory.ts";
-import { activeCharmMods, charmCatalog, heroGrid, searchCharms, validateLayout, type CharmCopy, type CharmLayout } from "./charms.ts";
+import {
+  charmContributions, charmEvidence, heroGrid, searchCharms, validateLayout,
+  type CharmCopy, type CharmEvidence, type CharmLayout, type CharmMod, type ContributionReport,
+} from "./charms.ts";
+import { isModeledStat } from "./sim.ts";
 import { mercenaryAuraMods, mercenarySkills, mercenaryVariants, validateMercenaryGear } from "./mercenary.ts";
+import { applyRolls } from "./exact.ts";
 import type { Mod } from "./items.ts";
 
 const name = z.string().trim().min(1).max(150);
@@ -18,6 +23,14 @@ const character = z.object({
   class: name,
   level: z.number().int().min(1).max(99),
   roll: z.enum(["min", "avg", "max"]),
+});
+/** One exact item: identity, per-socket fillers, per-copy rolls and, when the
+ *  owner keeps distinct copies, the copy id. Used by hero and hireling gear. */
+const exactEntry = z.object({
+  id: name, base: name, filler: name.optional(),
+  fillers: z.array(z.string().nullable()).max(6).optional(),
+  rolls: z.record(z.string(), z.number().int()).optional(),
+  copyId: name.optional(),
 });
 const draftFields = character
   .extend({
@@ -54,12 +67,7 @@ const draftFields = character
     ranks: numbers,
     keep: numbers,
     locks: z.array(z.enum(SLOTS)).max(10),
-    equipment: z.partialRecord(z.enum(SLOTS), z.object({
-      id: name, base: name, filler: name.optional(),
-      fillers: z.array(z.string().nullable()).max(6).optional(),
-      rolls: z.record(z.string(), z.number().int()).optional(),
-      copyId: name.optional(),
-    })),
+    equipment: z.partialRecord(z.enum(SLOTS), exactEntry),
     ownership: z.enum(["unrestricted", "private", "stash"]).optional(),
     stashRevision: z.number().int().min(0).optional(),
     stash: z
@@ -73,8 +81,17 @@ const draftFields = character
     monsterId: name.optional(),
     target: z.object({ kind: z.enum(["average", "monster"]), id: name.optional(), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), enemyResist: numbers.optional(), versus: z.enum(["demon", "undead"]).optional(), sundered: z.boolean().optional() }).optional(),
     recovery: z.object({ breakpoints: z.array(z.object({ minimum: z.number(), frames: z.number() })).max(100), source: z.string().optional() }).optional(),
-    charms: z.object({ grid: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }), placements: z.array(z.object({ copyId: name, code: name, x: z.number().int().min(0), y: z.number().int().min(0), locked: z.boolean().optional() })), reserved: z.array(z.array(z.number().int().min(0)).length(2)).optional(), verified: z.boolean().optional() }).optional(),
-    mercenary: z.object({ variant: name, level: z.number().int().min(1).max(99), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), gear: z.partialRecord(z.enum(["weapon", "helm", "armor"]), z.object({ id: name, base: name })).optional(), effectsEnabled: z.boolean().optional() }).optional(),
+    charms: z.object({
+      grid: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }),
+      placements: z.array(z.object({
+        copyId: name, code: name, x: z.number().int().min(0), y: z.number().int().min(0),
+        locked: z.boolean().optional(),
+        snapshot: z.object({ code: name, mods: z.array(z.object({ stat: name, param: z.string().optional(), min: z.number(), max: z.number() })).optional() }).optional(),
+      })).max(80),
+      reserved: z.array(z.array(z.number().int().min(0)).length(2)).optional(),
+      verified: z.boolean().optional(),
+    }).optional(),
+    mercenary: z.object({ variant: name, level: z.number().int().min(1).max(99), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), gear: z.partialRecord(z.enum(["weapon", "helm", "armor"]), exactEntry).optional(), effectsEnabled: z.boolean().optional() }).optional(),
   })
   .strict();
 // The planner's difficulty selector controls both quest points and combat.
@@ -86,6 +103,9 @@ const draft = draftFields.transform(input => {
 type Draft = z.infer<typeof draft>;
 const service = new Service();
 const safe = <T>(fn: () => T): T | { error: string } => { try { return fn(); } catch (e) { return { error: (e as Error).message }; } };
+// Wall-clock bound for one interactive charm layout search; the work limit in
+// the engine still decides the order, so a stopped search stays reproducible.
+const CHARM_SEARCH_MS = 4000;
 /** Resolve the effective inventory: shared-stash mode converts the stash
  *  snapshot; private mode uses the draft's own inventory; unrestricted keeps
  *  legacy behavior. An empty stash is a real restriction (no gear). */
@@ -107,37 +127,75 @@ function scoringTiming(input: Draft) {
     throw new Error("Confirm the measured IAS profile for both current hands before using DPS.");
   return timing;
 }
-function resolveCharms(input: Draft) {
-  let charmMods: Mod[] | undefined;
-  if (input.charms) {
-    const layout = {
-      grid: input.charms.grid, placements: input.charms.placements,
-      reserved: input.charms.reserved as [number, number][] | undefined, verified: input.charms.verified,
-    };
-    const catalog = charmCatalog(service.data);
-    const copies: CharmCopy[] = (input.stash?.copies ?? [])
-      .filter((c) => c.kind === "charm")
-      .map((c) => ({ id: c.id, code: c.code ?? c.name, mods: (c as { mods?: Mod[] }).mods }));
-    const check = validateLayout(layout, catalog, new Set(copies.map((c) => c.id)));
-    if (!check.ok) throw new Error("Charm layout is illegal: " + check.errors.join(" "));
-    charmMods = activeCharmMods(layout, copies, (stat) => service.data.statCost.has(stat)).mods;
-  }
-  return charmMods;
+/** Local evidence for charm geometry and eligibility (revision-labelled). */
+const charmEvidenceFor = (): CharmEvidence => charmEvidence(service.data, DATA_REVISION);
+/** Owned charm copies with their properties resolved. A copy naming a catalog
+ *  charm (Annihilus, a sunder charm…) takes its mods from the tables with the
+ *  copy's own roll overrides; a plain charm carries player-declared values,
+ *  disclosed as declared and never presented as table data. */
+function charmCopies(input: Draft): (CharmCopy & { declared: boolean })[] {
+  const evidence = charmEvidenceFor();
+  return (input.stash?.copies ?? [])
+    .filter((c) => c.kind === "charm")
+    .map((c) => {
+      const code = c.code ?? c.name;
+      const item = charmItems(evidence).find((i) => i.name.toLowerCase() === c.name.trim().toLowerCase());
+      if (item) {
+        const rolls = (c as { rolls?: Record<string, number> }).rolls;
+        return { id: c.id, code, name: item.name, mods: rolls ? applyRolls(item.mods, rolls) : item.mods.map((m) => ({ ...m })), declared: false };
+      }
+      return { id: c.id, code, name: c.name, mods: (c as { mods?: CharmMod[] }).mods, declared: true };
+    });
+}
+function charmItems(evidence: CharmEvidence) {
+  return service.items.all.filter((i) => i.base?.code && evidence.footprints.has(i.base.code));
+}
+/** Validate the layout and resolve contributions. Illegal geometry is a hard
+ *  error; an unowned or changed copy is disclosed and contributes nothing. */
+function resolveCharms(input: Draft): { mods?: Mod[]; report?: ContributionReport; error?: string } {
+  if (!input.charms) return {};
+  const layout = charmLayout(input);
+  const evidence = charmEvidenceFor();
+  const copies = charmCopies(input);
+  const owned = new Map(copies.map((c) => [c.id, c]));
+  const check = validateLayout(layout, evidence, owned);
+  if (!check.ok) return { error: "Charm layout is illegal: " + check.errors.join(" ") };
+  const report = charmContributions(layout, copies, isModeledStat, evidence, {
+    check,
+    manualStats: Object.keys(input.extraStats ?? {}).map((k) => k.split(":")[0]!),
+    names: new Map(copies.map((c) => [c.id, c.name ?? c.code])),
+    declared: new Set(copies.filter((c) => c.declared).map((c) => c.id)),
+  });
+  return { mods: report.mods.length ? report.mods : undefined, report };
+}
+function charmLayout(input: Draft): CharmLayout {
+  const charms = input.charms!;
+  return {
+    grid: charms.grid,
+    placements: charms.placements,
+    ...(charms.reserved ? { reserved: charms.reserved as [number, number][] } : {}),
+    ...(charms.verified !== undefined ? { verified: charms.verified } : {}),
+  };
 }
 function inspect(input: Draft) {
   const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, ...settings } = input;
-  const charmMods = resolveCharms(input);
+  const charms = resolveCharms(input);
+  if (charms.error) return { error: charms.error };
   const resolved = resolveMercenary(input);
   if ("error" in resolved) return { error: resolved.error };
   const { info: mercenaryInfo, auras: mercenaryAuras } = resolved;
   const request: Request = {
     ...settings, timing: scoringTiming(input), inventory: resolveInventory(input), exactGear: equipment, skillPoints: ranks, trace: true,
-    ...(charmMods ? { charmMods } : {}),
+    ...(charms.mods ? { charmMods: charms.mods } : {}),
     ...(input.mercenary ? { mercenary: input.mercenary } : {}),
     ...(mercenaryAuras ? { mercenaryAuras } : {}),
   };
   try {
-    return { result: service.evaluate(request), ...(mercenaryInfo ? { mercenary: mercenaryInfo } : {}) };
+    return {
+      result: service.evaluate(request),
+      ...(mercenaryInfo ? { mercenary: mercenaryInfo } : {}),
+      ...(charms.report ? { charms: charms.report } : {}),
+    };
   } catch (e) {
     return { error: (e as Error).message };
   }
@@ -171,6 +229,8 @@ function resolveMercenary(input: Draft): { info?: Record<string, unknown>; auras
 function optimize(input: Draft) {
   const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, ...settings } = input;
   settings.inventory = resolveInventory(input);
+  const charms = resolveCharms(input);
+  if (charms.error) throw new Error(charms.error);
   const resolved = resolveMercenary(input);
   if ("error" in resolved) throw new Error(resolved.error);
   const exactGear: Equipment = {},
@@ -179,7 +239,7 @@ function optimize(input: Draft) {
     if (equipment[slot]) exactGear[slot] = equipment[slot];
     else locked[slot] = "empty";
   }
-  const request = { ...settings, timing: scoringTiming(input), charmMods: resolveCharms(input), minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
+  const request = { ...settings, timing: scoringTiming(input), ...(charms.mods ? { charmMods: charms.mods } : {}), minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
   const cls = service.optimizer.prepare(request).cls;
   const { points } = service.optimizer.reservation(request);
   const currentInspect = inspect(input);
@@ -218,25 +278,94 @@ function optimize(input: Draft) {
   return { status: found.feasible ? "ready" : "unmet", result: replay.result, next, stashRevision: input.stashRevision };
 }
 
-function charms(input: { draft: Draft }) {
-  const { draft } = input;
+function charms(input: { draft: Draft; minimums?: { code: string; count: number }[] }) {
+  const { draft, minimums } = input;
   const resolved = resolveMercenary(draft);
   if ("error" in resolved) throw new Error(resolved.error);
-  const { equipment, ranks, locks, stash: _stash, ownership: _ownership, ...settings } = draft;
-  const copies: CharmCopy[] = (draft.stash?.copies ?? [])
-    .filter((c) => c.kind === "charm")
-    .map((c) => ({ id: c.id, code: c.code ?? c.name, mods: (c as { mods?: Mod[] }).mods }));
-  const catalog = charmCatalog(service.data);
-  const start = draft.charms
-    ? { ...draft.charms, reserved: draft.charms.reserved as [number, number][] | undefined }
+  const current = resolveCharms(draft);
+  if (current.error) throw new Error(current.error);
+  const { equipment, ranks, stash: _stash, ownership: _ownership, ...settings } = draft;
+  const evidence = charmEvidenceFor();
+  const copies = charmCopies(draft);
+  const start: CharmLayout = draft.charms
+    ? charmLayout(draft)
     : { grid: heroGrid(service.data), placements: [] };
+  const objective = draft.objective === "dps" ? "expected DPS" : "average damage per hit";
+  let unscorable = 0;
+  // Layouts that change nothing about the applied properties cannot change the
+  // number either, so one evaluation covers all of them.
+  const measured = new Map<string, number>();
   const score = (layout: CharmLayout) => {
-    const { mods } = activeCharmMods(layout, copies, (stat) => service.data.statCost.has(stat));
-    const r = service.evaluate({ ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment, skillPoints: ranks, mercenaryAuras: resolved.auras, charmMods: mods });
-    return r.throughput?.expectedDps ?? r.averageDamagePerHit;
+    const report = charmContributions(layout, copies, isModeledStat, evidence, {
+      manualStats: Object.keys(draft.extraStats ?? {}).map((k) => k.split(":")[0]!),
+      declared: new Set(copies.filter((c) => c.declared).map((c) => c.id)),
+    });
+    const key = JSON.stringify(report.mods);
+    const known = measured.get(key);
+    if (known !== undefined) return known;
+    let value: number;
+    try {
+      const r = service.evaluate({
+        ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
+        skillPoints: ranks, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}),
+        ...(report.mods.length ? { charmMods: report.mods } : {}),
+      });
+      value = draft.objective === "dps" ? (r.throughput?.expectedDps ?? r.averageDamagePerHit) : r.averageDamagePerHit;
+    } catch {
+      unscorable++;
+      value = Number.NEGATIVE_INFINITY;
+    }
+    if (measured.size > 512) measured.clear();
+    measured.set(key, value);
+    return value;
   };
-  const out = searchCharms(start, copies, catalog, score);
-  return { ...out, token: { stashRevision: draft.stashRevision } };
+  // With no measured activation region, or no charm the tables describe, every
+  // layout scores the same: evaluate once and say why searching proves nothing.
+  const stalled = !evidence.activation.verified ? "unverified activation region"
+    : copies.some((c) => evidence.footprints.has(c.code)) ? null : "no owned charm base in the tables";
+  let beforeScore = 0;
+  const unchanged = () => ({
+    layout: start, score: beforeScore, before: start, beforeScore, work: 1, visited: 1, truncated: false,
+    minimums: (minimums ?? []).map((m) => {
+      const placed = start.placements.filter((p) => p.code === m.code).length;
+      return { ...m, placed, met: placed >= m.count };
+    }),
+    improved: false,
+  });
+  if (stalled) beforeScore = score(start);
+  const out = stalled
+    ? unchanged()
+    : searchCharms(start, copies, evidence, score, { minimums, deadline: Date.now() + CHARM_SEARCH_MS });
+  return {
+    ...out, objective, unscorable, ...(stalled ? { stalled } : {}),
+    limits: { cells: start.grid.width * start.grid.height, owned: copies.length, placed: start.placements.length },
+    evidence: { revision: evidence.revision, activation: evidence.activation, sources: evidence.sources },
+    token: { stashRevision: draft.stashRevision },
+  };
+}
+/** Accept one layout: revalidate against the current tables and stash, capture
+ *  each placement's exact snapshot, then replay it through independent
+ *  evaluation so the player commits only what was actually measured. */
+function charmApply(input: { draft: Draft; layout: Draft["charms"] }) {
+  const candidate = { ...input.draft, charms: input.layout };
+  const check = resolveCharms(candidate);
+  if (check.error) throw new Error(check.error);
+  const owned = new Map(charmCopies(candidate).map((c) => [c.id, c]));
+  const layout = charmLayout(candidate);
+  const withSnapshots: CharmLayout = {
+    ...layout,
+    placements: layout.placements.map((p) => {
+      const copy = owned.get(p.copyId);
+      if (!copy) return p;
+      const mods = copy.mods?.map((m) => ({ stat: m.stat, ...(m.param ? { param: m.param } : {}), min: m.min, max: m.max }));
+      return { ...p, snapshot: { code: copy.code, ...(mods?.length ? { mods } : {}) } };
+    }),
+  };
+  const replayDraft = { ...input.draft, charms: withSnapshots };
+  const replay = inspect(replayDraft);
+  if (!("result" in replay)) throw new Error("error" in replay ? replay.error : "Replay unavailable.");
+  const report = resolveCharms(replayDraft);
+  return { layout: withSnapshots, replay: replay.result, charms: report.report, dataRevision: DATA_REVISION };
 }
 
 function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<string, number>; budget?: number; limit?: number; source?: "owned" | "craft" | "catalog" | "all" }) {
@@ -244,9 +373,11 @@ function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<str
   const { equipment, ranks, locks, stash: _stash, ownership: _ownership, ...settings } = draft;
   const resolved = resolveMercenary(draft);
   if ("error" in resolved) throw new Error(resolved.error);
+  const charms = resolveCharms(draft);
+  if (charms.error) throw new Error(charms.error);
   const request = {
     ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
-    charmMods: resolveCharms(draft), mercenaryAuras: resolved.auras,
+    ...(charms.mods ? { charmMods: charms.mods } : {}), mercenaryAuras: resolved.auras,
     skillPoints: ranks, locks,
     upgradeOptions: { slots, prices, budget, limit, source },
   };
@@ -257,7 +388,12 @@ function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<str
 if (!isMainThread) {
   try {
     const { mode, input } = workerData as { mode: string; input: unknown };
-    parentPort!.postMessage(mode === "upgrades" ? upgrades(input as never) : mode === "charms" ? charms(input as never) : optimize(input as Draft));
+    parentPort!.postMessage(
+      mode === "upgrades" ? upgrades(input as never)
+        : mode === "charms" ? charms(input as never)
+        : mode === "charm-apply" ? charmApply(input as never)
+        : optimize(input as Draft),
+    );
   } catch (e) {
     parentPort!.postMessage({ error: (e as Error).message });
   }
@@ -382,6 +518,32 @@ if (!isMainThread) {
       if (path === "/mercenaries") {
         return send(mercenaryVariants(service.data).map((v) => ({ id: v.id, hireling: v.hireling, subtype: v.subtype, act: v.act, difficulty: v.difficulty, levels: v.levels, skills: v.skills })));
       }
+      if (path === "/charm-catalog") {
+        const evidence = charmEvidenceFor();
+        return send({
+          revision: evidence.revision, grid: evidence.grid, activation: evidence.activation, sources: evidence.sources,
+          bases: [...evidence.footprints.values()],
+          charms: charmItems(evidence).map((it) => ({
+            id: it.id, name: it.name, kind: it.kind, code: it.base!.code!, levelReq: it.levelReq,
+            stats: service.items.lines(it.mods),
+            mods: it.mods.map((m) => ({ stat: m.stat, ...(m.param ? { param: m.param } : {}), min: m.min, max: m.max })),
+            props: service.itemDetail({ id: it.id, base: it.base!.code!, class: "Sorceress", level: 99, roll: "avg" }).props,
+            modeled: it.mods.map((m) => isModeledStat(m.stat)),
+            ...(it.notes.length ? { notes: [...new Set(it.notes)] } : {}),
+          })),
+        });
+      }
+      if (path === "/charm-report") {
+        // Validate and explain a staged layout without evaluating damage.
+        const input = draft.parse(data);
+        const charms = resolveCharms(input);
+        if (charms.error) return send({ error: charms.error }, 400);
+        return send({ report: charms.report ?? null, evidence: charmEvidenceFor().activation, revision: DATA_REVISION });
+      }
+      if (path === "/charm-apply") {
+        const q = z.object({ draft: draft, layout: draftFields.shape.charms.unwrap() }).parse(data);
+        return send(charmApply(q));
+      }
       if (path === "/validate-stash") {
         const stash = draftFields.shape.stash.unwrap().parse(data);
         stashToInventory(stash, service.items, n => service.optimizer.runeNumber(n));
@@ -424,7 +586,10 @@ if (!isMainThread) {
         return send({ changes, ...(input.skill ? inspect(input) : { error: "Choose a primary skill to calculate damage." }) });
       }
       if (path === "/charms") {
-        const q = z.object({ draft: draft }).parse(data);
+        const q = z.object({
+          draft: draft,
+          minimums: z.array(z.object({ code: name, count: z.number().int().min(0).max(80) })).max(8).optional(),
+        }).parse(data);
         if (active >= 2) return send({ error: "Search busy. Try again shortly." }, 429);
         const worker = new Worker(new URL(import.meta.url), { workerData: { mode: "charms", input: q } });
         active++;

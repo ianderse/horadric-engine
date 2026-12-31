@@ -358,3 +358,198 @@ test("a changed stash blocks Apply even before a notification arrives", async t 
   });
   assert.equal(saved.document.draft.ranks["Fire Ball"], 1);
 });
+
+for (const mobile of [false, true]) test(`charm copies, board editing and search honesty at ${mobile ? "phone" : "desktop"} width`, async t => {
+  const p = await session(t, mobile);
+  const click = (s) => (mobile ? p.tap(s) : p.click(s));
+  const cell = (x, y) => `[data-cell="${x},${y}"]`;
+  await install(p);
+  await p.waitForFunction(() => !document.getElementById("damage").textContent.includes("—"));
+  const baseline = await p.textContent("#damage");
+  assert.match(baseline, /^\d/);
+
+  // Two owned copies: one real table charm, one plain base with declared values.
+  await click("#stash");
+  await p.selectOption("#add-charm-sel", "Gheed's Fortune|cm3");
+  await click("#add-charm button");
+  await p.selectOption("#add-charm-sel", "Large Charm|cm2");
+  await click("#add-charm button");
+  // A second copy of the same base, so identity rather than the base decides what is placed.
+  await p.selectOption("#add-charm-sel", "Grand Charm|cm3");
+  await click("#add-charm button");
+  const [gheed, large, grand] = await p.$$eval("#stash-copies button[data-edit-copy]", (b) => b.map((x) => x.dataset.editCopy));
+  assert.ok(gheed && large && grand && gheed !== grand);
+
+  // Rolls are checked against the table range before they can be saved.
+  await p.click(`#stash-copies button[data-edit-copy="${gheed}"]`);
+  await p.fill('input[data-prop="1:mag%"]', "80");
+  await click("#charm-copy-save");
+  await p.locator("#charm-copy-msg").filter({ hasText: "between 50 and 75" }).waitFor();
+  await p.fill('input[data-prop="1:mag%"]', "75");
+  await click("#charm-copy-save");
+  await p.locator("#stash-msg").filter({ hasText: "Save stash to keep" }).waitFor();
+  await p.locator("#stash-copies").filter({ hasText: "1:mag%\":75" }).waitFor();
+
+  // A charm with no table counterpart carries the player's own values, labelled as such.
+  await p.click(`#stash-copies button[data-edit-copy="${large}"]`);
+  await p.locator("#charm-declared").waitFor();
+  await click("#charm-add-declared");
+  await p.fill('#charm-declared input[data-stat="0"]', "strength");
+  await p.fill('#charm-declared input[data-min="0"]', "20");
+  await p.fill('#charm-declared input[data-max="0"]', "20");
+  await click("#charm-copy-save");
+  await p.locator("#stash-copies").filter({ hasText: "declared properties" }).waitFor();
+  await click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.reload();
+  await p.locator("#damage").filter({ hasText: baseline }).waitFor();
+  await click("#stash");
+  await p.locator("#stash-copies").filter({ hasText: "Gheed's Fortune" }).waitFor();
+  await p.locator("#stash-copies").filter({ hasText: "1:mag%\":75" }).waitFor();
+
+  // The board itself: footprints, collisions, reservations, locks, moves.
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  assert.equal(await p.locator("#charm-grid [role='row']").count(), 8);
+  assert.equal(await p.locator('#charm-grid [role="row"]:first-child button').count(), 10);
+  await p.locator("#charm-report").filter({ hasText: "No charm activation region" }).waitFor();
+
+  // The same operations without a pointer: arrows walk the board, Enter places, Delete removes.
+  await p.selectOption("#charm-pick", grand);
+  await p.locator(cell(0, 0)).focus();
+  await p.keyboard.press("ArrowRight");
+  await p.keyboard.press("ArrowRight");
+  await p.keyboard.press("ArrowDown");
+  await p.keyboard.press("Enter");
+  await p.locator(cell(2, 3)).filter({ hasText: "│" }).waitFor();
+  await p.locator(`[data-cell="2,3"][aria-label*="Grand"]`).waitFor();
+  await p.locator(cell(2, 1)).focus();
+  await p.keyboard.press("Delete");
+  await p.locator("#charm-list").filter({ hasText: "No placements yet." }).waitFor();
+
+  await p.selectOption("#charm-pick", gheed);
+  await click(cell(2, 5));
+  // The footprint spans three cells; the tail cells belong to the same charm.
+  await p.locator(cell(2, 7)).filter({ hasText: "│" }).waitFor();
+  await p.locator(`[data-cell="2,7"][aria-label*="Gheed"]`).waitFor();
+  await p.locator(`[data-cell="3,5"]`).filter({ hasText: "" }).first().waitFor();
+  assert.match(await p.getAttribute("[data-cell=\"2,6\"]", "aria-label"), /Gheed/);
+  assert.match(await p.getAttribute("[data-cell=\"3,6\"]", "aria-label"), /empty/);
+  await p.selectOption("#charm-pick", large);
+  await click(cell(2, 6));
+  await p.locator("#charm-msg").filter({ hasText: /occupies 2,6/ }).waitFor();
+  await click(cell(2, 7));
+  await p.locator("#charm-msg").filter({ hasText: "would leave the 10×8 board" }).waitFor();
+
+  await p.check("#charm-reserve");
+  await click(cell(0, 0));
+  await p.locator(cell(0, 0)).filter({ hasText: "▨" }).waitFor();
+  await p.uncheck("#charm-reserve");
+  await p.selectOption("#charm-pick", large);
+  await click(cell(0, 0));
+  await p.locator("#charm-msg").filter({ hasText: "is reserved" }).waitFor();
+  await p.check("#charm-reserve");
+  await click(cell(0, 0));
+  await p.locator(`[data-cell="0,0"][aria-label*="empty"]`).waitFor();
+  await p.uncheck("#charm-reserve");
+
+  await p.locator(`#charm-list button[data-lock="${gheed}"]`).waitFor();
+  await click(`#charm-list button[data-lock="${gheed}"]`);
+  await p.locator(`#charm-list button[data-lock="${gheed}"][aria-pressed="true"]`).waitFor();
+  await p.selectOption("#charm-pick", large);
+  await click(cell(0, 4));
+  await p.locator(`#charm-list button[data-move="${large}"]`).waitFor();
+  await click(`#charm-list button[data-move="${large}"]`);
+  await click(cell(0, 7));
+  await p.locator("#charm-msg").filter({ hasText: "would leave the 10×8 board" }).waitFor();
+  await click(cell(0, 3));
+  await p.locator("#charm-list").filter({ hasText: "0,3" }).waitFor();
+  await p.locator("#charm-list").filter({ hasText: "2,5" }).waitFor();
+  await p.selectOption("#charm-pick", grand);
+  await click(cell(5, 0));
+  await p.locator(cell(5, 2)).filter({ hasText: "│" }).waitFor();
+
+  // A manual layout applies even while nothing can be scored, and scoring is
+  // untouched because no activation region is verified for this revision.
+  await click("#charm-apply");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#status").filter({ hasText: "Charm layout applied" }).waitFor();
+  await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor();
+  // The saved build records the exact values that were accepted for each charm.
+  const savedCharms = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    return (await new Library(indexedDBBackend()).loadActive())?.document?.draft?.charms;
+  });
+  assert.equal(savedCharms.placements.length, 3);
+  assert.ok(savedCharms.placements.every((p) => p.snapshot?.code === p.code));
+  assert.deepEqual(savedCharms.placements.find((p) => p.copyId === gheed).snapshot.mods, [
+    { stat: "item_magicbonus", min: 75, max: 75 },
+    { stat: "item_goldbonus", min: 100, max: 200 },
+    { stat: "item_reducedprices", min: 5, max: 10 },
+  ]);
+  // Undo and redo restore the whole board change, nothing else.
+  await click("#undo");
+  await p.locator("#columns:not([inert])").waitFor();
+  await click("#charms");
+  await p.locator("#charm-list").filter({ hasText: "No placements yet." }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await click("#redo");
+  await p.locator("#columns:not([inert])").waitFor();
+  await click("#charms");
+  await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
+  await p.locator("#charm-list").filter({ hasText: "locked" }).waitFor();
+
+  // Nothing is scorable at this data revision, so the search must say that
+  // rather than imply it compared boards — and the player's board stays applicable.
+  await click("#charm-search");
+  await p.locator("#content").filter({ hasText: "Searching would prove nothing yet" }).waitFor();
+  assert.ok(await p.isEnabled("#charm-apply"));
+  assert.match(await p.locator("#charm-search").textContent(), /Search better layout/);
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  // The accepted board and its values survive a reload, and still score nothing.
+  await p.reload();
+  await p.locator("#damage").filter({ hasText: baseline }).waitFor();
+  await click("#charms");
+  await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await p.textContent("#damage"), baseline);
+
+  // If the shared stash moves underneath the board, Apply refuses and the board is untouched.
+  await click("#charms");
+  await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
+  await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    const current = await lib.loadStash();
+    await lib.saveStash({ ...current, runes: { Ort: 1 } }, current.revision);
+  });
+  await click("#charm-apply");
+  await p.locator("#charm-msg").filter({ hasText: "shared stash changed" }).waitFor();
+  assert.equal((await p.locator("#charm-list .library-row").count()), 3);
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  // Selling an owned copy keeps the build's accepted board and values, and names
+  // the loss instead of quietly dropping the charm.
+  await p.on("dialog", (d) => d.accept());
+  await click("#stash");
+  await p.click(`#stash-copies button[data-remove="${grand}"]`);
+  await p.locator("#stash-copies").filter({ hasText: "Grand Charm" }).waitFor({ state: "hidden" });
+  await click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await click("#charms");
+  await p.locator("#charm-list").filter({ hasText: "no longer in the stash" }).waitFor();
+  await p.locator("#charm-report").filter({ hasText: "no longer in the stash" }).waitFor();
+  assert.equal(await p.locator("#charm-list .library-row").count(), 3);
+  await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
+});

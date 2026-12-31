@@ -80,3 +80,92 @@ test("planner isolates local requests and verifies previews before acceptance", 
   assert.ok(!("stash" in applied.next) && !("stashRevision" in applied.next));
   assert.deepEqual((await inspect({ ...applied.next, stash })).result, applied.result);
 });
+
+test("charm routes report table evidence, capture accepted values and replay them", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const call = (url: string, body: unknown) =>
+    fetch(root + url, { method: "POST", headers: { "Content-Type": "application/json", origin: root }, body: JSON.stringify(body) });
+  const json = async (url: string, body: unknown) => {
+    const r = await call(url, body);
+    return { status: r.status, body: await r.json() };
+  };
+  const stash = {
+    format: "horadric-stash", version: 1, revision: 3, updatedAt: new Date().toISOString(),
+    copies: [
+      { id: "grand-1", kind: "charm", name: "Gheed's Fortune", code: "cm3", rolls: { "1:mag%": 75 } },
+      { id: "grand-2", kind: "charm", name: "Grand Charm", code: "cm3", mods: [{ stat: "strength", min: 20, max: 20 }] },
+    ],
+    runes: {}, bases: [],
+  };
+  const layout = { grid: { width: 10, height: 8 }, placements: [{ copyId: "grand-1", code: "cm3", x: 2, y: 5, locked: true }, { copyId: "grand-2", code: "cm3", x: 0, y: 3 }] };
+  const draft = {
+    class: "Sorceress", level: 30, difficulty: "normal", skill: "Fire Ball", roll: "avg", spareStats: "vitality",
+    objective: "hit", questsDone: true, constraints: {}, keep: {}, equipment: {}, locks: [],
+    ranks: { "Fire Bolt": 1, "Fire Ball": 5 }, stash, charms: layout,
+  };
+
+  const catalog = await json("/charm-catalog", {});
+  assert.equal(catalog.status, 200);
+  assert.equal(catalog.body.revision, "f47a440");
+  assert.deepEqual(catalog.body.grid, { width: 10, height: 8 });
+  const footprint = (code: string) => catalog.body.bases.find((b: { code: string }) => b.code === code);
+  assert.deepEqual([footprint("cm1").width, footprint("cm1").height], [1, 1]);
+  assert.deepEqual([footprint("cm2").width, footprint("cm2").height], [1, 2]);
+  assert.deepEqual([footprint("cm3").width, footprint("cm3").height], [1, 3]);
+  assert.equal(catalog.body.activation.verified, false);
+
+  // A staged layout is explained, with the reason for every omission.
+  const report = await json("/charm-report", draft);
+  assert.equal(report.status, 200);
+  assert.deepEqual(report.body.report.excluded.map((e: { copyId: string }) => e.copyId), ["grand-1", "grand-2"]);
+  assert.match(report.body.report.excluded[0].reason, /activation region/);
+
+  // Nothing is scorable at this revision, so the search says so instead of
+  // spending its budget proving that every legal board ties.
+  const search = await json("/charms", { draft });
+  assert.equal(search.status, 200);
+  assert.equal(search.body.stalled, "unverified activation region");
+  assert.equal(search.body.improved, false);
+  assert.equal(search.body.truncated, false);
+  assert.equal(search.body.limits.owned, 2);
+  assert.deepEqual(search.body.layout, draft.charms);
+  assert.equal(search.body.evidence.revision, "f47a440");
+
+  // Applying captures the accepted values, including the copy's own bound roll.
+  const applied = await json("/charm-apply", { draft, layout });
+  assert.equal(applied.status, 200);
+  const first = applied.body.layout.placements[0];
+  assert.equal(first.snapshot.code, "cm3");
+  assert.deepEqual(first.snapshot.mods.find((m: { stat: string }) => m.stat === "item_magicbonus"), { stat: "item_magicbonus", min: 75, max: 75 });
+  // A plain charm's own declared values are recorded exactly as they were used.
+  assert.deepEqual(applied.body.layout.placements[1].snapshot.mods, [{ stat: "strength", min: 20, max: 20 }]);
+  // The replay is the same number the preview measured, not a fresh guess.
+  const preview = await json("/inspect", { ...draft, charms: applied.body.layout });
+  assert.equal(preview.body.result.averageDamagePerHit, applied.body.replay.averageDamagePerHit);
+
+  // A layout the copy no longer matches is refused rather than quietly dropped.
+  const forged = { ...layout, placements: [{ ...layout.placements[0], code: "cm1" }, layout.placements[1]] };
+  assert.equal((await json("/charm-apply", { draft, layout: forged })).status, 400);
+  // A copy that is not owned at all never contributes, and says so.
+  const unowned = await json("/charm-report", {
+    ...draft,
+    stash: { ...stash, copies: [stash.copies[1]] },
+    charms: { ...layout, placements: [layout.placements[1]] },
+  });
+  assert.match(unowned.body.report.excluded[0].reason, /activation region/);
+  assert.equal(unowned.body.report.counted.length, 0);
+
+  // A replay the engine cannot evaluate is a refusal, not an accepted layout.
+  const unmeasurable = await json("/charm-apply", {
+    draft: { ...draft, objective: "dps", timing: { stat: "ias", hitsPerCycle: 1, hitChance: 1, breakpoints: [] } },
+    layout,
+  });
+  assert.equal(unmeasurable.status, 400);
+  assert.match(unmeasurable.body.error, /IAS|measured/i);
+});

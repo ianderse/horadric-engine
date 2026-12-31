@@ -142,3 +142,42 @@ test("bound rolls, installed fillers and loose crafting resources are independen
   assert.ok(result.inventoryUsed?.some(r => r.name === "Lore" && r.source === "craft"));
   assert.deepEqual(stash.runes, { Ort: 1, Sol: 1 });
 });
+
+const charmStash = () => {
+  let s = emptyStash();
+  s = addCopy(s, { id: "anni", kind: "charm", name: "Annihilus", code: "cm1" });
+  s = addCopy(s, { id: "small", kind: "charm", name: "Small Charm", code: "cm3" });
+  return s;
+};
+
+test("charm copies keep their table code, rolls and declared properties through a backup", () => {
+  let s = charmStash();
+  s = updateCopy(s, "small", { mods: [{ stat: "strength", min: 20, max: 20, param: "char" }], rolls: { "0:str": 20 } });
+  assert.deepEqual(s.copies.map((c) => [c.id, c.kind, c.code]), [["anni", "charm", "cm1"], ["small", "charm", "cm3"]]);
+  const back = importStash(JSON.stringify(serializeStash(s)));
+  assert.deepEqual(back, s);
+  assert.throws(() => addCopy(s, { kind: "charm", name: "Small Charm" }), /code/);
+  assert.throws(() => updateCopy(s, "small", { mods: Array.from({ length: 13 }, (_, i) => ({ stat: "s" + i, min: 0, max: 0 })) }), /12/);
+  assert.throws(() => updateCopy(s, "small", { mods: [{ stat: "strength", min: 1 }] }), /numeric/);
+  assert.throws(() => updateCopy(s, "small", { rolls: { "0:str": 1.5 } }), /whole number/);
+  assert.throws(() => updateCopy(s, "small", { code: "" }), /code/);
+  // Clearing an optional field through the editor really removes it, while a
+  // stored document may not carry a null in its place.
+  const cleared = updateCopy(s, "small", { mods: null, rolls: null }).copies.find((c) => c.id === "small")!;
+  assert.equal(cleared.mods, undefined);
+  assert.equal(cleared.rolls, undefined);
+  const rejected: unknown = { id: "nullmods", kind: "charm", name: "Small Charm", code: "cm3", mods: null };
+  assert.throws(() => addCopy(s, rejected as Parameters<typeof addCopy>[1]), /array/);
+});
+
+test("charm copies never become gear, socketed bases or loose runes", () => {
+  const svc = new Service();
+  const stash = { ...charmStash(), runes: { Ort: 1 }, bases: [{ code: "crs", sockets: 4, count: 1 }] };
+  const inv = stashToInventory(stash, svc.items, (n) => svc.optimizer.runeNumber(n));
+  assert.deepEqual([inv.items, inv.runewords, inv.copies], [[], [], []]);
+  assert.deepEqual(inv.runes, ["Ort"]);
+  assert.equal(inv.bases?.length, 1);
+  // The client-side legacy view agrees: charms are not stock.
+  const view = inventoryFromStash(stash);
+  assert.deepEqual([view.items, view.runewords], [[], []]);
+});

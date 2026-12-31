@@ -35,6 +35,13 @@ export function validateCopy(input, path = "copies") {
     if (typeof input.base !== "string" || !input.base) fail(`${path}.base must be a non-empty string.`);
     out.base = input.base;
   }
+  // A charm copy always carries its table base: the footprint and the
+  // distinction between Small, Large, Grand and Sunder come from it.
+  if (out.kind === "charm") {
+    if (input.code !== undefined && (typeof input.code !== "string" || !input.code)) fail(`${path}.code must be a non-empty string.`);
+    if (input.code === undefined && input.base === undefined) fail(`${path}.code is required for a charm copy (for example cm1, cm2, cm3).`);
+    out.code = input.code ?? input.base;
+  } else if (input.code !== undefined) fail(`${path}.code is only valid on charm copies.`);
   if (input.rolls !== undefined) {
     if (!isObj(input.rolls)) fail(`${path}.rolls must be an object.`);
     for (const [k, n] of Object.entries(input.rolls)) if (!Number.isSafeInteger(n)) fail(`${path}.rolls.${k} must be a whole number.`);
@@ -46,9 +53,13 @@ export function validateCopy(input, path = "copies") {
     out.fillers = [...input.fillers];
   }
   if (input.mods !== undefined) {
-    if (!Array.isArray(input.mods)) fail(`${path}.mods must be an array.`);
-    for (const m of input.mods) {
-      if (!isObj(m) || typeof m.stat !== "string" || !Number.isFinite(m.min) || !Number.isFinite(m.max)) fail(`${path}.mods entries need a stat and numeric min/max.`);
+    // Declared properties: only used for charms with no table counterpart,
+    // always labelled as declared and still gated by activation and modelling.
+    if (!Array.isArray(input.mods) || input.mods.length > 12) fail(`${path}.mods must be an array of at most 12 entries.`);
+    for (const m of input.mods ?? []) {
+      if (!isObj(m) || typeof m.stat !== "string" || !m.stat || !Number.isFinite(m.min) || !Number.isFinite(m.max))
+        fail(`${path}.mods entries need a stat and numeric min/max.`);
+      if (m.param !== undefined && typeof m.param !== "string") fail(`${path}.mods.param must be a string.`);
     }
     out.mods = structuredClone(input.mods);
   }
@@ -117,7 +128,11 @@ export function updateCopy(stash, id, patch) {
   const v = validateStash(stash);
   const idx = v.copies.findIndex((c) => c.id === id);
   if (idx < 0) fail(`No stash copy with id "${id}".`);
-  const next = validateCopy({ ...v.copies[idx], ...patch, id });
+  // A null patch value clears an optional field, so removing every roll or
+  // declared property really removes it. Stored documents stay strict.
+  const merged = { ...v.copies[idx], ...patch, id };
+  for (const key of ["base", "rolls", "fillers", "mods"]) if (merged[key] === null) delete merged[key];
+  const next = validateCopy(merged);
   return { ...v, copies: v.copies.map((c) => (c.id === id ? next : c)) };
 }
 

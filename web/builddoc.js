@@ -92,36 +92,43 @@ function validateInventory(v) {
   return out;
 }
 
+/** One exact item: identity, per-socket fillers, per-copy rolls and optional
+ *  copy identity. Shared by hero equipment and hireling wear so a companion's
+ *  rolled and socketed copy survives files, storage and reloads unchanged. */
+function validateExactEntry(eq, path) {
+  if (!isObj(eq)) fail(`${path} must be an object.`);
+  for (const k of Object.keys(eq)) if (!["id", "base", "filler", "fillers", "rolls", "copyId"].includes(k)) fail(`Unknown ${path} field "${k}".`);
+  name(eq.id, `${path}.id`);
+  name(eq.base, `${path}.base`);
+  const entry = { id: eq.id, base: eq.base };
+  if (eq.copyId !== undefined) {
+    if (typeof eq.copyId !== "string" || !eq.copyId) fail(`${path}.copyId must be a non-empty string.`);
+    entry.copyId = eq.copyId;
+  }
+  if (eq.filler !== undefined) {
+    if (typeof eq.filler !== "string" || !eq.filler) fail(`${path}.filler must be a non-empty string.`);
+    entry.filler = eq.filler;
+  }
+  if (eq.fillers !== undefined) {
+    if (!Array.isArray(eq.fillers) || eq.fillers.length > 6) fail(`${path}.fillers must be an array of at most 6 positions.`);
+    for (const f of eq.fillers) if (f !== null && (typeof f !== "string" || !f)) fail(`${path}.fillers entries must be strings or null.`);
+    entry.fillers = [...eq.fillers];
+  }
+  if (eq.filler !== undefined && eq.fillers !== undefined) fail(`${path} mixes legacy filler with fillers.`);
+  if (eq.rolls !== undefined) {
+    if (!isObj(eq.rolls)) fail(`${path}.rolls must be an object.`);
+    for (const [k, n] of Object.entries(eq.rolls)) if (!Number.isSafeInteger(n)) fail(`${path}.rolls.${k} must be a whole number.`);
+    entry.rolls = structuredClone(eq.rolls);
+  }
+  return entry;
+}
+
 function validateEquipment(v) {
   if (!isObj(v)) fail("equipment must be an object keyed by slot.");
   const out = {};
   for (const [slot, eq] of Object.entries(v)) {
     if (!SLOTS.includes(slot)) fail(`Unknown equipment slot "${slot}".`);
-    if (!isObj(eq)) fail(`equipment.${slot} must be an object.`);
-    for (const k of Object.keys(eq)) if (!["id", "base", "filler", "fillers", "rolls", "copyId"].includes(k)) fail(`Unknown equipment.${slot} field "${k}".`);
-    name(eq.id, `equipment.${slot}.id`);
-    name(eq.base, `equipment.${slot}.base`);
-    const entry = { id: eq.id, base: eq.base };
-    if (eq.copyId !== undefined) {
-      if (typeof eq.copyId !== "string" || !eq.copyId) fail(`equipment.${slot}.copyId must be a non-empty string.`);
-      entry.copyId = eq.copyId;
-    }
-    if (eq.filler !== undefined) {
-      if (typeof eq.filler !== "string" || !eq.filler) fail(`equipment.${slot}.filler must be a non-empty string.`);
-      entry.filler = eq.filler;
-    }
-    if (eq.fillers !== undefined) {
-      if (!Array.isArray(eq.fillers) || eq.fillers.length > 6) fail(`equipment.${slot}.fillers must be an array of at most 6 positions.`);
-      for (const f of eq.fillers) if (f !== null && (typeof f !== "string" || !f)) fail(`equipment.${slot}.fillers entries must be strings or null.`);
-      entry.fillers = [...eq.fillers];
-    }
-    if (eq.filler !== undefined && eq.fillers !== undefined) fail(`equipment.${slot} mixes legacy filler with fillers.`);
-    if (eq.rolls !== undefined) {
-      if (!isObj(eq.rolls)) fail(`equipment.${slot}.rolls must be an object.`);
-      for (const [k, n] of Object.entries(eq.rolls)) if (!Number.isSafeInteger(n)) fail(`equipment.${slot}.rolls.${k} must be a whole number.`);
-      entry.rolls = structuredClone(eq.rolls);
-    }
-    out[slot] = entry;
+    out[slot] = validateExactEntry(eq, `equipment.${slot}`);
   }
   return out;
 }
@@ -208,12 +215,29 @@ function validateCharms(v) {
   for (const k of Object.keys(v)) if (!["grid", "placements", "reserved", "verified"].includes(k)) fail(`Unknown charms field "${k}".`);
   if (!isObj(v.grid) || !Number.isInteger(v.grid.width) || !Number.isInteger(v.grid.height) || v.grid.width < 1 || v.grid.height < 1)
     fail("charms.grid needs positive integer width and height.");
-  if (!Array.isArray(v.placements)) fail("charms.placements must be an array.");
-  for (const p of v.placements) {
+  if (!Array.isArray(v.placements) || v.placements.length > 80) fail("charms.placements must be an array of at most 80 entries.");
+  const seenPlacements = new Set();
+  for (const [i, p] of v.placements.entries()) {
     if (!isObj(p) || typeof p.copyId !== "string" || !p.copyId || typeof p.code !== "string" || !p.code ||
         !Number.isInteger(p.x) || !Number.isInteger(p.y) || p.x < 0 || p.y < 0)
       fail("charms.placements entries need copyId, code and nonnegative integer x and y.");
+    if (seenPlacements.has(p.copyId)) fail(`charms.placements repeats copy ${p.copyId}.`);
+    seenPlacements.add(p.copyId);
     if (p.locked !== undefined && typeof p.locked !== "boolean") fail("charms.placements.locked must be a boolean.");
+    // The exact snapshot accepted with the placement. The planner rechecks it
+    // against the owned copy; a document cannot widen what may contribute.
+    if (p.snapshot !== undefined) {
+      const path = `charms.placements[${i}].snapshot`;
+      if (!isObj(p.snapshot)) fail(`${path} must be an object.`);
+      for (const k of Object.keys(p.snapshot)) if (k !== "code" && k !== "mods") fail(`Unknown ${path} field "${k}".`);
+      name(p.snapshot.code, `${path}.code`);
+      if (p.snapshot.mods !== undefined) {
+        if (!Array.isArray(p.snapshot.mods) || p.snapshot.mods.length > 12) fail(`${path}.mods must be an array of at most 12 entries.`);
+        for (const m of p.snapshot.mods ?? [])
+          if (!isObj(m) || typeof m.stat !== "string" || !m.stat || !Number.isFinite(m.min) || !Number.isFinite(m.max))
+            fail(`${path}.mods entries need a stat and numeric min/max.`);
+      }
+    }
   }
   if (v.reserved !== undefined) {
     if (!Array.isArray(v.reserved)) fail("charms.reserved must be an array.");
@@ -232,11 +256,12 @@ function validateMercenary(v) {
   if (v.difficulty !== undefined) out.difficulty = enumOf(v.difficulty, DIFFICULTIES, "mercenary.difficulty");
   if (v.gear !== undefined) {
     if (!isObj(v.gear)) fail("mercenary.gear must be an object.");
+    const gear = {};
     for (const [slot, eq] of Object.entries(v.gear)) {
       if (!["weapon", "helm", "armor"].includes(slot)) fail(`Unknown mercenary gear slot "${slot}".`);
-      if (!isObj(eq) || typeof eq.id !== "string" || !eq.id || typeof eq.base !== "string" || !eq.base) fail(`mercenary.gear.${slot} needs id and base.`);
+      gear[slot] = validateExactEntry(eq, `mercenary.gear.${slot}`);
     }
-    out.gear = structuredClone(v.gear);
+    out.gear = gear;
   }
   if (v.effectsEnabled !== undefined) {
     if (typeof v.effectsEnabled !== "boolean") fail("mercenary.effectsEnabled must be a boolean.");

@@ -813,6 +813,52 @@ var PIERCE = each((e) => `passive_${PASSIVE[e]}_pierce`);
 var EMIN = each((e) => LONG[e] + "mindam");
 var EMAX = each((e) => LONG[e] + "maxdam");
 var ATTR_PCT = Object.fromEntries(["strength", "dexterity", "vitality", "energy"].map((k) => [k, `item_${k}_percent`]));
+var MODELED_STATS = /* @__PURE__ */ new Set([
+  "strength",
+  "dexterity",
+  "vitality",
+  "energy",
+  ...Object.values(ATTR_PCT),
+  "maxhp",
+  "maxmana",
+  "maxdamage",
+  "mindamage",
+  "maxdamage_percent",
+  "pl_maxdamage_percent",
+  "pl_mindamage_percent",
+  "damagepercent",
+  "damage_percent",
+  "damageresist",
+  "item_normaldamage",
+  "item_deadlystrike",
+  "passive_critical_strike",
+  "item_crushingblow",
+  "item_openwounds",
+  "lifedrainmindam",
+  "manadrainmindam",
+  "fireresist",
+  "coldresist",
+  "lightresist",
+  "poisonresist",
+  "item_fastercastrate",
+  "item_fasterattackrate",
+  "item_fastergethitrate",
+  "item_fastermovevelocity",
+  "item_maxhp_percent",
+  "item_maxmana_percent",
+  "item_armor_percent",
+  "item_magicbonus",
+  "item_goldbonus",
+  "item_addexperience",
+  "item_demondamage_percent",
+  "item_undeaddamage_percent",
+  "item_cannotbefrozen",
+  "passive_mastery_melee_crit",
+  "passive_mastery_melee_dmg",
+  "passive_mastery_throw_crit",
+  "passive_mastery_throw_dmg",
+  "item_allskills"
+]);
 var Keys = class {
   ids = /* @__PURE__ */ new Map();
   id(stat, param) {

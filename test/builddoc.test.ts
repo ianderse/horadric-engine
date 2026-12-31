@@ -93,3 +93,27 @@ test("timing and recovery documents reject malformed, non-monotonic or fractiona
   assert.throws(() => validateDraft({ ...base, timing: { ...timing, breakpoints: [{ minimum: 0, frames: 13 }, { minimum: 0, frames: 8 }] } }), /must increase/);
   assert.throws(() => validateDraft({ ...base, recovery: { breakpoints: [{ minimum: 0, frames: 9 }, { minimum: 20.5, frames: 8 }] } }), /integer minimums/);
 });
+
+test("hireling gear keeps copy identity, rolls and socket holes through a file round trip", () => {
+  const draft = {
+    ...starter(),
+    ownership: "stash" as const,
+    mercenary: {
+      variant: "Desert Mercenary|Def-Normal|2|1", level: 43, effectsEnabled: false,
+      gear: {
+        weapon: { id: "unique:The Gnasher", base: "hax", copyId: "gnasher-a", rolls: { "3:dmg%": 100 } },
+        armor: { id: "runeword:Smoke", base: "que", fillers: ["r01", null, "r03"] },
+      },
+    },
+  };
+  const back = parseDocument(JSON.stringify(serializeDocument("Hired", draft)));
+  assert.deepEqual(back.draft.mercenary, validateDraft(draft).mercenary);
+  assert.deepEqual(back.draft.mercenary.gear.weapon, { id: "unique:The Gnasher", base: "hax", copyId: "gnasher-a", rolls: { "3:dmg%": 100 } });
+  assert.deepEqual(back.draft.mercenary.gear.armor.fillers, ["r01", null, "r03"], "an empty socket is a hole, not a missing list");
+  assert.equal(back.draft.mercenary.effectsEnabled, false);
+  assert.ok(!("helm" in back.draft.mercenary.gear), "an unfilled slot stays unfilled");
+  // Older documents carry no copy identity and must still load unchanged.
+  const legacy = validateDraft({ ...starter(), mercenary: { variant: "x", level: 5, gear: { weapon: { id: "unique:The Gnasher", base: "hax" } } } });
+  assert.deepEqual(legacy.mercenary.gear.weapon, { id: "unique:The Gnasher", base: "hax" });
+  assert.throws(() => validateDraft({ ...starter(), mercenary: { variant: "x", level: 5, gear: { weapon: { id: "a", base: "b", copyId: 3 } } } }), /copyId/);
+});

@@ -553,3 +553,138 @@ for (const mobile of [false, true]) test(`charm copies, board editing and search
   assert.equal(await p.locator("#charm-list .library-row").count(), 3);
   await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
 });
+
+for (const mobile of [false, true]) test(`hireling gear is staged, verified, undone and reloaded at ${mobile ? "phone" : "desktop"} width`, async t => {
+  const p = await session(t, mobile);
+  const click = (s) => (mobile ? p.tap(s) : p.click(s));
+  const sheetText = async () => await p.locator("#sheet").textContent();
+
+  // A level 80 hero, so the stash picker lists the high-level uniques the hireling will wear.
+  await p.click("#builds");
+  await upload(p, buildDoc("Hireling build", { ownership: "stash", level: 80 }));
+  await p.locator("#columns:not([inert])").waitFor();
+  await p.waitForFunction(() => !document.getElementById("damage").textContent.includes("—"));
+  const baseline = await p.textContent("#damage");
+  assert.match(baseline, /^\d/);
+
+  // Two copies of one axe, a helm with an editable roll, and an orb: a sorceress
+  // item the tables reserve to her class, so the hireling must be told no.
+  await p.click("#stash");
+  for (const code of ["unique:The Gnasher|hax", "unique:The Gnasher|hax", "unique:Tarnhelm|skp", "unique:The Oculus|oba"]) {
+    await p.selectOption("#add-item-sel", code);
+    await click("#add-item button");
+  }
+  await p.click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: /Saved/ }).waitFor();
+  await p.click("#close");
+
+  await click("#mercenary");
+  await p.locator("#merc-body").filter({ hasText: "Attributes at level" }).waitFor();
+  await p.locator("#merc-body").getByText("What the tables say").waitFor();
+
+  // An item type reserved to one hero class is offered with its reason and cannot be chosen.
+  await click('[data-act="choose"][data-slot="weapon"]');
+  await p.fill("#merc-query", "Oculus");
+  const orb = p.locator("#merc-matches [data-row]").filter({ hasText: "The Oculus" }).first();
+  await orb.waitFor();
+  assert.match(await orb.textContent(), /reserved to Sorceress/);
+  assert.ok(await orb.locator('button[data-act="pick"]').isDisabled());
+
+  // Copies of the same item are distinct choices, and a copy the hero wears is unavailable.
+  await p.fill("#merc-query", "Gnasher");
+  await p.locator("#merc-matches [data-row]").filter({ hasText: "copy 2" }).first().locator('button[data-act="pick"]').click();
+  await p.locator("#merc-props").waitFor();
+  await click("#merc-keep");
+  await p.locator('#merc-body fieldset[data-slot="weapon"]').filter({ hasText: "The Gnasher" }).waitFor();
+  await p.locator('#merc-body fieldset[data-slot="weapon"]').filter({ hasText: "copy 2" }).waitFor();
+
+  // Exact rolls are edited here, on the hireling's own item.
+  await click('[data-act="choose"][data-slot="helm"]');
+  await p.fill("#merc-query", "Tarnhelm");
+  await p.locator("#merc-matches [data-row]").first().locator('button[data-act="pick"]').click();
+  await p.locator("#merc-props").waitFor();
+  await p.fill('input[data-roll="2:mag%"]', "50");
+  await click("#merc-keep");
+  await p.locator('#merc-body fieldset[data-slot="helm"]').filter({ hasText: "2:mag% 50" }).waitFor();
+
+  // Nothing is committed until Hire.
+  assert.equal(await p.textContent("#damage"), baseline);
+  assert.doesNotMatch(await sheetText(), /Carrying: Weapon The Gnasher/);
+  await click("#merc-hire");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor();
+  await p.locator("#sheet").filter({ hasText: "Carrying: Weapon The Gnasher" }).waitFor({ state: "attached" });
+  // The copy is named the way the stash editor names it, not by its uuid.
+  assert.match(await sheetText(), /The Gnasher \(owned copy 2\)/);
+  // Tarnhelm's +1 to all skills and the axe's damage belong to the hireling only.
+  assert.equal(await p.textContent("#damage"), baseline);
+  assert.match(await sheetText(), /hero-affecting auras|No hero-affecting auras/);
+
+  await p.reload();
+  await p.locator("#sheet").filter({ hasText: "Carrying: Weapon The Gnasher" }).waitFor({ state: "attached" });
+  assert.equal(await p.textContent("#damage"), baseline);
+  assert.equal(await p.locator("#savestate").innerText(), "Saved");
+  // The dialog reopens on the saved values, not on defaults.
+  await click("#mercenary");
+  await p.locator('#merc-body fieldset[data-slot="helm"]').filter({ hasText: "2:mag% 50" }).waitFor();
+  await click("#close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  // The hireling's copy is not also available to the hero.
+  if (mobile) await click('button[data-view="gear"]');
+  await click('[data-slot="weapon"]');
+  await p.fill("#query", "Gnasher");
+  await p.locator(".match").filter({ hasText: "Owned #2" }).first().click();
+  await p.locator("#delta").filter({ hasText: /Invalid item or base for weapon|Insufficient inventory/ }).waitFor();
+  assert.ok(await p.isDisabled("#equip"));
+  await click("#close");
+
+  // The effect comparison is a read-only question, and Undo takes the whole decision back.
+  await click("#mercenary");
+  await p.locator("#merc-body").filter({ hasText: "The Gnasher" }).waitFor();
+  await click("#merc-preview");
+  await p.locator("#merc-preview-out").filter({ hasText: "with hireling effects" }).waitFor();
+  assert.match(await p.textContent("#merc-preview-out"), /not changed by this comparison/);
+  assert.equal(await p.textContent("#damage"), baseline);
+  assert.equal(await p.locator("#savestate").innerText(), "Saved", "a comparison must not mark the build dirty");
+
+  // Changing variant reviews the staged gear against the new hireling and refuses to commit it.
+  await p.selectOption("#merc-variant", "Barbarian|2hs-Normal|5|1");
+  await p.locator('#merc-body fieldset[data-slot="weapon"]').filter({ hasText: "requires a two-handed weapon" }).waitFor();
+  await click("#merc-hire");
+  await p.locator("#merc-msg").filter({ hasText: "requires a two-handed weapon" }).waitFor();
+  assert.ok(await p.locator("#modal").evaluate((m) => m.open), "an illegal outfit cannot be committed");
+  // Back to the hireling the gear was chosen for; closing discards the unstaged detour.
+  await p.selectOption("#merc-variant", "Barbarian|1hs-Hell|5|3");
+  const weaponRow = p.locator('#merc-body fieldset[data-slot="weapon"]');
+  await weaponRow.filter({ hasText: "one-handed weapon required" }).waitFor();
+  await p.waitForFunction(() => !document.querySelector('#merc-body fieldset[data-slot="weapon"]').textContent.includes("requires a two-handed weapon"));
+  assert.match(await weaponRow.textContent(), /The Gnasher/);
+  await click("#close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await p.textContent("#damage"), baseline);
+  assert.match(await sheetText(), /Mercenary · Barbarian 1hs-Hell · level 75/);
+
+  // The same hireling's effects can be switched off, and the sheet says so.
+  await click("#mercenary");
+  await p.locator("#merc-body").filter({ hasText: "The Gnasher" }).waitFor();
+  await p.locator("#merc-effects").setChecked(false);
+  await click("#merc-hire");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.waitForFunction(() => document.getElementById("sheet").textContent.includes("Effects switched off"));
+  assert.equal(await p.textContent("#damage"), baseline);
+
+  // Dismissing removes the hireling; one Undo brings the whole decision back.
+  await click("#mercenary");
+  await p.locator("#merc-body").filter({ hasText: "The Gnasher" }).waitFor();
+  assert.equal(await p.isChecked("#merc-effects"), false, "the saved switch state reopens as it was saved");
+  await p.on("dialog", (d) => d.accept());
+  await click("#merc-dismiss");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.waitForFunction(() => !document.getElementById("sheet").textContent.includes("Carrying: Weapon The Gnasher"));
+  // One Undo restores the whole hireling decision, gear and rolls intact.
+  await click("#undo");
+  await p.locator("#sheet").filter({ hasText: "Carrying: Weapon The Gnasher" }).waitFor({ state: "attached" });
+  await p.waitForFunction(() => document.getElementById("sheet").textContent.includes("Helm Tarnhelm"));
+  assert.equal(await p.textContent("#damage"), baseline);
+});

@@ -13,7 +13,10 @@ import {
   type CharmCopy, type CharmEvidence, type CharmLayout, type CharmMod, type ContributionReport,
 } from "./charms.ts";
 import { isModeledStat } from "./sim.ts";
-import { mercenaryAuraMods, mercenarySkills, mercenaryVariants, validateMercenaryGear } from "./mercenary.ts";
+import {
+  mercenaryAttributes, mercenaryAuraMods, mercenaryEligibility, mercenaryEvidence, mercenarySkills,
+  mercenaryVariants, validateMercenaryGear, weaponFamily,
+} from "./mercenary.ts";
 import { applyRolls } from "./exact.ts";
 import type { Mod } from "./items.ts";
 
@@ -222,7 +225,159 @@ function resolveMercenary(input: Draft): { info?: Record<string, unknown>; auras
       variant: variant.id, hireling: variant.hireling, subtype: variant.subtype,
       level: input.mercenary.level, skills, aurasApplied: auras.map((m) => ({ skill: m.param, level: m.max })),
       aurasSuppressed: suppressed, effectsEnabled: input.mercenary.effectsEnabled !== false,
+      gear: Object.entries(input.mercenary.gear ?? {}).filter(([, e]) => e).map(([slot, e]) => ({
+        slot, name: service.items.byId(e!.id)?.name ?? e!.id, base: service.data.baseName(e!.base), ...(e!.copyId ? { copyId: e!.copyId } : {}),
+      })),
     },
+  };
+}
+
+/** Everything the editor needs to stage one hireling decision: what the tables
+ *  justify, what the hireling can actually wear at this level, which owned
+ *  copies fit, and the stacking decision for each hero-facing effect. */
+type MercStaged = NonNullable<NonNullable<Draft["mercenary"]>["gear"]>;
+function mercenaryProfile(input: { draft: Draft; variant: string; level: number; gear?: MercStaged }) {
+  const evidence = mercenaryEvidence(service.data, DATA_REVISION);
+  const variant = mercenaryVariants(service.data).find((v) => v.id === input.variant);
+  if (!variant) throw new Error(`Unknown hireling variant "${input.variant}".`);
+  const level = input.level;
+  const hireling = mercenaryAttributes(variant, level);
+  const heroAuraSource = new Map<string, string>();
+  for (const [slot, eq] of Object.entries(input.draft.equipment)) {
+    const item = service.items.all.find((i) => i.id === eq.id);
+    for (const m of item?.mods ?? []) if (m.stat === "item_aura" && m.param) heroAuraSource.set(m.param, `${item!.name} in the ${slot} slot`);
+  }
+  const { mods, skills } = mercenaryAuraMods(service.data, variant, level);
+  const effectsOn = input.draft.mercenary?.effectsEnabled !== false;
+  const applied: Record<string, unknown>[] = [], held: Record<string, unknown>[] = [];
+  for (const m of mods) {
+    const skill = m.param!, base = { skill, level: m.max, recipient: "hero", source: `${variant.hireling} skill` };
+    const from = heroAuraSource.get(skill);
+    if (from) held.push({ ...base, decision: `held back: the hero already grants this aura from ${from}` });
+    else if (!effectsOn) held.push({ ...base, decision: "held back: hireling effects are switched off" });
+    else applied.push({ ...base, decision: "applied once, the only source of this aura" });
+  }
+  const unmodeled = skills.filter((s) => s.aura && !mods.some((m) => m.param === s.name))
+    .map((s) => ({ skill: s.name, level: s.level, recipient: "hero", source: `${variant.hireling} skill`, decision: "Sim does not model this aura, so it is listed but not scored" }));
+  // Owned copies that fit these slots, with the same verdict as the catalog.
+  const copyItem = (name: string) => service.items.all.filter((i) => i.name.toLowerCase() === name.trim().toLowerCase());
+  const slots: Record<string, Record<string, unknown>> = {};
+  for (const slot of ["weapon", "helm", "armor"] as const) {
+    const owned: Record<string, unknown>[] = [], items: Record<string, unknown>[] = [];
+    let blocked = 0;
+    // Bases and named items come from the tables, not from the hero's catalog,
+    // so the hireling's options are neither narrowed by the hero's class and
+    // skill nor inflated into one entry per item/base pair.
+    const baseRows = [...service.data.bases.values()].filter((b) => b.code && service.items.slotOf(b) === slot);
+    const verdictOf = new Map<string, ReturnType<typeof mercenaryEligibility>>();
+    const bases = baseRows.map((b) => {
+      const v = mercenaryEligibility(service.data, service.items, variant, level, slot, { base: b.code! });
+      verdictOf.set(b.code!, v);
+      return {
+        base: b.code, name: service.data.baseName(b.code), type: b.type ?? "",
+        twoHanded: b["2handed"] === "1", sockets: num(b.gemsockets),
+        requires: v.requirements, hireling: v.hireling, ok: v.ok,
+        ...(v.ok ? {} : { reasons: v.reasons }),
+      };
+    }).sort((x, y) => (x.ok === y.ok ? String(x.name).localeCompare(String(y.name)) : x.ok ? -1 : 1));
+    for (const it of service.items.all) {
+      if (it.kind === "runeword") {
+        // A runeword has no base of its own, so it belongs to whichever slot its
+        // legal base types live in; a word with no fitting base here is not an
+        // option here rather than a blocked one.
+        const n = it.runes?.length ?? 0;
+        const on = baseRows.filter((b) => verdictOf.get(b.code!)!.ok && num(b.gemsockets) >= n && b.spawnable === "1" && service.items.fits(it, b));
+        if (!on.length) continue;
+        items.push({
+          id: it.id, name: it.name, kind: it.kind, level: it.levelReq,
+          runes: it.runes!.map(service.runeName), bases: on.slice(0, 8).map((b) => b.code),
+        });
+        continue;
+      }
+      if (it.slot !== slot) continue;
+      const verdict = mercenaryEligibility(service.data, service.items, variant, level, slot, { id: it.id, base: it.base?.code ?? "" });
+      if (!verdict.ok) { blocked++; continue; }
+      items.push({ id: it.id, name: it.name, kind: it.kind, base: it.base?.code, level: verdict.requirements.level });
+    }
+    for (const c of input.draft.stash?.copies ?? []) {
+      if (c.kind === "charm") continue;
+      const matches = copyItem(c.name);
+      if (matches.length !== 1) continue;
+      const item = matches[0];
+      const base = c.base ?? item.base?.code;
+      const baseRow = base ? service.data.bases.get(base) : undefined;
+      if (!base || !baseRow || service.items.slotOf(baseRow) !== slot) continue;
+      const entry = { id: item.id, base };
+      const verdict = mercenaryEligibility(service.data, service.items, variant, level, slot, entry);
+      const wornBy = Object.entries(input.draft.equipment).find(([, eq]) => eq?.copyId === c.id)?.[0];
+      owned.push({
+        copyId: c.id, ...entry, name: item.name, label: service.data.baseName(base), owned: true,
+        ...(c.rolls ? { rolls: c.rolls } : {}), ...(c.fillers ? { fillers: c.fillers } : {}),
+        ...(wornBy ? { wornIn: wornBy } : {}),
+        ok: verdict.ok && !wornBy,
+        reasons: wornBy ? [...verdict.reasons, `The hero's ${wornBy} slot already holds this copy, so the hireling cannot hold it too.`] : verdict.reasons,
+      });
+    }
+    const staged = input.gear?.[slot];
+    const stagedVerdict = staged ? mercenaryEligibility(service.data, service.items, variant, level, slot, staged) : undefined;
+    slots[slot] = {
+      ...(slot === "weapon" ? { family: weaponFamily(variant) } : {}),
+      bases, items, owned, blocked,
+      ...(staged && stagedVerdict ? { staged: {
+        ...staged,
+        name: service.items.byId(staged.id)?.name ?? staged.id,
+        label: service.data.baseName(staged.base),
+        ok: stagedVerdict.ok,
+        reasons: stagedVerdict.reasons,
+      } } : {}),
+    };
+  }
+  return {
+    revision: DATA_REVISION, evidence, variant, level, hireling,
+    levels: { min: variant.levels[0] ?? 1, max: variant.levels[variant.levels.length - 1] ?? 99 },
+    // Stones the engine would accept for this build, plus anything a copy already
+    // carries, so an existing filler always has its name shown rather than a code.
+    fillers: (() => {
+      // Loose runes are counted by name in a stash document, sockets hold codes,
+      // so both spellings count as "already in play" for the editor's list.
+      const keys = [...Object.keys(input.draft.stash?.runes ?? {}),
+        ...(input.draft.stash?.copies ?? []).flatMap((c) => c.fillers ?? [])].filter(Boolean) as string[];
+      const byName = new Map([...service.data.gems].map(([code, row]) => [row.name, code]));
+      const mentioned = new Set(keys.map((k) => byName.get(k) ?? k));
+      return [...service.data.gems.values()]
+        .filter((g) => g.code && (num(service.data.bases.get(g.code)?.levelreq) <= input.draft.level || mentioned.has(g.code)))
+        .map((g) => ({ code: g.code, name: service.runeName(g.code!) }));
+    })(),
+    skills, effects: { applied, held, unmodeled, effectsEnabled: effectsOn }, slots,
+  };
+}
+
+/** Verdict for one staged hireling item, plus the roll and socket editing
+ *  surface for it. The hero-side detail call knows nothing about hirelings, so
+ *  a failure there is reported separately instead of becoming a verdict. */
+function mercenaryCheck(input: {
+  draft: Draft; variant: string; level: number; slot: "weapon" | "helm" | "armor";
+  entry: z.infer<typeof exactEntry>;
+}) {
+  const variant = mercenaryVariants(service.data).find((v) => v.id === input.variant);
+  if (!variant) throw new Error(`Unknown hireling variant "${input.variant}".`);
+  const verdict = mercenaryEligibility(service.data, service.items, variant, input.level, input.slot, input.entry);
+  let detail: unknown = null, detailError: string | undefined;
+  try {
+    // The editing surface (property ranges, socket count) is level-independent,
+    // and a hireling routinely out-levels the hero, so the hero's own level must
+    // not gate it. Whether the hireling may carry the item is the verdict above.
+    detail = service.itemDetail({
+      id: input.entry.id, base: input.entry.base, slot: input.slot,
+      class: input.draft.class, level: 99, roll: input.draft.roll,
+      ...(input.entry.rolls ? { rolls: input.entry.rolls } : {}),
+    });
+  } catch (e) {
+    detailError = (e as Error).message;
+  }
+  return {
+    ok: verdict.ok, reasons: verdict.reasons, requires: verdict.requirements,
+    hireling: verdict.hireling, restricted: verdict.restricted ?? null, detail, ...(detailError ? { detailError } : {}),
   };
 }
 
@@ -517,6 +672,25 @@ if (!isMainThread) {
       }
       if (path === "/mercenaries") {
         return send(mercenaryVariants(service.data).map((v) => ({ id: v.id, hireling: v.hireling, subtype: v.subtype, act: v.act, difficulty: v.difficulty, levels: v.levels, skills: v.skills })));
+      }
+      if (path === "/mercenary-profile") {
+        const q = z.object({
+          draft,
+          variant: name,
+          level: z.number().int().min(1).max(99),
+          gear: z.partialRecord(z.enum(["weapon", "helm", "armor"]), exactEntry).optional(),
+        }).parse(data);
+        return send(mercenaryProfile(q));
+      }
+      if (path === "/mercenary-check") {
+        const q = z.object({
+          draft,
+          variant: name,
+          level: z.number().int().min(1).max(99),
+          slot: z.enum(["weapon", "helm", "armor"]),
+          entry: exactEntry,
+        }).parse(data);
+        return send(mercenaryCheck(q));
       }
       if (path === "/charm-catalog") {
         const evidence = charmEvidenceFor();

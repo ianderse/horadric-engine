@@ -88,6 +88,21 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
     r.exact = true;
     rows.push(r);
   }
+  // Hireling: three slots of its own, so a hireling change never hides inside the
+  // hero's equipment rows, plus the decisions that change what it contributes.
+  const mercA = a.draft.mercenary, mercB = b.draft.mercenary;
+  if (mercA || mercB) {
+    rows.push(row("Hireling", "Variant", mercA?.variant ?? null, mercB?.variant ?? null, "text"));
+    rows.push(row("Hireling", "Level", num(mercA?.level), num(mercB?.level)));
+    rows.push(row("Hireling", "Effects on", mercA ? mercA.effectsEnabled !== false : null, mercB ? mercB.effectsEnabled !== false : null, "text"));
+    for (const slot of ["weapon", "helm", "armor"]) {
+      const ea = mercA?.gear?.[slot], eb = mercB?.gear?.[slot];
+      const r = row("Hireling", slot, label(`merc:${slot}`, ea), label(`merc:${slot}`, eb), "text");
+      r.changed = gearKey(ea) !== gearKey(eb);
+      r.exact = true;
+      rows.push(r);
+    }
+  }
   // Skills: hard ranks and Keep minimums over the union of invested skills.
   const skillIds = new Set([...Object.keys(a.draft.ranks ?? {}), ...Object.keys(b.draft.ranks ?? {}), ...Object.keys(a.draft.keep ?? {}), ...Object.keys(b.draft.keep ?? {})]);
   for (const id of [...skillIds].sort()) {

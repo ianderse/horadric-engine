@@ -470,13 +470,20 @@ function pointSummary() {
   $("budget").textContent = balance + " free · " + (reservation?.reserved ?? "—") + " reserved";
   $("spent").textContent = sum(d.ranks) + " / " + total() + " spent";
 }
+/** Owned copies are identified by uuid in the document; the player knows them
+ *  by the number the stash editor gave them. */
+const copyLabel = (copyId) => {
+  const index = (stashDoc?.copies ?? []).findIndex((c) => c.id === copyId);
+  return index < 0 ? String(copyId).slice(0, 8) : "copy " + (index + 1);
+};
 function sheet() {
   pointSummary();
   $("damage").textContent = fmt(value(result)) + (d.objective === "hit" ? " per hit" : " DPS");
   $("stats").innerHTML =
     (mercenaryInfo ? `<h3>Mercenary · ${esc(mercenaryInfo.hireling)} ${esc(mercenaryInfo.subtype)} · level ${mercenaryInfo.level}</h3>
       <p>${esc(mercenaryInfo.skills.map((s) => `${s.name} ${s.level}${s.aura ? " (aura)" : ""}`).join(" · "))}</p>
-      <p>${mercenaryInfo.aurasApplied?.length ? "Hero auras applied: " + esc(mercenaryInfo.aurasApplied.map((a) => `${a.skill} ${a.level}`).join(", ")) : "No hero-affecting auras applied."}${mercenaryInfo.aurasSuppressed?.length ? ` Suppressed (already on hero gear): ${esc(mercenaryInfo.aurasSuppressed.join(", "))}` : ""}</p>` : "") +
+      <p>${mercenaryInfo.gear?.length ? "Carrying: " + esc(mercenaryInfo.gear.map((g) => `${slotNames[g.slot] ?? g.slot} ${g.name}${g.copyId ? ` (owned ${copyLabel(g.copyId)})` : ""}`).join(" · ")) : "Carrying nothing."}</p>
+      <p>${mercenaryInfo.aurasApplied?.length ? "Hero auras applied: " + esc(mercenaryInfo.aurasApplied.map((a) => `${a.skill} ${a.level}`).join(", ")) : "No hero-affecting auras applied."}${mercenaryInfo.aurasSuppressed?.length ? ` Suppressed (already on hero gear): ${esc(mercenaryInfo.aurasSuppressed.join(", "))}` : ""}${mercenaryInfo.effectsEnabled === false ? " Effects switched off." : ""}</p>` : "") +
     `<div class="readout"><small>${d.objective === "hit" ? "Average damage per hit" : "Expected DPS"}</small><strong>${fmt(value(result))}</strong><span>${esc(showName(d.skill))} ${result ? " · Rank " + result.skillLevel : ""}</span></div>` +
     (result?.throughput
       ? `<p>${result.throughput.frames} frames · Next threshold ${result.throughput.nextBreakpoint ?? "—"}%<br>${esc(result.throughput.source)}</p>`
@@ -1208,7 +1215,7 @@ const gearLabelFor = (slot) => (eq) => {
   let text = (found?.name || eq.id) + " · " + (found?.label || eq.base);
   const fillers = eq.fillers ?? (eq.filler ? Array(found?.sockets || 1).fill(eq.filler) : []);
   if (fillers.length) text += " · " + fillers.map((f) => (f ? cat.fillers.find((x) => x.code === f)?.name || f : "empty")).join(", ");
-  if (eq.copyId) text += " · copy " + eq.copyId;
+  if (eq.copyId) text += " · " + copyLabel(eq.copyId);
   if (eq.rolls) text += " · rolls " + Object.entries(eq.rolls).map(([k, v]) => `${k}=${v}`).join(", ");
   return text;
 };
@@ -1290,7 +1297,11 @@ async function compareBuilds() {
     if (!current()) return;
     const { rows, errors } = buildComparison(sideA, sideB, {
       diffOnly,
-      gearLabels: Object.fromEntries(slots.map((s) => [s, gearLabelFor(s)])),
+      gearLabels: {
+        ...Object.fromEntries(slots.map((s) => [s, gearLabelFor(s)])),
+        // Hireling gear is named from the same catalog rows; only the hero's slots exist there.
+        "merc:weapon": gearLabelFor("weapon"), "merc:helm": gearLabelFor("helm"), "merc:armor": gearLabelFor("armor"),
+      },
     });
     $("cmp-errors").innerHTML =
       (errors.a ? `<p class="bad">A (${esc(displayName(aRec))}): ${esc(errors.a)}</p>` : "") +
@@ -1420,50 +1431,252 @@ async function showSharedImport() {
   };
 }
 
+// Hireling gear is staged: nothing reaches the build until Hire, so an
+// incomplete or illegal outfit can never damage a saved build. Every verdict
+// (eligibility, requirements, effects, copy conflicts) comes from the planner;
+// this view only shows what the tables said.
 async function showMercenary() {
   let variants = [];
   try { variants = await post("mercenaries", {}); } catch { variants = []; }
-  const m = d.mercenary ?? { level: Math.max(1, d.level - 5) };
-  const gearOptions = (slot) => (cat.gear[slot] ?? []).map((g) => `<option value="${esc(g.id)}|${esc(g.base)}" ${m.gear?.[slot]?.id === g.id && m.gear?.[slot]?.base === g.base ? "selected" : ""}>${esc(g.name)} · ${esc(g.label)}</option>`).join("");
-  open("Mercenary", `
-    <p class="hint">Hirelings use their own attributes and subtype rules, separate from hero rules. Fixed hireling gear is reserved from shared stock before hero searches. Aura effects use the same modeled path as gear auras; unmodeled auras are listed but not scored.</p>
-    <form id="merc-form">
-      <label>Variant<select id="merc-variant">${variants.map((v) => `<option value="${esc(v.id)}" ${m.variant === v.id ? "selected" : ""}>${esc(v.hireling)} · ${esc(v.subtype)} (Act ${v.act}, ${esc(title(["normal", "nightmare", "hell"][v.difficulty - 1] ?? ""))})</option>`).join("")}</select></label>
-      <label>Level<input id="merc-level" type="number" min="1" max="99" value="${m.level}"></label>
-      <label>Weapon<select id="merc-weapon"><option value="">None</option>${gearOptions("weapon")}</select></label>
-      <label>Helm<select id="merc-helm"><option value="">None</option>${gearOptions("helm")}</select></label>
-      <label>Armor<select id="merc-armor"><option value="">None</option>${gearOptions("armor")}</select></label>
-      <label>Hireling effects on<input id="merc-effects" type="checkbox" ${m.effectsEnabled !== false ? "checked" : ""}></label>
-      <div class="actions sticky"><button id="merc-dismiss" type="button">Dismiss</button><button class="gold">Hire</button></div>
-    </form>
-    <p id="merc-msg" role="status"></p>`);
-  $("merc-dismiss").onclick = () => {
-    if (!confirm("Dismiss the mercenary? Gear reservations and effects leave with them.")) return;
-    const next = structuredClone(d);
-    delete next.mercenary;
-    $("modal").close();
-    commit(next);
+  const start = d.mercenary ?? { level: Math.max(1, d.level - 5), gear: {} };
+  const working = structuredClone({
+    variant: start.variant ?? variants[0]?.id ?? "",
+    level: start.level,
+    gear: start.gear ?? {},
+    effectsEnabled: start.effectsEnabled !== false,
+  });
+  let prof = null, busy = false;
+  let view = { kind: "main" };
+  open("Mercenary", `<div id="merc-body"><p class="hint">Checking the hireling tables…</p></div><p id="merc-msg" role="status"></p>`);
+  const say = (text = "", bad = false) => {
+    const el = $("merc-msg");
+    if (el) { el.textContent = text; el.className = bad ? "bad" : ""; }
   };
-  $("merc-form").onsubmit = (e) => {
-    e.preventDefault();
-    const pick = (id) => {
-      const v = $(id).value;
-      return v ? { id: v.split("|")[0], base: v.split("|")[1] } : undefined;
-    };
-    const gear = {};
-    for (const slot of ["weapon", "helm", "armor"]) {
-      const entry = pick("merc-" + slot);
-      if (entry) gear[slot] = entry;
+  const draftOf = () => withStash({ ...d, mercenary: { ...working } });
+  const difficulty = (v) => title(["normal", "nightmare", "hell"][v?.difficulty - 1] ?? "");
+  const fillerLabel = (code) => code
+    ? (prof?.fillers ?? []).find((f) => f.code === code)?.name ?? code
+    : "empty";
+  const baseNames = () => new Map(Object.values(prof?.slots ?? {}).flatMap((s) => s.bases.map((b) => [b.base, b.name])));
+  const rollText = (rolls) => Object.entries(rolls ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
+  const entrySummary = (st) => [
+    st.name, st.label,
+    st.copyId ? `owned ${copyLabel(st.copyId)}` : "",
+    st.rolls && Object.keys(st.rolls).length ? rollText(st.rolls) : "",
+    st.fillers?.some((f) => f) ? st.fillers.map(fillerLabel).join(" / ") : "",
+  ].filter(Boolean).join(" · ");
+
+  async function reload(reset = false) {
+    if (busy) return;
+    busy = true;
+    try {
+      prof = await post("mercenary-profile", { draft: draftOf(), variant: working.variant, level: working.level, gear: working.gear });
+      if (reset) view = { kind: "main" };
+      render();
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      busy = false;
     }
-    const next = structuredClone(d);
-    next.mercenary = {
-      variant: $("merc-variant").value,
-      level: Math.max(1, Math.min(99, Math.trunc(+$("merc-level").value))),
-      gear, effectsEnabled: $("merc-effects").checked,
+  }
+  /** One item choice goes back to the planner before it may be staged, so an
+   *  illegal pick never becomes build state. */
+  async function stage(slot, entry) {
+    say("");
+    let check;
+    try {
+      check = await post("mercenary-check", { draft: draftOf(), variant: working.variant, level: working.level, slot, entry });
+    } catch (e) {
+      return say(e.message, true);
+    }
+    if (!check.ok) return say(check.reasons.join(" "), true);
+    if (!check.detail) return say(check.detailError ?? "This item has no editable properties.", true);
+    view = {
+      kind: "edit", slot, entry: { ...entry }, detail: check.detail,
+      edits: {
+        rolls: { ...(entry.rolls ?? {}) },
+        fillers: [...(entry.fillers ?? (entry.filler ? Array(check.detail.sockets).fill(entry.filler) : Array(check.detail.sockets).fill(null)))],
+      },
     };
-    $("modal").close();
-    commit(next);
+    render();
+  }
+  function keepEdit() {
+    const { slot, entry, detail, edits } = view;
+    const errors = validateEdits(detail, edits);
+    if (errors.length) return say(errors.join(" "), true);
+    const next = { ...entry };
+    delete next.filler;
+    if (detail.sockets) next.fillers = [...edits.fillers];
+    else delete next.fillers;
+    const filled = Object.keys(edits.rolls).filter((k) => Number.isFinite(edits.rolls[k]));
+    if (filled.length) next.rolls = Object.fromEntries(filled.map((k) => [k, edits.rolls[k]]));
+    else delete next.rolls;
+    for (const k of ["rolls", "fillers", "copyId"]) if (next[k] === undefined) delete next[k];
+    working.gear[slot] = next;
+    view = { kind: "main" };
+    say("");
+    void reload();
+  }
+  async function previewEffects() {
+    const out = $("merc-preview-out");
+    out.textContent = "Evaluating…";
+    try {
+      const both = await Promise.all([
+        post("inspect", { ...draftOf(), mercenary: { ...working, effectsEnabled: true } }),
+        post("inspect", { ...draftOf(), mercenary: { ...working, effectsEnabled: false } }),
+      ]);
+      const failure = both.find((a) => a.error);
+      if (failure) return void (out.textContent = failure.error);
+      const withOn = value(both[0].result), withOff = value(both[1].result);
+      if (!Number.isFinite(withOn) || !Number.isFinite(withOff)) return void (out.textContent = "Choose a primary skill to compare damage.");
+      const gain = withOn - withOff;
+      out.textContent = `${fmt(withOn)} with hireling effects, ${fmt(withOff)} without (${gain >= 0 ? "+" : ""}${fmt(gain)}). The build shown is not changed by this comparison.`;
+    } catch (e) {
+      out.textContent = e.message;
+    }
+  }
+
+  const slotRow = (slot) => {
+    const s = prof.slots[slot], st = s.staged;
+    const need = slot === "weapon" && s.family !== "any" ? ` · ${esc(s.family)} weapon required` : "";
+    return `<fieldset class="line" data-slot="${slot}"><legend>${slotNames[slot]}${need}</legend>
+      <div>${st ? esc(entrySummary(st)) : '<span class="hint">Empty</span>'}</div>
+      ${st && !st.ok ? `<p class="bad">${esc(st.reasons.join(" "))}</p>` : ""}
+      <p><button type="button" data-act="choose" data-slot="${slot}">${st ? "Change" : "Choose"}</button>${st
+        ? `<button type="button" data-act="edit" data-slot="${slot}">Rolls and sockets</button><button type="button" data-act="clear" data-slot="${slot}">Remove</button>` : ""}</p></fieldset>`;
   };
+  const effectRow = (x, cls) => `<p class="${cls}"><b>${esc(x.skill)}</b> ${x.level} — ${esc(x.decision)}</p>`;
+  const mainView = () => `
+    <details><summary>What the tables say · data ${esc(prof.revision)}</summary>
+      <ul>${prof.evidence.rules.map((r) => `<li>${r.verified ? "Verified" : "Not verified"} · ${esc(r.rule)} · source: ${esc(r.source)}${r.note ? ` · ${esc(r.note)}` : ""}</li>`).join("")}</ul>
+      <p class="hint">Item types reserved to one hero class (${prof.evidence.classRestrictedTypes.length}): ${esc(prof.evidence.classRestrictedTypes.map((t) => `${t.type}=${t.heroClass}`).join(", "))}</p></details>
+    <div class="line"><span>Hireling<small>${esc(prof.variant.hireling)} · ${esc(prof.variant.subtype)} · Act ${prof.variant.act} · ${esc(difficulty(prof.variant))}</small></span>
+      <select id="merc-variant" aria-label="Hireling variant">${variants.map((v) => `<option value="${esc(v.id)}" ${v.id === working.variant ? "selected" : ""}>${esc(v.hireling)} · ${esc(v.subtype)} (Act ${v.act}, ${esc(title(["normal", "nightmare", "hell"][v.difficulty - 1] ?? ""))})</option>`).join("")}</select></div>
+    <div class="line"><span>Level<small>These hireling rows cover levels ${prof.levels.min}–${prof.levels.max}</small></span>
+      <input id="merc-level" type="number" min="1" max="99" value="${working.level}" aria-label="Hireling level"></div>
+    <p>Attributes at level ${prof.level}: ${prof.hireling.str} Str · ${prof.hireling.dex} Dex.</p>
+    <p class="mods">${esc(prof.skills.map((s) => `${s.name} ${s.level}${s.aura ? " (aura)" : ""}`).join(" · "))}</p>
+    <label class="line">Hireling effects on<input id="merc-effects" type="checkbox" ${working.effectsEnabled ? "checked" : ""}></label>
+    ${["weapon", "helm", "armor"].map(slotRow).join("")}
+    <h3>Effects on the hero</h3>
+    ${[...prof.effects.applied.map((x) => effectRow(x, "")), ...prof.effects.held.map((x) => effectRow(x, "hint")), ...prof.effects.unmodeled.map((x) => effectRow(x, "hint"))].join("") || '<p class="hint">This hireling grants no hero-facing effect.</p>'}
+    <p><button type="button" id="merc-preview">Compare with and without hireling effects</button></p>
+    <p id="merc-preview-out" aria-live="polite"></p>
+    <p class="hint">Fixed hireling gear is reserved from shared stock before hero searches, so a copy cannot be spent twice.</p>
+    <div class="actions sticky">${d.mercenary ? '<button type="button" id="merc-dismiss">Dismiss</button>' : ""}<button type="button" class="gold" id="merc-hire">${d.mercenary ? "Update" : "Hire"}</button></div>`;
+
+  const matches = (slot) => {
+    const s = prof.slots[slot], q = (view.query ?? "").toLowerCase().trim();
+    const names = baseNames();
+    const owned = s.owned.map((o) => ({ kind: "owned", id: o.id, base: o.base, copyId: o.copyId, name: `${o.name} · ${o.label}`, note: `owned ${copyLabel(o.copyId)}${o.rolls ? " · " + rollText(o.rolls) : ""}`, ok: o.ok, reasons: o.reasons }));
+    const items = s.items.map((i) => i.kind === "runeword"
+      ? { kind: "runeword", id: i.id, name: `${i.name} · runeword`, note: i.runes.join(" + "), bases: i.bases, ok: true, reasons: [] }
+      : { kind: "item", id: i.id, base: i.base, name: `${i.name} · ${names.get(i.base) ?? i.base}`, note: `level ${i.level}`, ok: true, reasons: [] });
+    return [...owned, ...items].filter((r) => !q || r.name.toLowerCase().includes(q) || r.note.toLowerCase().includes(q));
+  };
+  const pickView = (slot) => `<p><button type="button" data-act="back">Back</button> <b>${slotNames[slot]}</b> for a level ${prof.level} ${esc(prof.variant.hireling)} (${prof.hireling.str} Str · ${prof.hireling.dex} Dex)</p>
+    <input id="merc-query" type="search" placeholder="Search items, bases and owned copies" aria-label="Search hireling items" value="${esc(view.query ?? "")}">
+    <div id="merc-matches"></div>`;
+  function renderMatches() {
+    const rows = matches(view.slot);
+    $("merc-matches").innerHTML = rows.map((r, i) => `<div class="line" data-row="${i}"><span><b>${esc(r.name)}</b><br><small>${esc(r.note)}${r.ok ? "" : " · " + esc(r.reasons.join(" "))}</small></span>${
+      r.kind === "runeword"
+        ? r.bases.map((b) => `<button type="button" data-act="pick" data-base="${esc(b)}">${esc(baseNames().get(b) ?? b)}</button>`).join("")
+        : `<button type="button" data-act="pick" ${r.ok ? "" : "disabled"}>Choose</button>`}</div>`).join("")
+      || "<p>No hireling options match.</p>";
+  }
+
+  const propRow = (p) => {
+    const { detail, edits } = view;
+    const value = edits.rolls[p.key] ?? (d.roll === "min" ? p.min : d.roll === "max" ? p.max : (p.min + p.max) / 2);
+    return `<div class="line"><span>${esc(p.label)}<br><small>${p.min}–${p.max}${p.editable ? "" : " · " + esc(p.reason || "fixed")}</small></span>${
+      p.editable
+        ? `<input type="number" min="${p.min}" max="${p.max}" step="1" value="${value}" data-roll="${esc(p.key)}" aria-label="${esc(p.label)}">`
+        : `<b>${fmt(value)}</b>`}</div>`;
+  };
+  const editView = () => {
+    const { slot, detail, edits } = view;
+    return `<p><b>${esc(detail.name)}</b> · ${esc(detail.kind)} · ${esc(detail.base)} · level ${detail.levelReq}${detail.runes ? ` · ${esc(detail.runes.join(" + "))}` : ""}</p>
+      <p class="mods">${esc(detail.stats.join(" · "))}</p>
+      <p>Needs ${detail.requirements.strength} Str · ${detail.requirements.dexterity} Dex; the hireling has ${prof.hireling.str} Str · ${prof.hireling.dex} Dex.</p>
+      <fieldset><h3>Rolls</h3><div id="merc-props">${detail.props.map(propRow).join("") || '<p class="hint">Nothing to roll on this item.</p>'}</div>
+      ${detail.sockets ? `<h3>Sockets</h3>${edits.fillers.map((f, i) => `<label>Socket ${i + 1}<select data-socket="${i}" ${detail.recipeFixed ? "disabled" : ""}><option value="">Empty</option>${prof.fillers.map((x) => `<option value="${esc(x.code)}" ${f === x.code ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`).join("")}` : ""}
+      ${detail.recipeFixed ? '<p class="hint">Runeword sockets are fixed by the recipe.</p>' : ""}</fieldset>
+      <p id="merc-edit-msg" aria-live="polite"></p>
+      <div class="actions sticky"><button type="button" data-act="back">Cancel</button><button type="button" class="gold" id="merc-keep">Keep</button></div>`;
+  };
+
+  function render() {
+    const body = $("merc-body");
+    if (!body) return;
+    if (!prof) return;
+    body.innerHTML = view.kind === "main" ? mainView() : view.kind === "pick" ? pickView(view.slot) : editView();
+    // The edit view is the only one with live number inputs; leaving a stale
+    // handler bound would make the variant and level controls throw.
+    body.oninput = null;
+    if (view.kind === "pick") {
+      renderMatches();
+      $("merc-query").oninput = () => { view.query = $("merc-query").value; renderMatches(); };
+      $("merc-query").focus();
+    }
+    if (view.kind === "edit") {
+      body.oninput = (e) => {
+        if (e.target.dataset.roll) view.edits.rolls[e.target.dataset.roll] = e.target.valueAsNumber;
+        if (e.target.dataset.socket !== undefined) view.edits.fillers[+e.target.dataset.socket] = e.target.value || null;
+        const errors = validateEdits(view.detail, view.edits);
+        $("merc-edit-msg").textContent = errors.join(" ");
+        $("merc-keep").disabled = errors.length > 0;
+      };
+      $("merc-keep").onclick = keepEdit;
+      return;
+    }
+    if (view.kind === "main") {
+      $("merc-variant").onchange = () => { working.variant = $("merc-variant").value; void reload(); };
+      $("merc-level").onchange = () => { working.level = Math.max(1, Math.min(99, Math.trunc($("merc-level").valueAsNumber) || 1)); void reload(); };
+      $("merc-effects").onchange = () => { working.effectsEnabled = $("merc-effects").checked; void reload(); };
+      $("merc-preview").onclick = () => void previewEffects();
+      $("merc-hire").onclick = () => {
+        const bad = Object.entries(prof.slots).find(([, s]) => s.staged && !s.staged.ok);
+        if (bad) return say(`${bad[0]}: ${bad[1].staged.reasons.join(" ")}`, true);
+        const next = structuredClone(d);
+        next.mercenary = structuredClone(working);
+        $("modal").close();
+        commit(next);
+      };
+      if ($("merc-dismiss")) $("merc-dismiss").onclick = () => {
+        if (!confirm("Dismiss the hireling? Reserved gear and effects leave with them.")) return;
+        const next = structuredClone(d);
+        delete next.mercenary;
+        $("modal").close();
+        commit(next);
+      };
+    }
+  }
+  $("merc-body").onclick = (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const act = b.dataset.act, slot = b.dataset.slot ?? view.slot;
+    if (act === "back") return (view = { kind: "main" }, render());
+    if (act === "choose") return (view = { kind: "pick", slot, query: "" }, render());
+    if (act === "clear") return (delete working.gear[slot], void reload());
+    if (act === "edit") {
+      const st = prof?.slots[slot]?.staged;
+      if (st) void stage(slot, { id: st.id, base: st.base, ...(st.copyId ? { copyId: st.copyId } : {}), ...(st.rolls ? { rolls: st.rolls } : {}), ...(st.fillers ? { fillers: st.fillers } : {}) });
+      return;
+    }
+    if (act === "pick") {
+      const row = matches(slot)[+b.closest("[data-row]").dataset.row];
+      const base = b.dataset.base ?? row.base;
+      const entry = { id: row.id, base, ...(row.copyId ? { copyId: row.copyId } : {}) };
+      if (row.kind === "owned") {
+        const copy = (stashDoc?.copies ?? []).find((c) => c.id === row.copyId);
+        if (copy?.rolls) entry.rolls = structuredClone(copy.rolls);
+        if (copy?.fillers) entry.fillers = structuredClone(copy.fillers);
+      }
+      void stage(slot, entry);
+    }
+  };
+  void reload();
 }
 
 let charmData = null;

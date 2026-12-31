@@ -14,6 +14,7 @@ const result = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const byLabel = (rows: CompareRow[], label: string) => rows.find((r) => r.label === label)!;
+const inSection = (rows: CompareRow[], section: string, label: string) => rows.find((r) => r.section === section && r.label === label)!;
 
 test("104 vs 105 FCR: same per-hit damage, +1pp, 9 vs 8 frames, 12.5% DPS from unrounded values", () => {
   const a = { draft: draft({ objective: "dps", extraStats: { item_fastercastrate: 104 } }), result: result({ sheet: { life: 100, fireRes: 10, fcr: 104 }, throughput: { frames: 9, hitsPerCycle: 1, hitChance: 1, expectedDps: 31.1, nextBreakpoint: 105 } }) };
@@ -137,4 +138,24 @@ test("legacy target values compare with an equivalent normalized target", () => 
   assert.equal(damageComparable(legacy, normalized), true);
   const { comparable } = buildComparison({ draft: legacy, result: result() }, { draft: normalized, result: result() });
   assert.equal(comparable, true);
+});
+
+test("a hireling is compared on its own rows, with exact copy identity", () => {
+  const hire = (copyId: string) => draft({
+    mercenary: { variant: "Barbarian|1hs-Hell|5|3", level: 75, effectsEnabled: true, gear: { weapon: { id: "unique:The Gnasher", base: "hax", copyId } } },
+  });
+  const { rows } = buildComparison({ draft: draft(), result: result() }, { draft: hire("c2"), result: result() });
+  assert.equal(byLabel(rows, "weapon").section, "Equipment", "hireling gear never rides in the hero's slot rows");
+  assert.equal(byLabel(rows, "weapon").changed, false);
+  assert.equal(inSection(rows, "Hireling", "Variant").a, null);
+  assert.equal(inSection(rows, "Hireling", "Variant").b, "Barbarian|1hs-Hell|5|3");
+  assert.equal(inSection(rows, "Hireling", "Level").b, 75);
+  assert.equal(inSection(rows, "Hireling", "Effects on").b, true);
+  const mercRows = rows.filter((r) => r.section === "Hireling");
+  assert.equal(mercRows.length, 6);
+  assert.equal(mercRows.filter((r) => r.changed).length, 4, "variant, level, effects and the weapon moved");
+  // Two copies of the same hireling weapon are distinct, exactly as for the hero.
+  const diff = buildComparison({ draft: hire("c1"), result: result() }, { draft: hire("c2"), result: result() }, { diffOnly: true });
+  assert.deepEqual(diff.rows.map((r) => r.label), ["weapon"]);
+  assert.equal(diff.rows[0].exact, true);
 });

@@ -169,3 +169,120 @@ test("charm routes report table evidence, capture accepted values and replay the
   assert.equal(unmeasurable.status, 400);
   assert.match(unmeasurable.body.error, /IAS|measured/i);
 });
+
+test("hireling routes report evidence, per-slot verdicts and copy conflicts", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const json = async (url: string, body: unknown) => {
+    const r = await fetch(root + url, { method: "POST", headers: { "Content-Type": "application/json", origin: root }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  const stash = {
+    format: "horadric-stash", version: 1, revision: 2, updatedAt: new Date().toISOString(),
+    copies: [
+      { id: "gnasher-a", kind: "item", name: "The Gnasher", base: "hax" },
+      { id: "gnasher-b", kind: "item", name: "The Gnasher", base: "hax" },
+      { id: "arreat", kind: "item", name: "Arreat's Face", base: "baa" },
+    ],
+    runes: { Ort: 1 }, bases: [],
+  };
+  const variant = "Desert Mercenary|Def-Normal|2|1";
+  const draft = {
+    class: "Sorceress", level: 30, difficulty: "normal", skill: "Fire Ball", roll: "avg", spareStats: "vitality",
+    objective: "hit", questsDone: true, constraints: {}, ranks: { "Fire Bolt": 1, "Fire Ball": 5 }, keep: { Warmth: 3 },
+    locks: [], ownership: "stash" as const, stash, stashRevision: 2,
+    equipment: { weapon: { id: "unique:The Gnasher", base: "hax", copyId: "gnasher-a" } },
+  };
+
+  const prof = await json("/mercenary-profile", { draft, variant, level: 43 });
+  assert.equal(prof.status, 200);
+  assert.match(prof.body.revision, /^[0-9a-f]{7}$/);
+  assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => r.verified && /strength/.test(r.rule)));
+  assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => !r.verified && /aura stacking/.test(r.rule)));
+  assert.ok(prof.body.evidence.classRestrictedTypes.some((r: { type: string; heroClass: string }) => r.type === "phlm" && r.heroClass === "Barbarian"));
+  assert.deepEqual(prof.body.hireling, { str: 533, dex: 448 });
+
+  // Options are listed per base, and a reserved item type carries its reason.
+  const pelt = prof.body.slots.helm.bases.find((b: { type: string }) => b.type === "pelt");
+  assert.ok(pelt, "pelt bases are listed so the answer is visible rather than silent");
+  assert.equal(pelt.ok, false);
+  assert.match(pelt.reasons.join(" "), /reserved to Druid/);
+  // A class-reserved named item never reaches the offer list at all.
+  assert.equal(prof.body.slots.helm.items.some((i: { name: string }) => i.name === "Arreat's Face"), false);
+  // Runewords are offered with bases the hireling could actually craft them on.
+  const insight = prof.body.slots.weapon.items.find((i: { name: string }) => i.name === "Insight");
+  assert.ok(insight && insight.bases.length > 0 && insight.runes.length === 4);
+
+  // Owned copies are listed with a verdict; the one the hero wears is unavailable.
+  const owned = Object.fromEntries(prof.body.slots.weapon.owned.map((c: { copyId: string }) => [c.copyId, c]));
+  assert.deepEqual(Object.keys(owned).sort(), ["gnasher-a", "gnasher-b"]);
+  assert.equal(owned["gnasher-a"].ok, false);
+  assert.match(owned["gnasher-a"].reasons.join(" "), /hero's weapon slot already holds this copy/);
+  assert.equal(owned["gnasher-b"].ok, true, owned["gnasher-b"].reasons.join(" "));
+
+  const reserved = await json("/mercenary-check", { draft, variant, level: 43, slot: "helm", entry: { id: "unique:Arreat's Face", base: "baa" } });
+  assert.equal(reserved.status, 200);
+  assert.equal(reserved.body.ok, false);
+  assert.match(reserved.body.reasons.join(" "), /reserved to Barbarian/);
+  assert.equal(reserved.body.restricted.heroClass, "Barbarian");
+
+  // Editing rolls is not gated by the hero's level: a hireling may out-level the hero.
+  const rolls = await json("/mercenary-check", {
+    draft: { ...draft, level: 24 }, variant, level: 80, slot: "weapon", entry: { id: "unique:Doombringer", base: "7b7" },
+  });
+  assert.equal(rolls.body.ok, true, rolls.body.reasons.join(" "));
+  assert.ok(rolls.body.detail.props.some((p: { editable: boolean }) => p.editable));
+
+  // A variant whose rows only allow one-handed weapons says so about a hand axe.
+  const family = await json("/mercenary-check", {
+    draft, variant: "Barbarian|2hs-Normal|5|1", level: 30, slot: "weapon", entry: { id: "unique:The Gnasher", base: "hax" },
+  });
+  assert.match(family.body.reasons.join(" "), /requires a two-handed weapon/);
+
+  // A hero-facing effect says who grants it, and a duplicate is held back by name.
+  const free = { ...draft, ownership: undefined, stash: undefined, stashRevision: undefined, equipment: {} };
+  const might = "Desert Mercenary|Might-Nightmare|2|2";
+  const ring = { ring1: { id: "unique:Ring of Engagement", base: "rin" } };
+  const held = await json("/mercenary-profile", { draft: { ...free, equipment: ring }, variant: might, level: 25 });
+  assert.deepEqual(held.body.effects.held.map((e: { skill: string }) => e.skill), ["Might"]);
+  assert.equal(held.body.effects.held[0].recipient, "hero");
+  assert.match(held.body.effects.held[0].source, /Desert Mercenary skill/);
+  assert.ok(held.body.effects.held[0].level >= 1);
+  assert.match(held.body.effects.held[0].decision, /hero already grants this aura from Ring of Engagement/);
+  assert.deepEqual(held.body.effects.applied, []);
+  const applied = await json("/mercenary-profile", { draft: free, variant: might, level: 25 });
+  assert.deepEqual(applied.body.effects.applied.map((e: { skill: string }) => e.skill), ["Might"]);
+  assert.match(applied.body.effects.applied[0].decision, /only source/);
+
+  // Evaluation follows the same rule, so a changing hero aura source cannot double-apply.
+  const heldInspect = await json("/inspect", { ...free, equipment: ring, mercenary: { variant: might, level: 25, gear: {}, effectsEnabled: true } });
+  assert.deepEqual(heldInspect.body.mercenary.aurasSuppressed, ["Might"]);
+  assert.deepEqual(heldInspect.body.mercenary.aurasApplied, []);
+  const off = await json("/inspect", { ...free, mercenary: { variant: might, level: 25, gear: {}, effectsEnabled: false } });
+  assert.deepEqual(off.body.mercenary.aurasApplied, []);
+  const on = await json("/inspect", { ...free, mercenary: { variant: might, level: 25, gear: {}, effectsEnabled: true } });
+  assert.deepEqual(on.body.mercenary.aurasApplied.map((a: { skill: string }) => a.skill), ["Might"]);
+  // Might is weapon damage, so this spell build scores the same with or without it:
+  // the decision is reported, and the figure only moves where the aura applies.
+  assert.equal(on.body.result.averageDamagePerHit, off.body.result.averageDamagePerHit);
+  assert.equal(off.body.mercenary.effectsEnabled, false);
+
+  // The same copy cannot be hired away from the hero; a second copy can.
+  const conflict = await json("/inspect", {
+    ...draft, mercenary: { variant, level: 43, gear: { weapon: { id: "unique:The Gnasher", base: "hax", copyId: "gnasher-a" } }, effectsEnabled: true },
+  });
+  assert.match(conflict.body.error, /Invalid item or base for weapon/);
+  assert.equal(conflict.body.result, undefined, "a refused evaluation reports no damage figure");
+  const split = await json("/inspect", {
+    ...draft, mercenary: { variant, level: 43, gear: { weapon: { id: "unique:The Gnasher", base: "hax", copyId: "gnasher-b" } }, effectsEnabled: true },
+  });
+  assert.equal(split.status, 200);
+  assert.equal(split.body.error, undefined, split.body.error);
+  assert.deepEqual(split.body.mercenary.gear, [{ slot: "weapon", name: "The Gnasher", base: "Hand Axe [N]", copyId: "gnasher-b" }]);
+  assert.match(JSON.stringify(split.body.mercenary.skills), /Defiance/);
+});

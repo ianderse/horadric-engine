@@ -93,7 +93,93 @@ in-progress assertions (an `/charms` call posted without its `{ draft }`
 envelope, and the pre-fix Apply expectations). Ten subsequent full-suite runs,
 including six with `npm run build` immediately before, were 153/153.
 
-### 2. equip-mercenaries — in progress
+### 2. equip-mercenaries — implemented and verified
+
+Engine and routes:
+
+- `src/mercenary.ts` — variant registry read from the `hireling` table
+  (hireling, subtype, act, difficulty, extrapolated level/attribute rows),
+  `mercenaryEvidence` (slots, `recipients`, five rules each labelled
+  `verified` with its source, and the item types reserved to one hero class
+  read from `itemtypes.Class`), `mercenaryAttributes` (attributes at a level),
+  `validateMercenaryGear` (per-slot family, level, strength, dexterity verdicts)
+  and `mercenaryAuraMods` (the hireling's own aura as gear-shaped mods).
+- `src/optimize.ts` — `reserveMercenary` takes the hireling's gear out of the
+  shared `Stock` before the hero is served, honouring `copyId`, so one owned
+  copy cannot be worn twice; the same reservation runs in `upgradesExact`.
+- `src/planner.ts` — `/mercenary-catalog` (evidence and variants),
+  `/mercenary-profile` (per-slot offers with per-base reasons, plus traced
+  effects: skill, level, source, recipient, stacking decision),
+  `/mercenary-check` (staged verdict without touching a draft) and `inspect`,
+  which returns `mercenary` (hiring, attributes, per-slot verdicts, auras
+  applied versus suppressed, effects flag), the hero sheet, and the effect
+  ledger. Evaluation errors come back as `{ error }` with 200 by the existing
+  `/inspect` convention.
+
+Browser, at 1440 and 390 px (`test/planner.browser.mjs`, both widths green):
+staged two copies of one axe, a helm with an editable roll and a
+class-restricted helm; the restricted one was listed with
+"reserved to Barbarian" and its Choose button disabled instead of being
+silently dropped; the axe copy's `2:mag%` roll was edited inside its table
+range and kept; hireling attributes and rule rows were read before Hire; the
+hire committed; a reload kept the hireling, its copy ids and the edited roll;
+the with/without comparison changed no damage and left `#savestate` at
+"Saved"; switching the staged gear to a two-handed Barbarian variant made the
+weapon row read "2hs-Normal variant requires a two-handed weapon" and Hire
+refused to commit it; closing the dialog discarded that detour; the same
+hireling's effects could then be switched off, the sheet reported it, and the
+saved figure did not move; dismissing removed the hireling and one Undo
+restored gear, roll and effects.
+
+Copy identity and accounting:
+
+- Hero and hireling asking for the same `copyId` is refused whichever side
+  reserves first (`test/mercenary.test.ts`, both orders), while hero on copy 1
+  with hireling on copy 2 is feasible.
+- Two hireling runewords drawing from one loose rune set are refused; two sets
+  are feasible (`test/mercenary.test.ts`, runes named through
+  `svc.runeName`).
+- `/equipment-preview` returns 400 "Invalid item or base for weapon" when the
+  hero reaches for a copy the hireling already holds
+  (`test/planner-http.test.ts`).
+- `web/compare.js` gained a Hireling section (variant, level, effects, and the
+  three slots compared by exact identity), asserted in `test/compare.test.ts`.
+
+Evidence actually observed at f47a440:
+
+- `hireling` rows carry no equipment-restriction column, so one-handed versus
+  two-handed is inferred from the `*SubType` token (`1hs`, `2hs`) and labelled
+  `verified: false`; `itemtypes.Class` reservations are applied to hirelings as
+  a conservative choice, also labelled unverified.
+- Only `Might` is modelled as a hireling aura. Variants whose aura is not in
+  Sim's modelled stat set (e.g. `Defiance`) are listed in `unmodeled` and never
+  scored. Might raises weapon damage only, so a Fire Ball build scores the same
+  with the aura on or off; the decision is still reported
+  (`test/planner-http.test.ts`).
+- A hero-facing aura moves to the hero when the hireling's item stops granting
+  it: hero with `unique:Ring of Engagement` suppresses the hireling's Might
+  (`aurasSuppressed`) and the profile's decision names the ring; without the
+  ring the hireling's aura is applied and raises damage
+  (`test/planner-http.test.ts`).
+- Hireling gear contributes no stats of its own to the hero: Tarnhelm (+1 to all
+  skills) worn by the hireling leaves hero damage exactly at the unhired figure,
+  and the same helm on the hero does raise it (positive control,
+  `test/mercenary.test.ts`).
+
+Verification after change 2:
+
+```
+npm run build                                    ok (dist/ regenerated and committed)
+npm run typecheck                                0 errors
+node --experimental-strip-types --test test/*.ts 162 passed, 0 failed
+npm run test:browser                             16 passed, 0 failed
+openspec validate --all --strict                 23 passed, 0 failed
+git diff --check                                 clean
+```
+
+Open gap: the installed-filler sub-case of task 2.2 is verified at the shared
+inventory layer and through copy transport, not with a dedicated
+hireling-versus-hero socket fixture (see the note in that change's tasks.md).
 
 ### 3. repair-build-exchange — not started
 

@@ -38345,6 +38345,7 @@ var Optimizer = class {
       feasible: miss.length === 0,
       unmet: miss,
       averageDamagePerHit: round(res.damage),
+      damageExact: res.damage,
       ...speed ? { throughput: speed.report(res) } : {},
       caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,

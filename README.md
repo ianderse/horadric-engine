@@ -21,6 +21,10 @@ Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editab
 
 The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support one filler type per item. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
 
+## Comparing builds
+
+Use **Compare** with at least two saved builds. Both snapshots are evaluated read-only through the ordinary inspection path; the active editor, history and saved records are never changed. Differences are shown B minus A: resistance and speed changes in percentage points, damage percentages from unrounded values. Damage deltas are withheld when the primary skill, objective, difficulty or target differ, and a failed side is explained instead of guessed. Shared assumptions temporarily apply one side's difficulty, target and objective to both evaluations; restoring saved assumptions returns to each build's own settings.
+
 ## CLI and MCP setup
 
 The bundled CLI and MCP server need Node 20 or newer and Git. They run without installing dependencies. Fetch the tables once if you skipped the planner setup.

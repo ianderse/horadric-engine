@@ -1,0 +1,105 @@
+// Pure A/B comparison model: rows, deltas and comparability rules.
+// Inputs are evaluation snapshots {draft, result, error} plus gear labels
+// resolved by the caller. No DOM, no storage, no evaluation here.
+export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"];
+const PCT_POINT_KEYS = new Set(["fireRes", "coldRes", "lightRes", "poisonRes", "fcr", "ias", "fhr", "frw", "mf"]);
+const TARGET_KEYS = ["monster", "enemyResist", "sundered", "versus"];
+
+export function assumptionsMatch(a, b) {
+  return (
+    a.skill === b.skill &&
+    a.objective === b.objective &&
+    a.difficulty === b.difficulty &&
+    TARGET_KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null))
+  );
+}
+
+export function damageComparable(a, b) {
+  // Damage deltas need the same primary, objective, difficulty and target.
+  return assumptionsMatch(a, b);
+}
+
+function num(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+function row(section, label, a, b, unit = "number") {
+  const changed = JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
+  const delta = num(a) !== null && num(b) !== null ? b - a : null;
+  return { section, label, a, b, delta, pct: null, unit, changed, comparable: true };
+}
+function pctRow(section, label, a, b) {
+  const r = row(section, label, a, b, "number");
+  if (num(a) !== null && num(b) !== null && a > 0) r.pct = ((b - a) / a) * 100;
+  r.unit = "pct";
+  return r;
+}
+function suppressed(section, label, a, b, reason) {
+  return { section, label, a, b, delta: null, pct: null, unit: "number", changed: JSON.stringify(a ?? null) !== JSON.stringify(b ?? null), comparable: false, reason };
+}
+
+function unroundedDps(side) {
+  const r = side.result, t = r?.throughput;
+  if (!r || !t) return null;
+  const damage = num(r.damageExact) ?? num(r.averageDamagePerHit);
+  if (damage === null) return null;
+  return (damage * 25 * (t.hitsPerCycle ?? 1) * (t.hitChance ?? 1)) / t.frames;
+}
+
+function gearKey(eq) {
+  if (!eq) return "empty";
+  return [eq.id, eq.base, eq.filler ?? "", JSON.stringify(eq.fillers ?? null), JSON.stringify(eq.rolls ?? null)].join("|");
+}
+
+export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}) {
+  const rows = [];
+  const comparable = damageComparable(a.draft, b.draft);
+  const label = (slot, eq) => gearLabels[slot]?.(eq) ?? (eq ? `${eq.id} · ${eq.base}` : "Empty");
+  // Identity / assumptions
+  for (const [k, name] of [["class", "Class"], ["level", "Level"], ["difficulty", "Difficulty"], ["skill", "Primary skill"], ["objective", "Objective"], ["roll", "Rolls"], ["questsDone", "Quest rewards"]])
+    rows.push(row("Assumptions", name, a.draft[k], b.draft[k], "text"));
+  for (const k of TARGET_KEYS) rows.push(row("Assumptions", k, a.draft[k] ?? null, b.draft[k] ?? null, "text"));
+  // Gear by stable slot identity (ring1 and ring2 stay distinct).
+  for (const slot of SLOTS) {
+    const ea = a.draft.equipment?.[slot], eb = b.draft.equipment?.[slot];
+    const r = row("Equipment", slot, label(slot, ea), label(slot, eb), "text");
+    r.changed = gearKey(ea) !== gearKey(eb);
+    r.exact = true;
+    rows.push(r);
+  }
+  // Skills: hard ranks and Keep minimums over the union of invested skills.
+  const skillIds = new Set([...Object.keys(a.draft.ranks ?? {}), ...Object.keys(b.draft.ranks ?? {}), ...Object.keys(a.draft.keep ?? {}), ...Object.keys(b.draft.keep ?? {})]);
+  for (const id of [...skillIds].sort()) {
+    rows.push(row("Skills", id, num(a.draft.ranks?.[id]) ?? 0, num(b.draft.ranks?.[id]) ?? 0));
+    if (a.draft.keep?.[id] !== undefined || b.draft.keep?.[id] !== undefined)
+      rows.push(row("Skills", `Keep ≥ ${id}`, num(a.draft.keep?.[id]) ?? 0, num(b.draft.keep?.[id]) ?? 0));
+  }
+  // Points
+  const spent = (d) => Object.values(d.ranks ?? {}).reduce((x, y) => x + y, 0);
+  const total = (d) => d.level - 1 + (d.questsDone ? { normal: 4, nightmare: 8, hell: 12 }[d.difficulty] ?? 0 : 0);
+  rows.push(row("Points", "Spent", spent(a.draft), spent(b.draft)));
+  rows.push(row("Points", "Total available", total(a.draft), total(b.draft)));
+  rows.push(row("Points", "Free", total(a.draft) - spent(a.draft), total(b.draft) - spent(b.draft)));
+  // Sheet
+  const sheetKeys = new Set([...Object.keys(a.result?.sheet ?? {}), ...Object.keys(b.result?.sheet ?? {})]);
+  for (const k of [...sheetKeys].sort())
+    rows.push(row("Sheet", k, num(a.result?.sheet?.[k]), num(b.result?.sheet?.[k]), PCT_POINT_KEYS.has(k) ? "pp" : "number"));
+  // Damage. Suppressed when assumptions differ or a side failed.
+  const dmgA = num(a.result?.damageExact) ?? num(a.result?.averageDamagePerHit);
+  const dmgB = num(b.result?.damageExact) ?? num(b.result?.averageDamagePerHit);
+  if (comparable && a.result && b.result) {
+    rows.push(pctRow("Damage", "Average damage per hit", dmgA, dmgB));
+    const dpsA = unroundedDps(a), dpsB = unroundedDps(b);
+    if (dpsA !== null && dpsB !== null) rows.push(pctRow("Damage", "Expected DPS", dpsA, dpsB));
+    else if (dpsA === null || dpsB === null) rows.push(suppressed("Damage", "Expected DPS", dpsA, dpsB, "DPS unavailable on one side"));
+    rows.push(row("Damage", "Frames", num(a.result.throughput?.frames), num(b.result.throughput?.frames)));
+    rows.push(row("Damage", "Next breakpoint", num(a.result.throughput?.nextBreakpoint), num(b.result.throughput?.nextBreakpoint)));
+  } else {
+    const reason = !a.result || !b.result ? "One side could not be evaluated" : "Assumptions differ: primary, objective, difficulty or target";
+    rows.push(suppressed("Damage", "Average damage per hit", dmgA, dmgB, reason));
+    rows.push(suppressed("Damage", "Expected DPS", unroundedDps(a), unroundedDps(b), reason));
+  }
+  // Feasibility
+  rows.push(row("Feasibility", "Feasible", a.result?.feasible ?? null, b.result?.feasible ?? null, "text"));
+  if ((a.result?.unmet ?? []).length || (b.result?.unmet ?? []).length)
+    rows.push(row("Feasibility", "Unmet", (a.result?.unmet ?? []).join("; ") || null, (b.result?.unmet ?? []).join("; ") || null, "text"));
+  const filtered = diffOnly ? rows.filter((r) => r.changed) : rows;
+  return { comparable, rows: filtered, errors: { a: a.error ?? null, b: b.error ?? null } };
+}

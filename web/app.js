@@ -4,6 +4,7 @@ import {
   newRecord, serializeDocument, validateDraft,
 } from "./builddoc.js";
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
+import { buildComparison } from "./compare.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(
@@ -761,6 +762,111 @@ async function showLibrary() {
     }
   };
 }
+const gearLabelFor = (slot) => (eq) => {
+  if (!eq) return "Empty";
+  const found = item(slot, eq);
+  let text = (found?.name || eq.id) + " · " + (found?.label || eq.base);
+  const fillers = eq.fillers ?? (eq.filler ? Array(found?.sockets || 1).fill(eq.filler) : []);
+  if (fillers.length) text += " · " + fillers.map((f) => (f ? cat.fillers.find((x) => x.code === f)?.name || f : "empty")).join(", ");
+  return text;
+};
+function withAssumptions(draft, source) {
+  const copy = structuredClone(draft);
+  for (const k of ["difficulty", "monster", "enemyResist", "sundered", "versus", "objective"]) {
+    if (source[k] === undefined) delete copy[k];
+    else copy[k] = structuredClone(source[k]);
+  }
+  return copy;
+}
+async function compareBuilds() {
+  const records = await lib.list();
+  if (records.length < 2) {
+    status("Save at least two builds to compare them.", true);
+    return;
+  }
+  let aId = activeRecord?.id ?? records[0].id;
+  let bId = records.find((r) => r.id !== aId)?.id ?? records[0].id;
+  let mode = "saved", diffOnly = false, serial = 0, stale = false;
+  const byId = new Map(records.map((r) => [r.id, r]));
+  const option = (r, selected) => `<option value="${esc(r.id)}" ${r.id === selected ? "selected" : ""}>${esc(displayName(r))}</option>`;
+  open(
+    "Compare builds",
+    `<div class="compare-controls">
+      <label>A<select id="cmp-a">${records.map((r) => option(r, aId)).join("")}</select></label>
+      <button id="cmp-swap">Swap</button>
+      <label>B<select id="cmp-b">${records.map((r) => option(r, bId)).join("")}</select></label>
+      <label>Assumptions<select id="cmp-mode">
+        <option value="saved">Saved assumptions</option>
+        <option value="a">Use A's difficulty, target and objective</option>
+        <option value="b">Use B's difficulty, target and objective</option>
+      </select></label>
+      <label><input type="checkbox" id="cmp-diff"> Differences only</label>
+    </div>
+    <p class="hint">Shared assumptions change both evaluations only; saved builds are untouched. Difficulty also changes quest credit. Damage deltas appear only when primary, objective, difficulty and target match.</p>
+    <p id="cmp-stale" class="bad" hidden>One source changed since this snapshot. Refresh to update.</p>
+    <p id="cmp-errors"></p>
+    <div id="cmp-body" aria-live="polite">Evaluating…</div>
+    <div class="actions sticky"><button id="cmp-refresh" hidden>Refresh</button><button class="gold" id="cmp-close">Done</button></div>`,
+  );
+  const cell = (v) => (v === null || v === undefined ? "—" : typeof v === "number" ? fmt(v) : esc(String(v)));
+  const deltaCell = (r) => {
+    if (!r.comparable || r.delta === null) return r.reason ? `<span class="bad">${esc(r.reason)}</span>` : "";
+    const sign = r.delta > 0 ? "+" : "";
+    if (r.unit === "pp") return sign + fmt(r.delta) + " pp";
+    if (r.unit === "pct") return sign + fmt(r.delta) + (r.pct !== null ? ` (${r.pct > 0 ? "+" : ""}${fmt(r.pct)}%)` : "");
+    if (r.unit === "text") return "";
+    return sign + fmt(r.delta);
+  };
+  async function evaluate() {
+    const run = ++serial;
+    const aRec = byId.get(aId), bRec = byId.get(bId);
+    if (!aRec || !bRec) return;
+    const drafts = { a: validateDraft(aRec.document.draft), b: validateDraft(bRec.document.draft) };
+    if (mode === "a") { drafts.b = withAssumptions(drafts.b, drafts.a); }
+    if (mode === "b") { drafts.a = withAssumptions(drafts.a, drafts.b); }
+    // Staleness: the stored revisions must still match the snapshots loaded.
+    const freshA = await lib.load(aId), freshB = await lib.load(bId);
+    stale = freshA?.revision !== aRec.revision || freshB?.revision !== bRec.revision;
+    $("cmp-stale").hidden = !stale;
+    $("cmp-refresh").hidden = !stale;
+    const inspectSide = async (draft) => {
+      try {
+        const answer = await post("inspect", draft);
+        return { draft, result: answer.result ?? null, error: answer.error ?? answer.conflict ?? null };
+      } catch (e) {
+        return { draft, result: null, error: e.message };
+      }
+    };
+    const [sideA, sideB] = await Promise.all([inspectSide(drafts.a), inspectSide(drafts.b)]);
+    if (run !== serial || !$("cmp-body")) return;
+    const { rows, errors } = buildComparison(sideA, sideB, {
+      diffOnly,
+      gearLabels: Object.fromEntries(slots.map((s) => [s, gearLabelFor(s)])),
+    });
+    $("cmp-errors").innerHTML =
+      (errors.a ? `<p class="bad">A (${esc(displayName(aRec))}): ${esc(errors.a)}</p>` : "") +
+      (errors.b ? `<p class="bad">B (${esc(displayName(bRec))}): ${esc(errors.b)}</p>` : "");
+    let html = "", section = "";
+    for (const r of rows) {
+      if (r.section !== section) {
+        if (section) html += "</tbody></table>";
+        section = r.section;
+        html += `<h3>${esc(section)}</h3><table><thead><tr><th>${esc(r.section === "Equipment" ? "Slot" : "Row")}</th><th>A · ${esc(displayName(aRec))}</th><th>B · ${esc(displayName(bRec))}</th><th>Δ (B − A)</th></tr></thead><tbody>`;
+      }
+      html += `<tr><th>${esc(r.label)}</th><td>${cell(r.a)}</td><td>${cell(r.b)}</td><td>${deltaCell(r)}</td></tr>`;
+    }
+    if (section) html += "</tbody></table>";
+    $("cmp-body").innerHTML = html || "<p>No differences.</p>";
+  }
+  $("cmp-a").onchange = (e) => { aId = e.target.value; void evaluate(); };
+  $("cmp-b").onchange = (e) => { bId = e.target.value; void evaluate(); };
+  $("cmp-swap").onclick = () => { [aId, bId] = [bId, aId]; $("cmp-a").value = aId; $("cmp-b").value = bId; void evaluate(); };
+  $("cmp-mode").onchange = (e) => { mode = e.target.value; void evaluate(); };
+  $("cmp-diff").onchange = (e) => { diffOnly = e.target.checked; void evaluate(); };
+  $("cmp-refresh").onclick = () => { void compareBuilds(); };
+  $("cmp-close").onclick = () => $("modal").close();
+  void evaluate();
+}
 async function init() {
   lib = new Library(indexedDBBackend());
   if ("BroadcastChannel" in window) {
@@ -818,6 +924,7 @@ $("undo").onclick = undoStep;
 $("redo").onclick = redoStep;
 $("reset").onclick = () => { void newBuild(); };
 $("builds").onclick = () => { void showLibrary(); };
+$("compare").onclick = () => { void compareBuilds(); };
 $("close").onclick = () => $("modal").close();
 $("modal").onclose = () => {
   preview = null;

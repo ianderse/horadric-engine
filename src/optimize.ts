@@ -676,7 +676,7 @@ export class Optimizer {
       ...(comparison ? { comparison } : {}),
       ...(stock ? { inventoryUsed: consumption } : {}),
       feasible: miss.length === 0, unmet: miss,
-      averageDamagePerHit: round(res.damage), ...(speed ? { throughput: speed.report(res) } : {}),
+      averageDamagePerHit: round(res.damage), damageExact: res.damage, ...(speed ? { throughput: speed.report(res) } : {}),
       caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,
       damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v![0])}-${Math.round(v![1])}`])),

@@ -5,7 +5,7 @@ import { throughput, type Timing } from "./throughput.ts";
 import { compile } from "./calc.ts";
 import { num, parseClass, type Cls, type Data, type Row } from "./data.ts";
 import { Items, type Item, type Slot, type Mod } from "./items.ts";
-import { ELEMS, Keys, Sim, toVec, type Build, type Difficulty, type Elem, type Result, type Roll, type Vec, type Weapon } from "./sim.ts";
+import { ELEMS, Keys, Sim, toVec, type Build, type DamageTrace, type Difficulty, type Elem, type Result, type Roll, type Vec, type Weapon } from "./sim.ts";
 
 export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"] as const;
 export type SlotName = (typeof SLOTS)[number];
@@ -84,9 +84,11 @@ export interface Request {
   spareStats?: Build["spare"]; questsDone?: boolean;
   /** flat extra stats from charms, jewels or buffs, by itemstatcost name */
   extraStats?: Record<string, number>;
-  seed?: number; restarts?: number;
+  seed?: number;   restarts?: number;
   /** also try every pair of swaps on the winner; slow (tens of seconds) but catches what the quick search misses */
   thorough?: boolean;
+  /** final evaluation only: attach the damage explanation trace */
+  trace?: boolean;
 }
 export interface Cand {
   fixedSockets?: number; fixedFillers?: (string | null)[]; item?: Item; name: string; vec: Vec; base?: Row; types: Set<string>; twoHanded: boolean; sockets: number; apply: number;
@@ -454,7 +456,7 @@ export class Optimizer {
       }
       return true;
     };
-    const evalState = (s: State): Result => {
+    const evalState = (s: State, trace?: DamageTrace): Result => {
       S.fill(0);
       for (const [k, v] of p.base) S[k] += v;
       let rs = 0, rd = 0, ed = 0;
@@ -479,7 +481,7 @@ export class Optimizer {
         for (const x of full.get(name) ?? []) if (g.size >= x.need) for (const [k, v] of x.vec) S[k] += v;
       }
       const w = s.c[W];
-      return sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed + ed, maxEd: w.maxEd, ethereal: w.eth } : undefined, rs, rd);
+      return sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed + ed, maxEd: w.maxEd, ethereal: w.eth } : undefined, rs, rd, trace);
     };
     const kMin = keys.id("mindamage"), kMaxd = keys.id("maxdamage"), kDmgP = keys.id("damage_percent");
     const localDmg = (k: number) => k === kMin || k === kMaxd || k === kDmgP;
@@ -723,6 +725,8 @@ export class Optimizer {
       return [sl, out];
     }));
     evalState(best);
+    const trace: DamageTrace | undefined = req.trace ? ({} as DamageTrace) : undefined;
+    if (trace) evalState(best, trace);
     const hits = this.hitInfo(p, S);
     const consumption: Consumption[] = [];
     stock?.consume(best.c, consumption, exactRuneDemand);
@@ -731,7 +735,7 @@ export class Optimizer {
       ...(comparison ? { comparison } : {}),
       ...(stock ? { inventoryUsed: consumption } : {}),
       feasible: miss.length === 0, unmet: miss,
-      averageDamagePerHit: round(res.damage), damageExact: res.damage, ...(speed ? { throughput: speed.report(res) } : {}),
+      averageDamagePerHit: round(res.damage), damageExact: res.damage, ...(trace ? { trace } : {}), ...(speed ? { throughput: speed.report(res) } : {}),
       caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,
       damageBeforeResists: Object.fromEntries(Object.entries(res.byElement).map(([k, v]) => [k, `${Math.round(v![0])}-${Math.round(v![1])}`])),

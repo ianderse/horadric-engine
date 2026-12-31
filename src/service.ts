@@ -120,6 +120,39 @@ export class Service {
       formulas: { elementalSynergy: s.EDmgSymPerCalc, physicalSynergy: s.DmgSymPerCalc }, values: calcs, caveats: this.optimizer.caveats(s),
     };
   }
+  skillDetail(clsName: string, id: string) {
+    const cls: Cls = parseClass(clsName);
+    const s = this.data.findSkill(id, cls);
+    const desc = this.data.table("skilldesc").find((r) => r.skilldesc === s.skilldesc);
+    const clean = (raw: string | undefined) => (raw ?? "").split("\n").map((l) => l.replace(/ÿc./g, "").trimEnd()).filter(Boolean).join("\n");
+    const long = clean(this.data.strings.get(desc?.["str long"] ?? ""));
+    const short = clean(this.data.strings.get(desc?.["str short"] ?? ""));
+    const description = long || short || null;
+    const b: Build = { cls, level: 99, difficulty: "normal", points: new Map(), questsDone: true, questTiers: 1, spare: "vitality", enemyRes: {}, sundered: false };
+    const sim = new Sim(this.data, b, new Keys(), s);
+    const unmodeled = new Set<string>();
+    for (const f of [s.DmgSymPerCalc, s.EDmgSymPerCalc, s.ELenSymPerCalc]) {
+      for (const m of (f ?? "").matchAll(/skill\('([^']+)'\.(\w+)\)/g)) {
+        if (m[2] !== "blvl" && m[2] !== "lvl" && !/^clc\d$/.test(m[2])) unmodeled.add(m[1]);
+      }
+    }
+    const incoming: string[] = [];
+    for (const other of this.data.skills.values()) {
+      if (other.charclass !== cls || other.skill === s.skill) continue;
+      const otherSim = new Sim(this.data, b, new Keys(), other);
+      if (otherSim.synergies().includes(s.skill!)) incoming.push(other.skill!);
+    }
+    return {
+      id: s.skill!, name: this.data.skillName(s), class: CLASS_NAMES[cls],
+      tree: this.data.tabName(this.data.skillTab(s)),
+      description, descriptionAvailable: !!description,
+      unlock: num(s.reqlevel, 1), max: num(s.maxlvl, 20),
+      prerequisites: [s.reqskill1, s.reqskill2, s.reqskill3].filter(Boolean).map((n) => this.data.skill(n)!.skill!),
+      element: s.EType ?? "physical", passive: s.passive === "1",
+      synergies: sim.synergies(), incoming,
+      unmodeled: [...unmodeled], caveats: this.optimizer.caveats(s),
+    };
+  }
   skills(clsName: string) {
     const cls = parseClass(clsName), by: Record<string, string[]> = {};
     for (const s of this.data.skills.values()) if (s.charclass === cls) (by[this.data.tabName(this.data.skillTab(s))] ??= []).push(`${this.data.skillName(s)} (level ${s.reqlevel ?? 1})`);

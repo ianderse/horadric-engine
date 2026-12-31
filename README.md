@@ -21,6 +21,10 @@ Open [127.0.0.1:4180](http://127.0.0.1:4180/). The planner starts with an editab
 
 The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support an independent filler per socket. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
 
+## Skill details
+
+The skill editor shows the table description, unlock and rank limits, hard and effective ranks, prerequisite and synergy links in both directions, and a side-effect-free **Preview +1 point** that measures the current primary against a copy with one extra hard rank. The sheet shows a damage breakdown by element — pre-resistance ranges, resistance before and after pierce, critical expectation and flock multiplicity — reconciled to the displayed total. Descriptions and synergy percentages come only from the mod tables and the engine's modeled formulas; unmodeled references are flagged, not guessed. All fixtures are table-based estimates at mod revision `f47a440`, not in-game observations.
+
 ## Item details
 
 Open **Details** from a slot picker to inspect an item: requirements, every property with its roll range, socket sources and set thresholds. Variable properties can be rolled per copy (for example, two Rings of Engagement with different life), and each native socket can hold its own filler or stay empty. Fixed values — damage ranges, procs, level-scaled effects and runeword recipes — stay read-only. Exact rolls and fillers persist in saves, export, Undo and locked optimization replay; in inventory mode, socket runes draw from the same pool as crafted runewords.

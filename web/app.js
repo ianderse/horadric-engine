@@ -284,6 +284,60 @@ function tree(keepEditor = false) {
     cells.join("");
   if (!keepEditor) editor();
 }
+const detailCache = new Map();
+async function skillDetails() {
+  const key = d.class + ":" + selected;
+  const host = $("skill-detail");
+  if (!host) return;
+  let detail = detailCache.get(key);
+  if (!detail) {
+    try {
+      detail = await post("skill-detail", { class: d.class, skill: selected });
+      detailCache.set(key, detail);
+    } catch (e) {
+      host.innerHTML = `<p class="bad">${esc(e.message)}</p>`;
+      return;
+    }
+  }
+  if (host.id !== "skill-detail" || selected !== detail.id) return;
+  const hard = d.ranks[detail.id] || 0;
+  const effective = result?.effectiveSkills[detail.id];
+  const link = (id, note) => `<button data-jump="${esc(id)}">${esc(showName(id))} <small>(${hardOf(id)} hard · ${note})</small></button>`;
+  const hardOf = (id) => d.ranks[id] || 0;
+  host.innerHTML =
+    `${detail.description
+      ? `<p class="skill-desc">${esc(detail.description)}</p>`
+      : `<p class="hint">No description available for this skill.</p>`}
+    <p>Hard ${hard} · Effective ${effective ?? "—"}${effective > hard ? ` (+${effective - hard} bonus)` : ""} · Unlocks at level ${detail.unlock} · Max ${detail.max}</p>
+    ${detail.synergies.length ? `<p>Benefits from: ${detail.synergies.map((id) => link(id, "feeds this skill")).join(" · ")}</p>` : ""}
+    ${detail.incoming.length ? `<p>Benefits: ${detail.incoming.map((id) => link(id, "this skill feeds it")).join(" · ")}</p>` : ""}
+    ${detail.unmodeled.length ? `<p class="hint">Some formula references are not fully modeled: ${detail.unmodeled.map(showName).join(", ")}. No percentage is claimed for those.</p>` : ""}
+    ${detail.caveats.length ? `<p class="hint">${esc(detail.caveats.join(" "))}</p>` : ""}
+    <div class="actions"><button id="preview-point">Preview +1 point</button></div>
+    <p id="preview-result" aria-live="polite"></p>`;
+  $("preview-point").onclick = () => void previewPoint(detail.id);
+}
+let previewSerial = 0;
+async function previewPoint(id) {
+  const run = ++previewSerial, el = $("preview-result");
+  try {
+    const a = await post("skill-preview", { ...d, previewSkill: id });
+    if (run !== previewSerial || !el.isConnected) return;
+    if (a.blocker) { el.textContent = a.blocker; return; }
+    if (a.beforeError) { el.textContent = "Current draft cannot be evaluated: " + a.beforeError; return; }
+    if (a.afterError) { el.textContent = "Preview cannot be evaluated: " + a.afterError; return; }
+    const sign = (n) => (n > 0 ? "+" : "") + fmt(n);
+    const dps = a.after?.throughput?.expectedDps ?? null;
+    const beforeDps = a.before?.throughput?.expectedDps ?? null;
+    el.textContent =
+      `Primary ${showName(d.skill)}: ${fmt(a.before.damageExact ?? a.before.averageDamagePerHit)} → ${fmt(a.after.damageExact ?? a.after.averageDamagePerHit)} per hit` +
+      (a.delta ? ` (${sign(a.delta.perHit)}${a.delta.pct !== null ? `, ${sign(a.delta.pct)}%` : ""})` : "") +
+      (dps !== null && beforeDps !== null ? ` · DPS ${fmt(beforeDps)} → ${fmt(dps)}` : "") +
+      ` · Free points ${a.freeBefore} → ${a.freeAfter}. No points were spent.`;
+  } catch (e) {
+    if (run === previewSerial && el.isConnected) el.textContent = e.message;
+  }
+}
 function editor() {
   const s = skill(selected);
   if (!s) return;
@@ -294,7 +348,9 @@ function editor() {
   $("editor").innerHTML =
     `<div class="line"><strong>${esc(s.name)}</strong><span>Level ${s.unlock} · Max ${s.max}<span id="bonus">${effective > hard ? " · +" + (effective - hard) + " bonus" : ""}</span></span></div>
   <div class="editrow">${input("rank", "Hard points", hard)}${input("keep", "Keep at least", d.keep[selected])}<button id="make" ${selected === d.skill ? "disabled" : ""}>${selected === d.skill ? "★ Primary" : "Make primary"}</button></div>
-  <div class="prereqs">${s.requires.length ? "Requires " + s.requires.map((id) => `<button data-jump="${esc(id)}" class="${d.ranks[id] ? "" : "bad"}">${esc(showName(id))}</button>`).join(" · ") : "No prerequisites"}${s.unlock > d.level ? " · Unlocks at level " + s.unlock : ""}</div>`;
+  <div class="prereqs">${s.requires.length ? "Requires " + s.requires.map((id) => `<button data-jump="${esc(id)}" class="${d.ranks[id] ? "" : "bad"}">${esc(showName(id))}</button>`).join(" · ") : "No prerequisites"}${s.unlock > d.level ? " · Unlocks at level " + s.unlock : ""}</div>
+  <div id="skill-detail"></div>`;
+  void skillDetails();
 }
 const groups = [
   ["Attributes", "strength", "dexterity", "vitality", "energy"],
@@ -325,6 +381,13 @@ function sheet() {
     `<div class="readout"><small>${d.objective === "hit" ? "Average damage per hit" : "Expected DPS"}</small><strong>${fmt(value(result))}</strong><span>${esc(showName(d.skill))} ${result ? " · Rank " + result.skillLevel : ""}</span></div>` +
     (result?.throughput
       ? `<p>${result.throughput.frames} frames · Next threshold ${result.throughput.nextBreakpoint ?? "—"}%<br>${esc(result.throughput.source)}</p>`
+      : "") +
+    (result?.trace
+      ? `<h3>Damage breakdown</h3>
+      <table><thead><tr><th>Element</th><th>Range</th><th>Resistance</th><th>Expected</th></tr></thead><tbody>
+      ${Object.entries(result.trace.elements).map(([e, t]) => `<tr><th>${esc(e)}</th><td>${fmt(t.min)}–${fmt(t.max)}</td><td>${fmt(t.resBefore)} → ${fmt(t.resAfter)}${t.pierce ? ` (pierce ${fmt(t.pierce)})` : ""}${t.immune ? " · immune" : ""}</td><td>${fmt(t.expected)}</td></tr>`).join("")}
+      </tbody></table>
+      <p class="hint">${result.trace.synergyPhysical ? `Physical synergy ×${fmt(result.trace.synergyPhysical)} · ` : ""}${result.trace.synergyElemental ? `Elemental synergy ×${fmt(result.trace.synergyElemental)} · ` : ""}${result.trace.mastery.fire || result.trace.mastery.cold || result.trace.mastery.ltng ? `Mastery: ${Object.entries(result.trace.mastery).map(([e, v]) => `${esc(e)} ×${fmt(v)}`).join(", ")} · ` : ""}${result.trace.crit ? `Critical expectation +${Math.round(result.trace.crit * 100)}% on physical · ` : ""}${result.trace.flock ? `Raven flock ×${result.trace.flock.count} · ` : ""}Reconciles to ${fmt(result.trace.total)} per hit.</p>`
       : "") +
     groups
       .map(
@@ -416,6 +479,7 @@ async function refresh(reload = false, pointsOnly = false) {
       const msg = [...new Set([conflict, manualError, ...(result?.unmet || [])].filter(Boolean))].join(" · ");
       if (!search) status(msg, !!msg);
       sheet();
+      if ($("skill-detail")) void skillDetails();
       if (skill(selected)) {
         const n = (result?.effectiveSkills[selected] || 0) - (d.ranks[selected] || 0);
         $("bonus").textContent = n > 0 ? " · +" + n + " bonus" : "";

@@ -37383,7 +37383,7 @@ var Sim = class {
   frames(s, l) {
     return num(s.ELen) + clamp(l - 1, 0, 7) * num(s.ELevLen1) + clamp(l - 8, 0, 8) * num(s.ELevLen2) + Math.max(l - 16, 0) * num(s.ELevLen3);
   }
-  run(S0, w, reqStr, reqDex) {
+  run(S0, w, reqStr, reqDex, trace) {
     const S = S0, b = this.b, ch = this.char, g = (s2) => S[this.k(s2)] ?? 0;
     const pts = (b.level - 1) * num(ch.StatPerLevel) + 5 * b.questTiers;
     const need = (req, base, gear, pct2) => Math.max(0, Math.ceil(req / (1 + pct2 / 100) - num(base) - gear));
@@ -37461,22 +37461,49 @@ var Sim = class {
       }
     }
     const flock = s.skill === "Raven" && l > 0 ? { count: compile2(s.petmax)(c), hits: compile2(s.calc3)(c), pierce: compile2(s.passivecalc4)(c) } : void 0;
+    if (trace) {
+      trace.skillLevel = l;
+      trace.crit = crit;
+      trace.mastery = {};
+      if (l > 0) {
+        trace.synergyPhysical = 1 + compile2(s.DmgSymPerCalc)(c) / 100;
+        trace.synergyElemental = 1 + compile2(s.EDmgSymPerCalc)(c) / 100;
+        for (const e of ELEMS) if (by[e]) trace.mastery[e] = 1 + get(MASTERY[e]) / 100;
+      }
+      if (this.isWeapon && w) {
+        const B = w.base;
+        const thrown = B.minmisdam && [s.itypea1, s.itypea2].some((t) => t && ["thro", "jave", "ajav", "tkni", "taxe"].includes(t));
+        const vs = b.versus === "demon" ? get("item_demondamage_percent") : b.versus === "undead" ? get("item_undeaddamage_percent") : 0;
+        trace.weaponDamagePct = get("damage_percent") + get("damagepercent") + get("passive_mastery_melee_dmg") + (thrown ? get("passive_mastery_throw_dmg") : 0) + vs + (str * num(B.StrBonus) + dex * num(B.DexBonus)) / 100 + compile2(labelled(s, DMG_PCT))(c);
+        trace.flatDamage = compile2(labelled(s, FLAT))(c);
+      }
+      trace.elements = {};
+      if (flock) trace.flock = flock;
+    }
     let damage = 0;
     for (const e of ELEMS) {
       const r = by[e];
       if (!r) continue;
       let res2 = b.enemyRes[e] ?? 0;
+      const resBefore = res2;
       const aura = e === "fire" || e === "cold" || e === "ltng" ? curse : 0;
       if (res2 >= 100) {
         if (!b.sundered) res2 = Math.max(res2 - aura / 5, 0);
         else res2 = 95;
-        if (res2 >= 100) continue;
+        if (res2 >= 100) {
+          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce: 0, critFactor: 1, expected: 0, immune: true };
+          continue;
+        }
       }
       const pierce = flock ? e === "phys" ? flock.pierce : 0 : get(PIERCE[e]);
       res2 = Math.max(-100, res2 - aura - pierce);
-      damage += (r[0] + r[1]) / 2 * (1 - res2 / 100) * (e === "phys" ? 1 + crit : 1);
+      const critFactor = e === "phys" ? 1 + crit : 1;
+      const expected = (r[0] + r[1]) / 2 * (1 - res2 / 100) * critFactor;
+      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce, critFactor, expected };
+      damage += expected;
     }
     if (flock) damage *= flock.count;
+    if (trace) trace.total = damage;
     const life = (num(ch.hpadd) + num(ch.vit) + (b.level - 1) * num(ch.LifePerLevel) / 4 + (vit - num(ch.vit)) * num(ch.LifePerVitality) / 4 + get("maxhp") + 20 * b.questTiers) * (1 + get("item_maxhp_percent") / 100);
     const mana = (num(ch.int) + (b.level - 1) * num(ch.ManaPerLevel) / 4 + (ene - num(ch.int)) * num(ch.ManaPerMagic) / 4 + get("maxmana")) * (1 + get("item_maxmana_percent") / 100);
     const res = (n) => Math.min(get(n) + this.penalty + 10 * b.questTiers, Math.min(95, 75 + get("max" + n)));
@@ -37970,7 +37997,7 @@ var Optimizer = class {
       }
       return true;
     };
-    const evalState = (s) => {
+    const evalState = (s, trace2) => {
       S.fill(0);
       for (const [k, v] of p.base) S[k] += v;
       let rs = 0, rd = 0, ed = 0;
@@ -38000,7 +38027,7 @@ var Optimizer = class {
         for (const x of full.get(name) ?? []) if (g.size >= x.need) for (const [k, v] of x.vec) S[k] += v;
       }
       const w = s.c[W];
-      return sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed + ed, maxEd: w.maxEd, ethereal: w.eth } : void 0, rs, rd);
+      return sim.run(S, w.base ? { base: w.base, types: w.types, twoHanded: w.twoHanded, ed: w.ed + ed, maxEd: w.maxEd, ethereal: w.eth } : void 0, rs, rd, trace2);
     };
     const kMin = keys.id("mindamage"), kMaxd = keys.id("maxdamage"), kDmgP = keys.id("damage_percent");
     const localDmg = (k) => k === kMin || k === kMaxd || k === kDmgP;
@@ -38386,6 +38413,8 @@ var Optimizer = class {
       return [sl, out];
     }));
     evalState(best);
+    const trace = req.trace ? {} : void 0;
+    if (trace) evalState(best, trace);
     const hits = this.hitInfo(p, S);
     const consumption = [];
     stock?.consume(best.c, consumption, exactRuneDemand);
@@ -38397,6 +38426,7 @@ var Optimizer = class {
       unmet: miss,
       averageDamagePerHit: round(res.damage),
       damageExact: res.damage,
+      ...trace ? { trace } : {},
       ...speed ? { throughput: speed.report(res) } : {},
       caveats: speed ? ["Continuous cycles at 25 frames/s. Check timing, target hits and hit chance.", ...this.caveats(p.skill).slice(1)] : this.caveats(p.skill),
       enemyResists: b.enemyRes,
@@ -38916,6 +38946,46 @@ var Service = class {
       synergies: sim.synergies().map((n) => this.data.skillName(this.data.skill(n))),
       formulas: { elementalSynergy: s.EDmgSymPerCalc, physicalSynergy: s.DmgSymPerCalc },
       values: calcs,
+      caveats: this.optimizer.caveats(s)
+    };
+  }
+  skillDetail(clsName, id) {
+    const cls = parseClass(clsName);
+    const s = this.data.findSkill(id, cls);
+    const desc = this.data.table("skilldesc").find((r) => r.skilldesc === s.skilldesc);
+    const clean = (raw) => (raw ?? "").split("\n").map((l) => l.replace(/ÿc./g, "").trimEnd()).filter(Boolean).join("\n");
+    const long = clean(this.data.strings.get(desc?.["str long"] ?? ""));
+    const short = clean(this.data.strings.get(desc?.["str short"] ?? ""));
+    const description = long || short || null;
+    const b = { cls, level: 99, difficulty: "normal", points: /* @__PURE__ */ new Map(), questsDone: true, questTiers: 1, spare: "vitality", enemyRes: {}, sundered: false };
+    const sim = new Sim(this.data, b, new Keys(), s);
+    const unmodeled = /* @__PURE__ */ new Set();
+    for (const f of [s.DmgSymPerCalc, s.EDmgSymPerCalc, s.ELenSymPerCalc]) {
+      for (const m of (f ?? "").matchAll(/skill\('([^']+)'\.(\w+)\)/g)) {
+        if (m[2] !== "blvl" && m[2] !== "lvl" && !/^clc\d$/.test(m[2])) unmodeled.add(m[1]);
+      }
+    }
+    const incoming = [];
+    for (const other of this.data.skills.values()) {
+      if (other.charclass !== cls || other.skill === s.skill) continue;
+      const otherSim = new Sim(this.data, b, new Keys(), other);
+      if (otherSim.synergies().includes(s.skill)) incoming.push(other.skill);
+    }
+    return {
+      id: s.skill,
+      name: this.data.skillName(s),
+      class: CLASS_NAMES[cls],
+      tree: this.data.tabName(this.data.skillTab(s)),
+      description,
+      descriptionAvailable: !!description,
+      unlock: num(s.reqlevel, 1),
+      max: num(s.maxlvl, 20),
+      prerequisites: [s.reqskill1, s.reqskill2, s.reqskill3].filter(Boolean).map((n) => this.data.skill(n).skill),
+      element: s.EType ?? "physical",
+      passive: s.passive === "1",
+      synergies: sim.synergies(),
+      incoming,
+      unmodeled: [...unmodeled],
       caveats: this.optimizer.caveats(s)
     };
   }

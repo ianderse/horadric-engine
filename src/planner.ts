@@ -4,6 +4,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { z } from "zod";
 import { Service } from "./service.ts";
 import { catalog } from "./catalog.ts";
+import { num, parseClass } from "./data.ts";
 import { SLOTS, type Request, type Equipment } from "./optimize.ts";
 
 const name = z.string().trim().min(1).max(150);
@@ -57,7 +58,7 @@ type Draft = z.infer<typeof draft>;
 const service = new Service();
 function inspect(input: Draft) {
   const { equipment, ranks, locks, keep, ...settings } = input;
-  const request: Request = { ...settings, exactGear: equipment, skillPoints: ranks };
+  const request: Request = { ...settings, exactGear: equipment, skillPoints: ranks, trace: true };
   try {
     return { result: service.evaluate(request) };
   } catch (e) {
@@ -156,6 +157,43 @@ if (!isMainThread) {
         if (raw.length > 65536) return send({ error: "Draft too large" }, 413);
       }
       const data = JSON.parse(raw);
+      if (path === "/skill-detail") {
+        const q = z.object({ class: name, skill: name }).parse(data);
+        return send(service.skillDetail(q.class, q.skill));
+      }
+      if (path === "/skill-preview") {
+        const { previewSkill, ...draftInput } = data;
+        const input = draft.parse(draftInput);
+        const skillRow = service.data.findSkill(previewSkill, parseClass(input.class));
+        const cap = Math.max(0, Math.min(num(skillRow.maxlvl, 20), input.level - num(skillRow.reqlevel, 1) + 1));
+        const spent = Object.values(input.ranks).reduce((a, b) => a + b, 0);
+        const total = input.level - 1 + (input.questsDone ? { normal: 4, nightmare: 8, hell: 12 }[input.difficulty] : 0);
+        const hard = input.ranks[skillRow.skill!] ?? 0;
+        const missingPrereq = [skillRow.reqskill1, skillRow.reqskill2, skillRow.reqskill3].filter(Boolean)
+          .find((n) => !(input.ranks[service.data.skill(n)!.skill!] ?? 0));
+        const blocker = !input.skill
+          ? "Choose a primary skill first."
+          : num(skillRow.reqlevel, 1) > input.level
+            ? `${service.data.skillName(skillRow)} unlocks at level ${skillRow.reqlevel}.`
+            : hard >= cap
+              ? `${service.data.skillName(skillRow)} is capped at ${cap} hard points at level ${input.level}.`
+              : missingPrereq
+                ? `${service.data.skillName(skillRow)} requires a hard point in ${service.data.skillName(service.data.skill(missingPrereq)!)}.`
+                : spent >= total
+                  ? "No skill points remain."
+                  : undefined;
+        if (blocker) return send({ blocker, freeBefore: total - spent, freeAfter: total - spent });
+        const next = { ...input, ranks: { ...input.ranks, [skillRow.skill!]: hard + 1 } };
+        const before = inspect(input), after = inspect(next);
+        const delta = (r: typeof before.result) => r?.damageExact ?? r?.averageDamagePerHit ?? null;
+        const bDmg = delta(before.result), aDmg = delta(after.result);
+        return send({
+          skill: skillRow.skill!, freeBefore: total - spent, freeAfter: total - spent - 1,
+          before: before.result, after: after.result,
+          beforeError: before.error ?? null, afterError: after.error ?? null,
+          delta: bDmg !== null && aDmg !== null ? { perHit: aDmg - bDmg, pct: bDmg > 0 ? ((aDmg - bDmg) / bDmg) * 100 : null } : null,
+        });
+      }
       if (path === "/item-detail") {
         const q = z.object({
           id: name, base: name, slot: name.optional(),

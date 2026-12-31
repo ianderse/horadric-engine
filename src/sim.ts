@@ -83,6 +83,20 @@ export interface Result {
   crit: number; statPoints: { strength: number; dexterity: number; spare: number; short: number };
   sheet: Record<string, number>;
 }
+/** Final-evaluation explanation only; never used by search scoring. */
+export interface TraceElement {
+  min: number; max: number; average: number;
+  resBefore: number; resAfter: number; pierce: number; critFactor: number;
+  expected: number; immune?: boolean;
+}
+export interface DamageTrace {
+  skillLevel: number; crit: number;
+  synergyPhysical?: number; synergyElemental?: number; mastery: Partial<Record<Elem, number>>;
+  weaponDamagePct?: number; flatDamage?: number;
+  elements: Partial<Record<Elem, TraceElement>>;
+  flock?: { count: number; hits: number; pierce: number };
+  total: number;
+}
 const TOK = new Map<string, string>();
 const classify = (t: string): string =>
   /^ln\d\d$/.test(t) ? "ln" : /^dm\d\d$/.test(t) ? "dm" : /^(par\d|pa\d\d)$/.test(t) ? "par" : /^(clc|ast|pst)\d$/.test(t) ? t.slice(0, 3)
@@ -170,7 +184,7 @@ export class Sim {
   private lastSpare = 0;
   private frames(s: Row, l: number) { return num(s.ELen) + clamp(l - 1, 0, 7) * num(s.ELevLen1) + clamp(l - 8, 0, 8) * num(s.ELevLen2) + Math.max(l - 16, 0) * num(s.ELevLen3); }
 
-  run(S0: Float64Array, w: Weapon | undefined, reqStr: number, reqDex: number): Result {
+  run(S0: Float64Array, w: Weapon | undefined, reqStr: number, reqDex: number, trace?: DamageTrace): Result {
     const S = S0, b = this.b, ch = this.char, g = (s: string) => S[this.k(s)] ?? 0;
     // Attributes first: spend just enough on requirements, the rest goes to the chosen stat.
     const pts = (b.level - 1) * num(ch.StatPerLevel) + 5 * b.questTiers;
@@ -249,23 +263,49 @@ export class Sim {
       }
     }
     const flock = s.skill === "Raven" && l > 0 ? { count: compile(s.petmax)(c), hits: compile(s.calc3)(c), pierce: compile(s.passivecalc4)(c) } : undefined;
+    if (trace) {
+      trace.skillLevel = l; trace.crit = crit; trace.mastery = {};
+      if (l > 0) {
+        trace.synergyPhysical = 1 + compile(s.DmgSymPerCalc)(c) / 100;
+        trace.synergyElemental = 1 + compile(s.EDmgSymPerCalc)(c) / 100;
+        for (const e of ELEMS) if (by[e]) trace.mastery[e] = 1 + get(MASTERY[e]) / 100;
+      }
+      if (this.isWeapon && w) {
+        const B = w.base;
+        const thrown = B.minmisdam && [s.itypea1, s.itypea2].some((t) => t && ["thro", "jave", "ajav", "tkni", "taxe"].includes(t));
+        const vs = b.versus === "demon" ? get("item_demondamage_percent") : b.versus === "undead" ? get("item_undeaddamage_percent") : 0;
+        trace.weaponDamagePct = get("damage_percent") + get("damagepercent") + get("passive_mastery_melee_dmg") + (thrown ? get("passive_mastery_throw_dmg") : 0) + vs
+          + (str * num(B.StrBonus) + dex * num(B.DexBonus)) / 100 + compile(labelled(s, DMG_PCT))(c);
+        trace.flatDamage = compile(labelled(s, FLAT))(c);
+      }
+      trace.elements = {};
+      if (flock) trace.flock = flock;
+    }
     let damage = 0;
     for (const e of ELEMS) {
       const r = by[e];
       if (!r) continue;
       let res = b.enemyRes[e] ?? 0;
+      const resBefore = res;
       const aura = e === "fire" || e === "cold" || e === "ltng" ? curse : 0;
       if (res >= 100) {
         if (!b.sundered) res = Math.max(res - aura / 5, 0); else res = 95;
-        if (res >= 100) continue; // immune: gear pierce does nothing
+        if (res >= 100) { // immune: gear pierce does nothing
+          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce: 0, critFactor: 1, expected: 0, immune: true };
+          continue;
+        }
       }
       // Ravens carry their own pierce from the skill row, not the druid's gear.
       const pierce = flock ? (e === "phys" ? flock.pierce : 0) : get(PIERCE[e]);
       res = Math.max(-100, res - aura - pierce);
-      damage += ((r[0] + r[1]) / 2) * (1 - res / 100) * (e === "phys" ? 1 + crit : 1);
+      const critFactor = e === "phys" ? 1 + crit : 1;
+      const expected = ((r[0] + r[1]) / 2) * (1 - res / 100) * critFactor;
+      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce, critFactor, expected };
+      damage += expected;
     }
 
     if (flock) damage *= flock.count;
+    if (trace) trace.total = damage;
     const life = (num(ch.hpadd) + num(ch.vit) + ((b.level - 1) * num(ch.LifePerLevel)) / 4 + ((vit - num(ch.vit)) * num(ch.LifePerVitality)) / 4 + get("maxhp") + 20 * b.questTiers) * (1 + get("item_maxhp_percent") / 100);
     const mana = (num(ch.int) + ((b.level - 1) * num(ch.ManaPerLevel)) / 4 + ((ene - num(ch.int)) * num(ch.ManaPerMagic)) / 4 + get("maxmana")) * (1 + get("item_maxmana_percent") / 100);
     const res = (n: string) => Math.min(get(n) + this.penalty + 10 * b.questTiers, Math.min(95, 75 + get("max" + n)));

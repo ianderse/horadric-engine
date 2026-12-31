@@ -246,6 +246,7 @@ h2 small {
   font-size: 10px;
   color: var(--gold);
 }
+.skill-desc { white-space: pre-line; margin: 0.4rem 0; }
 .hint,
 .prereqs {
   font-size: 12px;

@@ -176,7 +176,7 @@ export class Service {
     return by;
   }
   optimize(req: Request) { return this.optimizer.optimize(req); }
-  upgradesExact(req: Request & { exactGear: Equipment; skillPoints: Record<string, number>; locks?: SlotName[]; upgradeOptions?: UpgradeOptions & { source?: "owned" | "catalog" | "all" } }) {
+  upgradesExact(req: Request & { exactGear: Equipment; skillPoints: Record<string, number>; locks?: SlotName[]; upgradeOptions?: UpgradeOptions & { source?: "owned" | "craft" | "catalog" | "all" } }) {
     return this.optimizer.upgradesExact(req);
   }
   upgrades(req: Request & UpgradeOptions & { gear: Partial<Record<SlotName, string>> }) {
@@ -199,6 +199,7 @@ export class Service {
    *  of the precedence: monster/average base, then `all`, then per-element. */
   targetPreview(target: { kind: "average" | "monster"; id?: string; difficulty?: Difficulty; enemyResist?: Partial<Record<string, number>>; versus?: "demon" | "undead"; sundered?: boolean }, difficulty: Difficulty) {
     const diff = target.difficulty ?? difficulty;
+    if (target.kind === "monster" && !target.id) throw new Error("Monster target requires an id.");
     const base = target.kind === "monster" && target.id
       ? this.optimizer.monsterResistsById(target.id, diff)
       : { id: undefined, name: "Average enemy", resists: this.optimizer.typicalResists(diff) };

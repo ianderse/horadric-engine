@@ -41,7 +41,7 @@ test("planner isolates local requests and verifies previews before acceptance", 
   assert.equal(manual.reservation.reserved, 7);
   assert.equal(manual.result.skillPoints["Fire Ball"], 5);
   const preview = await (await running).json();
-  assert.equal(preview.status, "ready");
+  assert.equal(preview.status, "ready", preview.error);
   assert.equal(preview.next.ranks.Teleport, 1);
   assert.deepEqual(preview.next.equipment.gloves, input.equipment.gloves);
   assert.deepEqual((await (await call("/inspect", preview.next)).json()).result, preview.result);
@@ -51,4 +51,32 @@ test("planner isolates local requests and verifies previews before acceptance", 
   ).json();
   assert.equal(unmet.status, "unmet");
   assert.match(unmet.result.unmet.join(), /life/);
+
+  const inspect = async (changes: Record<string, unknown>) =>
+    (await call("/inspect", { ...input, ...changes })).json();
+  const target = { kind: "average", difficulty: "hell" };
+  const clean = await inspect({});
+  const nested = await inspect({ target, enemyResist: { all: 90 }, monster: "unknown" });
+  assert.equal(nested.target.difficulty, "normal");
+  assert.equal(nested.result.damageExact, clean.result.damageExact);
+  assert.ok((await inspect({ ownership: "private" })).error);
+  assert.equal((await inspect({ ownership: "unrestricted", inventory: {} })).result.damageExact, clean.result.damageExact);
+  const timing = { stat: "ias", breakpoints: [{ minimum: 0, frames: 9 }],
+    context: { class: "Sorceress", skill: "Fire Ball", weapon: "empty", offhand: "empty" } };
+  assert.equal((await inspect({ timing, objective: "dps" })).result.throughput.frames, 9);
+  const stale = { ...timing, context: { ...timing.context, weapon: "old" } };
+  assert.match((await inspect({ timing: stale, objective: "dps" })).error, /different weapon/);
+  assert.equal((await inspect({ timing: stale })).result.damageExact, clean.result.damageExact);
+
+  const stash = { copies: [{ id: "glove", name: "Magefist", kind: "item", base: "tgl" }] };
+  const owned = { ...input, ownership: "stash", stash, stashRevision: 8,
+    equipment: { gloves: { ...input.equipment.gloves, copyId: "glove" } } };
+  assert.equal((await call("/validate-stash", stash)).status, 200);
+  assert.equal((await call("/validate-stash", { copies: [{ ...stash.copies[0], base: "rin" }] })).status, 400);
+  const applied = await (await call("/optimize", owned)).json();
+  assert.equal(applied.status, "ready", applied.error);
+  assert.equal(applied.stashRevision, 8);
+  assert.equal(applied.next.equipment.gloves.copyId, "glove");
+  assert.ok(!("stash" in applied.next) && !("stashRevision" in applied.next));
+  assert.deepEqual((await inspect({ ...applied.next, stash })).result, applied.result);
 });

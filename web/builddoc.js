@@ -48,19 +48,30 @@ function validateTiming(v) {
   if (!isObj(v)) fail("timing must be an object.");
   for (const k of Object.keys(v)) if (!TIMING_KEYS.has(k)) fail(`Unknown timing field "${k}".`);
   enumOf(v.stat, ["ias", "fcr"], "timing.stat");
-  if (!Array.isArray(v.breakpoints) || v.breakpoints.length > 100) fail("timing.breakpoints must be an array of at most 100 entries.");
-  for (const bp of v.breakpoints) {
-    if (!isObj(bp) || !Number.isFinite(bp.minimum) || !Number.isFinite(bp.frames)) fail("timing.breakpoints entries need numeric minimum and frames.");
-  }
+  validateBreakpointRows(v.breakpoints, "timing.breakpoints");
   for (const k of ["hitsPerCycle", "hitChance"])
     if (v[k] !== undefined && !Number.isFinite(v[k])) fail(`timing.${k} must be a finite number.`);
-  if (v.source !== undefined && typeof v.source !== "string") fail("timing.source must be a string.");
+  if (v.hitChance !== undefined && !(v.hitChance > 0 && v.hitChance <= 1)) fail("timing.hitChance must be above zero and at most one.");
+  if (v.hitsPerCycle !== undefined && v.hitsPerCycle <= 0) fail("timing.hitsPerCycle must be positive.");
+  if (v.source !== undefined && (typeof v.source !== "string" || v.source.length > 150)) fail("timing.source must be a string of at most 150 characters.");
   if (v.context !== undefined) {
     if (!isObj(v.context)) fail("timing.context must be an object.");
-    for (const k of Object.keys(v.context)) if (!["weapon", "offhand"].includes(k)) fail(`Unknown timing.context field "${k}".`);
+    for (const k of Object.keys(v.context)) if (!["class", "skill", "weapon", "offhand"].includes(k)) fail(`Unknown timing.context field "${k}".`);
     for (const [k, x] of Object.entries(v.context)) if (typeof x !== "string" || !x) fail(`timing.context.${k} must be a non-empty string.`);
   }
   return structuredClone(v);
+}
+
+function validateBreakpointRows(rows, path) {
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 100)
+    fail(`${path} must contain 1 to 100 entries.`);
+  if (rows[0]?.minimum !== 0) fail(`${path} must start at zero.`);
+  for (const [i, bp] of rows.entries()) {
+    if (!isObj(bp) || !Number.isSafeInteger(bp.minimum) || !Number.isSafeInteger(bp.frames) || bp.frames < 1)
+      fail(`${path} entries need integer minimums and positive integer frames.`);
+    if (i && (bp.minimum <= rows[i - 1].minimum || bp.frames >= rows[i - 1].frames))
+      fail(`${path} minimums must increase and frames must decrease.`);
+  }
 }
 
 function validateInventory(v) {
@@ -183,8 +194,7 @@ function validateTarget(v) {
 function validateRecovery(v) {
   if (!isObj(v)) fail("recovery must be an object.");
   for (const k of Object.keys(v)) if (!["breakpoints", "source"].includes(k)) fail(`Unknown recovery field "${k}".`);
-  if (!Array.isArray(v.breakpoints) || v.breakpoints.length > 100) fail("recovery.breakpoints must be an array of at most 100 entries.");
-  for (const bp of v.breakpoints) if (!isObj(bp) || !Number.isFinite(bp.minimum) || !Number.isFinite(bp.frames)) fail("recovery.breakpoints entries need numeric minimum and frames.");
+  validateBreakpointRows(v.breakpoints, "recovery.breakpoints");
   const out = { breakpoints: structuredClone(v.breakpoints) };
   if (v.source !== undefined) {
     if (typeof v.source !== "string") fail("recovery.source must be a string.");

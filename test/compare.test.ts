@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildComparison, type CompareRow } from "../web/compare.js";
+import { buildComparison, comparisonTarget, damageComparable, type CompareRow } from "../web/compare.js";
 
 const draft = (over: Record<string, unknown> = {}) => ({
   class: "Sorceress", level: 30, difficulty: "normal", questsDone: true,
@@ -102,4 +102,39 @@ test("DPS unavailable on one side is explained, not zeroed", () => {
   assert.equal(dps.comparable, false);
   assert.equal(dps.b, null);
   assert.equal(dps.delta, null);
+});
+
+test("canonical target comparisons understand target objects and legacy fields", () => {
+  const a = draft({
+    difficulty: "hell",
+    target: { kind: "monster", id: "mephisto", difficulty: "nightmare", enemyResist: { fire: 50, all: 20 }, sundered: true },
+    monster: "stale legacy value", enemyResist: { fire: 1 }, versus: "demon",
+  });
+  const b = draft({
+    difficulty: "hell",
+    target: { kind: "monster", id: "mephisto", difficulty: "normal", enemyResist: { all: 20, fire: 50 }, sundered: true },
+    monsterId: "stale legacy id", enemyResist: { fire: 99 }, versus: "undead",
+  });
+  assert.equal(comparisonTarget(a).difficulty, "hell", "top-level difficulty has precedence");
+  assert.equal(damageComparable(a, b), true, "when target objects exist, stale legacy fields are ignored");
+  const changed = draft({ ...b, target: { ...(b as any).target, enemyResist: { all: 20, fire: 0 } } });
+  assert.equal(damageComparable(a, changed), false);
+  const comparison = buildComparison(
+    { draft: a, result: result() },
+    { draft: changed, result: result({ damageExact: 22.4 }) },
+  );
+  const damage = byLabel(comparison.rows, "Average damage per hit");
+  assert.equal(damage.comparable, false);
+  assert.equal(damage.delta, null);
+  assert.match(damage.reason ?? "", /target/);
+  assert.equal(byLabel(comparison.rows, "enemyResist").a, '{"all":20,"fire":50}');
+  assert.equal(byLabel(comparison.rows, "enemyResist").b, '{"all":20,"fire":0}');
+});
+
+test("legacy target values compare with an equivalent normalized target", () => {
+  const legacy = draft({ monster: "Mephisto", enemyResist: { fire: 50 }, sundered: true, versus: "undead" });
+  const normalized = draft({ target: { kind: "monster", id: "mephisto", enemyResist: { fire: 50 }, sundered: true, versus: "undead" } });
+  assert.equal(damageComparable(legacy, normalized), true);
+  const { comparable } = buildComparison({ draft: legacy, result: result() }, { draft: normalized, result: result() });
+  assert.equal(comparable, true);
 });

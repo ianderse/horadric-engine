@@ -11,7 +11,15 @@ Mod data revision: `f47a440` (local checkout `data/source`, tables only; not ref
 - `npm run test:browser`: 3 passed, 0 failed.
 - No `AGENTS.md`/`CLAUDE.md` present. Revision taken from README/test fixtures.
 
-## Changes
+## Independent review and first repair pass
+
+The table below records the original overnight report. Its completion claims and task checkboxes do not establish acceptance. The changes remain open on this branch.
+
+The first repair pass covers shared inventory identity and resource accounting, stale editor and Apply checks, autosave after optimization, upgrade scoring and replay, encounter comparison and measured timing. Build and typecheck passed against local data `f47a440`. The full suite passed 143 tests, Chrome passed 12 tests, and strict OpenSpec validation passed all 19 items. A separate hard-point check observed stable button positions during five increments and five decrements in both scoring modes at 1440 and 390 pixels wide.
+
+Remaining work includes charm management, mercenary equipment, sharing and remaining planner controls. A shared build containing a placed charm still fails validation after projection. Offline decoding still needs a verified save fixture. Keep these changes open until their individual scenarios have been verified.
+
+## Original overnight report
 
 | # | Change | Status |
 |---|---|---|
@@ -35,7 +43,7 @@ Mod data revision: `f47a440` (local checkout `data/source`, tables only; not ref
   damagepercent/resist aura stats, so only Might is hero-scored.
 - No verified `.d2s` format evidence exists in the repo.
 
-## Verification (final)
+## Original overnight verification
 
 - `npm run build`: ok.
 - `npm run typecheck`: clean.

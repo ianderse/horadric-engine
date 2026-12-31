@@ -19,7 +19,7 @@ const character = z.object({
   level: z.number().int().min(1).max(99),
   roll: z.enum(["min", "avg", "max"]),
 });
-const draft = character
+const draftFields = character
   .extend({
     skill: name,
     difficulty: z.enum(["normal", "nightmare", "hell"]),
@@ -38,7 +38,7 @@ const draft = character
         hitsPerCycle: z.number().optional(),
         hitChance: z.number().optional(),
         breakpoints: z.array(z.object({ minimum: z.number(), frames: z.number() })).max(100),
-        context: z.object({ weapon: name.optional(), offhand: name.optional() }).optional(),
+        context: z.object({ class: name.optional(), skill: name.optional(), weapon: name.optional(), offhand: name.optional() }).optional(),
         source: z.string().max(150).optional(),
       })
       .optional(),
@@ -74,9 +74,15 @@ const draft = character
     target: z.object({ kind: z.enum(["average", "monster"]), id: name.optional(), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), enemyResist: numbers.optional(), versus: z.enum(["demon", "undead"]).optional(), sundered: z.boolean().optional() }).optional(),
     recovery: z.object({ breakpoints: z.array(z.object({ minimum: z.number(), frames: z.number() })).max(100), source: z.string().optional() }).optional(),
     charms: z.object({ grid: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }), placements: z.array(z.object({ copyId: name, code: name, x: z.number().int().min(0), y: z.number().int().min(0), locked: z.boolean().optional() })), reserved: z.array(z.array(z.number().int().min(0)).length(2)).optional(), verified: z.boolean().optional() }).optional(),
-    mercenary: z.object({ variant: name, level: z.number().int().min(1).max(99), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), gear: z.record(z.enum(["weapon", "helm", "armor"]), z.object({ id: name, base: name })).optional(), effectsEnabled: z.boolean().optional() }).optional(),
+    mercenary: z.object({ variant: name, level: z.number().int().min(1).max(99), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), gear: z.partialRecord(z.enum(["weapon", "helm", "armor"]), z.object({ id: name, base: name })).optional(), effectsEnabled: z.boolean().optional() }).optional(),
   })
   .strict();
+// The planner's difficulty selector controls both quest points and combat.
+// Normalize stale preset snapshots before sending a complete encounter to the engine.
+const draft = draftFields.transform(input => {
+  if (input.target) input.target.difficulty = input.difficulty;
+  return input;
+});
 type Draft = z.infer<typeof draft>;
 const service = new Service();
 const safe = <T>(fn: () => T): T | { error: string } => { try { return fn(); } catch (e) { return { error: (e as Error).message }; } };
@@ -88,10 +94,20 @@ function resolveInventory(input: Draft) {
     if (!input.stash) return {};
     return stashToInventory(input.stash, service.items, (n) => service.optimizer.runeNumber(n));
   }
+  if (input.ownership === "unrestricted") return undefined;
+  if (input.ownership === "private") return input.inventory ?? {};
   return input.inventory;
 }
-function inspect(input: Draft) {
-  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, ...settings } = input;
+// The planner retains a measured profile when toggling back to per-hit mode.
+// Only pass it into the scoring engine when the objective uses it.
+function scoringTiming(input: Draft) {
+  if (input.objective !== "dps") return undefined;
+  const timing = input.timing;
+  if (timing?.stat === "ias" && (!timing.context?.weapon || !timing.context.offhand))
+    throw new Error("Confirm the measured IAS profile for both current hands before using DPS.");
+  return timing;
+}
+function resolveCharms(input: Draft) {
   let charmMods: Mod[] | undefined;
   if (input.charms) {
     const layout = {
@@ -103,14 +119,19 @@ function inspect(input: Draft) {
       .filter((c) => c.kind === "charm")
       .map((c) => ({ id: c.id, code: c.code ?? c.name, mods: (c as { mods?: Mod[] }).mods }));
     const check = validateLayout(layout, catalog, new Set(copies.map((c) => c.id)));
-    if (!check.ok) return { error: "Charm layout is illegal: " + check.errors.join(" ") };
+    if (!check.ok) throw new Error("Charm layout is illegal: " + check.errors.join(" "));
     charmMods = activeCharmMods(layout, copies, (stat) => service.data.statCost.has(stat)).mods;
   }
+  return charmMods;
+}
+function inspect(input: Draft) {
+  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, ...settings } = input;
+  const charmMods = resolveCharms(input);
   const resolved = resolveMercenary(input);
   if ("error" in resolved) return { error: resolved.error };
   const { info: mercenaryInfo, auras: mercenaryAuras } = resolved;
   const request: Request = {
-    ...settings, inventory: resolveInventory(input), exactGear: equipment, skillPoints: ranks, trace: true,
+    ...settings, timing: scoringTiming(input), inventory: resolveInventory(input), exactGear: equipment, skillPoints: ranks, trace: true,
     ...(charmMods ? { charmMods } : {}),
     ...(input.mercenary ? { mercenary: input.mercenary } : {}),
     ...(mercenaryAuras ? { mercenaryAuras } : {}),
@@ -158,7 +179,7 @@ function optimize(input: Draft) {
     if (equipment[slot]) exactGear[slot] = equipment[slot];
     else locked[slot] = "empty";
   }
-  const request = { ...settings, minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
+  const request = { ...settings, timing: scoringTiming(input), charmMods: resolveCharms(input), minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
   const cls = service.optimizer.prepare(request).cls;
   const { points } = service.optimizer.reservation(request);
   const currentInspect = inspect(input);
@@ -169,14 +190,16 @@ function optimize(input: Draft) {
       ([k, n]) => current.skillPoints[service.data.skillName(service.data.skill(k)!)] >= n,
     );
   const found = service.optimize({ ...request, restarts: settings.inventory ? 1 : 2 });
+  // Request-only shared inventory is never part of a persisted build.
+  const { stash, stashRevision, ...portable } = input;
   const next = {
-    ...input,
+    ...portable,
     ranks: Object.fromEntries(
       Object.entries(found.skillPoints).map(([name, n]) => [service.data.findSkill(name, cls).skill!, n]),
     ),
     equipment: Object.fromEntries(found.gear.filter((g) => g.exact).map((g) => [g.slot, g.exact!])),
   };
-  const replay = inspect(next);
+  const replay = inspect({ ...next, stash, stashRevision });
   if (!("result" in replay)) throw new Error(replay.error);
   const signature = (r: typeof current) =>
     JSON.stringify([
@@ -197,6 +220,8 @@ function optimize(input: Draft) {
 
 function charms(input: { draft: Draft }) {
   const { draft } = input;
+  const resolved = resolveMercenary(draft);
+  if ("error" in resolved) throw new Error(resolved.error);
   const { equipment, ranks, locks, stash: _stash, ownership: _ownership, ...settings } = draft;
   const copies: CharmCopy[] = (draft.stash?.copies ?? [])
     .filter((c) => c.kind === "charm")
@@ -207,25 +232,25 @@ function charms(input: { draft: Draft }) {
     : { grid: heroGrid(service.data), placements: [] };
   const score = (layout: CharmLayout) => {
     const { mods } = activeCharmMods(layout, copies, (stat) => service.data.statCost.has(stat));
-    const r = service.evaluate({ ...settings, inventory: resolveInventory(draft), exactGear: equipment, skillPoints: ranks, charmMods: mods });
+    const r = service.evaluate({ ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment, skillPoints: ranks, mercenaryAuras: resolved.auras, charmMods: mods });
     return r.throughput?.expectedDps ?? r.averageDamagePerHit;
   };
   const out = searchCharms(start, copies, catalog, score);
   return { ...out, token: { stashRevision: draft.stashRevision } };
 }
 
-function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<string, number>; budget?: number; limit?: number; source?: "owned" | "catalog" | "all" }) {
+function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<string, number>; budget?: number; limit?: number; source?: "owned" | "craft" | "catalog" | "all" }) {
   const { draft, slots, prices, budget, limit, source } = input;
   const { equipment, ranks, locks, stash: _stash, ownership: _ownership, ...settings } = draft;
+  const resolved = resolveMercenary(draft);
+  if ("error" in resolved) throw new Error(resolved.error);
   const request = {
-    ...settings, inventory: resolveInventory(draft), exactGear: equipment,
+    ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
+    charmMods: resolveCharms(draft), mercenaryAuras: resolved.auras,
     skillPoints: ranks, locks,
     upgradeOptions: { slots, prices, budget, limit, source },
   };
-  const token = {
-    stashRevision: draft.stashRevision,
-    signature: JSON.stringify([draft.class, draft.level, draft.difficulty, draft.skill, draft.monsterId, draft.target, draft.objective, draft.constraints]),
-  };
+  const token = { stashRevision: draft.stashRevision };
   return { token, ...service.upgradesExact(request) };
 }
 
@@ -275,11 +300,13 @@ if (!isMainThread) {
       }
       if (req.method !== "POST" || req.headers["content-type"] !== "application/json")
         return send({ error: "Unknown route" }, 404);
-      let raw = "";
+      let raw = "", bytes = 0;
       req.setEncoding("utf8");
       for await (const chunk of req) {
+        // Two 256 KiB documents plus request metadata and filters.
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > 576 * 1024) return send({ error: "Draft too large" }, 413);
         raw += chunk;
-        if (raw.length > 65536) return send({ error: "Draft too large" }, 413);
       }
       const data = JSON.parse(raw);
       if (path === "/skill-detail") {
@@ -355,8 +382,24 @@ if (!isMainThread) {
       if (path === "/mercenaries") {
         return send(mercenaryVariants(service.data).map((v) => ({ id: v.id, hireling: v.hireling, subtype: v.subtype, act: v.act, difficulty: v.difficulty, levels: v.levels, skills: v.skills })));
       }
+      if (path === "/validate-stash") {
+        const stash = draftFields.shape.stash.unwrap().parse(data);
+        stashToInventory(stash, service.items, n => service.optimizer.runeNumber(n));
+        return send({ valid: true });
+      }
+      if (path === "/craft-preview") {
+        const { word, ...input } = draftFields.extend({ skill: z.string(), word: name }).parse(data);
+        const item = service.items.all.find(i => i.runes && i.id === word);
+        if (!item) throw new Error("Unknown runeword.");
+        const shared = input.ownership === "stash";
+        const stock = service.optimizer.validateEquipment(input.class, input.level, input.roll,
+          shared ? input.equipment : {}, resolveInventory({ ...input, ownership: "stash" }),
+          shared ? input.mercenary : undefined)!;
+        const availability = stock.craftShortage(item, service.items);
+        return send({ ...availability, missing: availability.missing.map(m => ({ ...m, name: service.runeName(m.code) })) });
+      }
       if (path === "/runewords") {
-        return send(service.items.all.filter((i) => i.kind === "runeword").map((i) => ({ name: i.name, runes: i.runes!, id: "runeword:" + i.name })));
+        return send(service.items.all.filter((i) => i.kind === "runeword").map((i) => ({ name: i.name, runes: i.runes!.map(service.runeName), id: i.id })));
       }
       if (path === "/monsters") {
         const q = z.object({ difficulty: z.enum(["normal", "nightmare", "hell"]), query: z.string().max(150).optional(), limit: z.number().int().min(1).max(200).optional() }).parse(data);
@@ -364,18 +407,19 @@ if (!isMainThread) {
       }
       if (path === "/target-preview") {
         const q = z.object({ target: z.object({ kind: z.enum(["average", "monster"]), id: name.optional(), difficulty: z.enum(["normal", "nightmare", "hell"]).optional(), enemyResist: numbers.optional(), versus: z.enum(["demon", "undead"]).optional(), sundered: z.boolean().optional() }), difficulty: z.enum(["normal", "nightmare", "hell"]) }).parse(data);
-        return send(service.targetPreview(q.target, q.difficulty));
+        return send(service.targetPreview({ ...q.target, difficulty: q.difficulty }, q.difficulty));
       }
       if (path === "/catalog") {
         const q = character.parse(data);
         return send(catalog(service, q.class, q.level, q.roll));
       }
       if (path === "/equipment-preview") {
-        const { previous, ...input } = draft.extend({
+        const { previous, ...input } = draftFields.extend({
           skill: z.union([name, z.literal("")]),
           previous: z.array(name).max(SLOTS.length),
         }).parse(data);
-        service.optimizer.validateEquipment(input.class, input.level, input.roll, input.equipment, input.inventory);
+        if (input.target) input.target.difficulty = input.difficulty;
+        service.optimizer.validateEquipment(input.class, input.level, input.roll, input.equipment, resolveInventory(input), input.mercenary);
         const changes = service.setChanges(previous, Object.values(input.equipment).map(eq => eq.id));
         return send({ changes, ...(input.skill ? inspect(input) : { error: "Choose a primary skill to calculate damage." }) });
       }
@@ -398,7 +442,7 @@ if (!isMainThread) {
           prices: z.record(name, z.number().min(0)).optional(),
           budget: z.number().min(0).optional(),
           limit: z.number().int().min(1).max(50).optional(),
-          source: z.enum(["owned", "catalog", "all"]).optional(),
+          source: z.enum(["owned", "craft", "catalog", "all"]).optional(),
         }).parse(data);
         if (active >= 2) return send({ error: "Search busy. Try again shortly." }, 429);
         const worker = new Worker(new URL(import.meta.url), { workerData: { mode: "upgrades", input: q } });

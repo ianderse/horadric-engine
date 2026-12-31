@@ -23,6 +23,16 @@ If another tab saves first, choose **Builds → Save as** to keep your edits sep
 
 The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support an independent filler per socket. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
 
+## Ownership and upgrades
+
+Choose **Ownership** separately for each build. **Unrestricted** searches the catalog. **Private inventory** uses the build’s own list in **Settings → Advanced inputs**. **Shared stash** uses the copies, loose runes and socketed bases saved under **Stash** in this browser. An empty restricted inventory supplies no gear.
+
+Use **Edit copy** to record rolls and installed socket contents, then **Save stash**. Installed fillers stay with their item. Adding a rune to an empty socket in the build draws from the same pool as crafting a runeword. Previewing a craft leaves those counts unchanged. Export the stash separately from your builds. If another tab saves first, reopen the stash to load the latest revision before editing again.
+
+**Upgrades** holds hard points and other slots fixed. Filter by owned items, possible crafts or catalog gear. Prices use an optional JSON map such as `{"Magefist":5}`. A budget excludes unpriced items. Applying a catalog suggestion to a restricted build requires confirming a switch to Unrestricted. Undo restores the previous gear and mode.
+
+**Edit timing profiles** records the current class and skill. For measured IAS, confirm both hands when importing an older profile or changing weapons, then lock both slots for optimization, including any empty hand. Recovery thresholds affect the displayed recovery frames only.
+
 ## Importing a character from d2r-reimagined.com
 
 In **Builds**, paste a character URL (or bare id) and choose **Import character**. The planner reads the public parsed save, shows an import report, and creates a new build on confirm. Class, level (capped at 99), hard skill ranks, equipped unique/set/runeword gear, and socket fillers are mapped by table identity; stored named items and runes become an inventory list. Rare/magic items, charms, mercenary gear, attribute points, difficulty, weapon-switch sets, and exact rolls are reported as not imported — never guessed. The website is only read, never written.

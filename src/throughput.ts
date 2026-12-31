@@ -1,4 +1,4 @@
-import type { Row } from "./data.ts";
+import { parseClass, type Row } from "./data.ts";
 import type { Request } from "./optimize.ts";
 import type { Result } from "./sim.ts";
 
@@ -7,11 +7,12 @@ export interface Timing {
   breakpoints: { minimum: number; frames: number }[];
   hitsPerCycle?: number;
   hitChance?: number;
-  /** Hand configuration the profile was measured with (IAS only). */
-  context?: { weapon?: string; offhand?: string };
+  /** Measured class, skill and (for IAS) fixed hands. */
+  context?: { class?: string; skill?: string; weapon?: string; offhand?: string };
 }
 
 export interface Breakpoint { minimum: number; frames: number }
+
 
 /** Shared validation: first row at zero, strictly increasing integer
  *  minimums, strictly decreasing positive integer frames. */
@@ -55,8 +56,25 @@ export function throughput(req: Request, skill: Row) {
   if (skill.summon || skill.aura === "1" || skill.EType === "pois") throw new Error("DPS requires a direct hit skill.");
   const { stat, breakpoints, hitsPerCycle = 1, hitChance = 1 } = req.timing ?? casting(skill);
   if (stat !== "ias" && stat !== "fcr") throw new Error("Timing stat must be ias or fcr.");
+  const context = req.timing?.context;
+  if (context?.class && parseClass(context.class) !== parseClass(req.class))
+    throw new Error("Measured timing belongs to a different class. Reconfirm the profile.");
+  if (context?.skill && context.skill.toLowerCase() !== skill.skill!.toLowerCase())
+    throw new Error("Measured timing belongs to a different skill. Reconfirm the profile.");
   if (stat === "ias" && (!req.locked?.weapon || !req.locked.offhand)) {
     throw new Error('IAS timing requires fixed weapon and offhand slots. Use "empty" for an unused hand.');
+  }
+  if (stat === "ias" && context) {
+    const hand = (slot: "weapon" | "offhand") => {
+      const exact = req.exactGear?.[slot];
+      if (exact) return `${exact.id}|${exact.base}`;
+      return req.locked?.[slot]?.toLowerCase() === "empty" ? "empty" : undefined;
+    };
+    for (const slot of ["weapon", "offhand"] as const) {
+      const actual = hand(slot), recorded = context[slot];
+      if (recorded && actual !== recorded)
+        throw new Error(`Measured IAS timing uses different ${slot} hands. Reconfirm the profile for the current gear.`);
+    }
   }
   if (!Number.isFinite(hitsPerCycle) || hitsPerCycle <= 0 || !Number.isFinite(hitChance) || hitChance <= 0 || hitChance > 1)
     throw new Error("Use positive hitsPerCycle and hitChance in (0, 1].");
@@ -69,7 +87,8 @@ export function throughput(req: Request, skill: Row) {
       const tier = tierAt(rows, r.sheet[stat]);
       return { source: req.timing ? "User-supplied timing" : "D2R Sorceress estimate, unverified in Reimagined",
         stat, frames: tier.frames, cyclesPerSecond: 25 / tier.frames, hitsPerCycle, hitChance,
-        nextBreakpoint: tier.nextMinimum, expectedDps: Math.round(dps(r) * 10) / 10 };
+        nextBreakpoint: tier.nextMinimum, expectedDps: Math.round(dps(r) * 10) / 10,
+        breakpoints: rows.map(({ minimum, frames }) => ({ minimum, frames })) };
     },
   };
 }

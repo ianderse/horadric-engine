@@ -63,3 +63,34 @@ test("compareUpgrades reports absolute gain with no percentage for a zero baseli
   assert.equal(out.recommendations[0].gain, 5);
   assert.equal(out.recommendations[0].percent, null);
 });
+
+test("owned and catalog DPS swaps replay independently with prices and fixed IAS hands", () => {
+  const svc = new Service();
+  const request = { ...base, exactGear: {}, objective: "dps" as const, extraStats: { item_fastercastrate: 100 } };
+  const filter = { slots: ["gloves" as const], prices: { Magefist: 5 }, budget: 5 };
+  const owned = svc.upgradesExact({ ...request, inventory: { items: ["Magefist"] }, upgradeOptions: { ...filter, source: "owned" } });
+  const rec = owned.recommendations[0];
+  assert.equal(rec.source, "owned");
+  assert.equal(rec.cost, 5);
+  const replay = svc.evaluate({ ...request, exactGear: { gloves: { id: "unique:Magefist", base: "tgl" } } });
+  assert.equal(rec.after, Math.round(replay.damageExact * 25 / replay.throughput!.frames * 100) / 100);
+  assert.ok(Number.isFinite(rec.gain));
+  assert.deepEqual(svc.upgradesExact({ ...request, upgradeOptions: { ...filter, source: "owned" } }).recommendations, []);
+  for (const source of ["all", "catalog"] as const) {
+    const catalog = svc.upgradesExact({ ...request, inventory: {}, upgradeOptions: { ...filter, source } });
+    assert.equal(catalog.recommendations[0].source, "catalog");
+    assert.equal(catalog.recommendations[0].after, rec.after);
+  }
+  const ias = svc.upgradesExact({ ...request, timing: { stat: "ias", context: { weapon: "empty", offhand: "empty" },
+    breakpoints: [{ minimum: 0, frames: 10 }] }, upgradeOptions: { slots: ["weapon", "offhand"] } });
+  assert.deepEqual(ias.recommendations, []);
+});
+
+test("craftable upgrades distinguish loose recipe stock from owned gear", () => {
+  const svc = new Service();
+  const request = { ...base, exactGear: {}, inventory: { runes: ["Ort", "Sol"], bases: [{ code: "cap", sockets: 2 }] } };
+  const slots = ["helm" as const];
+  const crafts = svc.upgradesExact({ ...request, upgradeOptions: { source: "craft", slots } });
+  assert.ok(crafts.recommendations.some(r => r.item === "Lore" && r.source === "craft"));
+  assert.deepEqual(svc.upgradesExact({ ...request, upgradeOptions: { source: "owned", slots } }).recommendations, []);
+});

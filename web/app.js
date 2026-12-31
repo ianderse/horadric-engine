@@ -4,11 +4,11 @@ import {
   newRecord, serializeDocument, validateDraft,
 } from "./builddoc.js";
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
-import { buildComparison } from "./compare.js";
+import { buildComparison, unroundedDps } from "./compare.js";
 import { validateEdits } from "./itemedit.js";
 import {
-  addCopy, craftShortage, emptyStash, hasFinishedWord, importStash, inventoryFromStash,
-  newCopyId, removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
+  MAX_STASH_BYTES, addCopy, emptyStash, importStash,
+  removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
 } from "./stash.js";
 import { decodeD2s } from "./d2s.js";
 import { decodeShare, encodeShare, projectForShare, shareFileText, sharePreview } from "./share.js";
@@ -94,8 +94,12 @@ let stashDoc = emptyStash(),
  *  evaluates charm copies owned in the stash. */
 const withStash = (data) =>
   data.ownership === "stash" || data.charms ? { ...data, stash: stashDoc, stashRevision } : data;
-async function persistStash(next) {
-  const saved = await lib.saveStash(next, stashRevision);
+async function persistStash(next, expectedRevision) {
+  const checked = validateStash(next);
+  if (new TextEncoder().encode(JSON.stringify(checked)).length > MAX_STASH_BYTES)
+    throw Error("Stash exceeds the 256 KiB backup limit.");
+  if (expectedRevision !== 0) await post("validate-stash", checked);
+  const saved = await lib.saveStash(checked, expectedRevision);
   stashDoc = saved;
   stashRevision = saved.revision;
   stashLoaded = true;
@@ -275,7 +279,7 @@ function settings() {
     select("difficulty", "Difficulty", ["normal", "nightmare", "hell"]) +
     `<label>Primary skill<select id="primary"><option value="">Choose skill</option>${cat.skills.map((s) => `<option value="${esc(s.id)}" ${s.id === d.skill ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>
     <label>Optimize for<select id="objective"><option value="hit">Damage per hit</option><option value="dps" ${d.objective === "dps" ? "selected" : ""}>DPS</option></select></label>
-    <label>Ownership<select id="ownership"><option value="unrestricted" ${!d.ownership || d.ownership === "unrestricted" ? "selected" : ""}>Unrestricted</option><option value="private" ${d.ownership === "private" ? "selected" : ""}>Private inventory</option><option value="stash" ${d.ownership === "stash" ? "selected" : ""}>Shared stash</option></select></label>
+    <label>Ownership<select id="ownership"><option value="unrestricted" ${d.ownership === "unrestricted" || (!d.ownership && d.inventory === undefined) ? "selected" : ""}>Unrestricted</option><option value="private" ${d.ownership === "private" || (!d.ownership && d.inventory !== undefined) ? "selected" : ""}>Private inventory</option><option value="stash" ${d.ownership === "stash" ? "selected" : ""}>Shared stash</option></select></label>
     <button id="stash">Stash</button><button id="target">Target</button><button id="charms">Charms</button><button id="mercenary">Mercenary</button><button id="options">Settings</button>`;
 }
 function gear() {
@@ -361,7 +365,7 @@ let previewSerial = 0;
 async function previewPoint(id) {
   const run = ++previewSerial, el = $("preview-result");
   try {
-    const a = await post("skill-preview", { ...d, previewSkill: id });
+    const a = await post("skill-preview", { ...withStash(d), previewSkill: id });
     if (run !== previewSerial || !el.isConnected) return;
     if (a.blocker) { el.textContent = a.blocker; return; }
     if (a.beforeError) { el.textContent = "Current draft cannot be evaluated: " + a.beforeError; return; }
@@ -411,19 +415,28 @@ const tierAt = (bps, value) => {
   const next = bps[i + 1];
   return { index: i, minimum: bps[i].minimum, frames: bps[i].frames, nextMinimum: next?.minimum ?? null, gap: next ? next.minimum - value : null, last: !next };
 };
+function timingContext(stat) {
+  const hand = slot => {
+    const eq = d.equipment[slot];
+    return eq ? eq.id + "|" + eq.base : "empty";
+  };
+  return { class: d.class, ...(d.skill ? { skill: d.skill } : {}),
+    ...(stat === "ias" ? { weapon: hand("weapon"), offhand: hand("offhand") } : {}) };
+}
 function speedTiers() {
   const sections = [];
-  const currentHands = { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" };
-  if (d.timing) {
-    const statKey = d.timing.stat === "fcr" ? "fcr" : "ias";
-    const current = result?.sheet[statKey];
-    const tier = current !== undefined ? tierAt(d.timing.breakpoints, current) : null;
-    const stale = d.timing.context && (d.timing.context.weapon !== currentHands.weapon || d.timing.context.offhand !== currentHands.offhand);
-    sections.push(`<h3>Speed tiers · ${d.timing.stat.toUpperCase()}${stale ? ' <span class="bad">hands changed — reconfirm</span>' : ""}</h3>
-      <p>${tier ? `Current ${current}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}% (gap ${tier.gap})`}` : "No current value."} · Source: ${esc(d.timing.source ?? "user-measured")}</p>
-      <label>What-if ${d.timing.stat.toUpperCase()}<input id="whatif-${d.timing.stat}" type="number" min="0" value="${current ?? 0}"></label> <span id="whatif-out"></span>
-      ${tier && !tier.last ? `<button data-set-tier="${d.timing.stat}">Set next tier (${tier.nextMinimum}%) as minimum</button>` : ""}
-      ${stale ? `<button data-confirm-hands>Confirm timing for current hands</button>` : ""}`);
+  const timing = d.timing ?? result?.throughput;
+  if (timing?.breakpoints?.length) {
+    const current = result?.sheet[timing.stat];
+    const tier = current !== undefined ? tierAt(timing.breakpoints, current) : null;
+    const expected = timingContext(timing.stat);
+    const stale = (timing.stat === "ias" && (!timing.context?.weapon || !timing.context.offhand)) ||
+      Object.entries(timing.context ?? {}).some(([key, value]) => expected[key] !== value);
+    sections.push(`<h3>Speed tiers · ${timing.stat.toUpperCase()}${stale ? ' <span class="bad">profile changed — reconfirm</span>' : ""}</h3>
+      <p>${tier ? `Current ${current}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}% (gap ${tier.gap})`}` : "No current value."} · Source: ${esc(timing.source ?? "user-measured")}</p>
+      <label>What-if ${timing.stat.toUpperCase()}<input id="whatif-${timing.stat}" type="number" min="0" value="${current ?? 0}"></label> <span id="whatif-${timing.stat}-out"></span>
+      ${tier && !tier.last ? `<button data-set-tier="${timing.stat}">Set next tier (${tier.nextMinimum}%) as minimum</button>` : ""}
+      ${stale ? `<button data-confirm-hands>Confirm timing for current skill and gear</button>` : ""}`);
   }
   if (d.recovery) {
     const current = result?.sheet.fhr;
@@ -481,25 +494,29 @@ function sheet() {
       .join("") +
     `<p class="hint">${esc(result?.caveats.join(" ") || "Complete your draft to see the sheet.")}</p>`;
   $("optimize").disabled = !d.skill || !!conflict;
+  const attackProfile = d.timing ?? result?.throughput;
   for (const stat of ["fcr", "ias", "fhr"]) {
     const input = $(`whatif-${stat}`);
     if (!input) continue;
-    const bps = stat === "fhr" ? d.recovery?.breakpoints : d.timing?.stat === stat ? d.timing.breakpoints : undefined;
+    const bps = stat === "fhr" ? d.recovery?.breakpoints : attackProfile?.stat === stat ? attackProfile.breakpoints : undefined;
     if (!bps) continue;
     input.oninput = () => {
       const tier = tierAt(bps, +input.value);
-      $(`whatif-${stat}-out`).textContent = `${+input.value}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}%`}`;
+      const effect = stat !== "fhr" && result?.throughput
+        ? " · " + fmt((result.damageExact ?? result.averageDamagePerHit) * 25 * result.throughput.hitsPerCycle * result.throughput.hitChance / tier.frames) + " projected DPS (" + fmt(100 * (result.throughput.frames / tier.frames - 1)) + "% change)"
+        : "";
+      $(`whatif-${stat}-out`).textContent = `${+input.value}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}%`}` + effect;
     };
   }
   document.querySelectorAll("[data-set-tier]").forEach((b) => {
     b.onclick = () => {
       const stat = b.dataset.setTier;
-      const bps = stat === "fhr" ? d.recovery?.breakpoints : d.timing?.breakpoints;
+      const bps = stat === "fhr" ? d.recovery?.breakpoints : attackProfile?.breakpoints;
       const current = result?.sheet[stat];
       if (!bps || current === undefined) return;
       const tier = tierAt(bps, current);
       if (tier.last) return;
-      const key = stat === "fcr" ? "item_fastercastrate" : stat === "ias" ? "item_fasterattackrate" : "item_fasterhitanimation";
+      const key = stat;
       const next = structuredClone(d);
       next.constraints = { ...next.constraints, [key]: Math.max(next.constraints[key] ?? 0, tier.nextMinimum) };
       commit(next);
@@ -508,7 +525,7 @@ function sheet() {
   const confirmHands = document.querySelector("[data-confirm-hands]");
   if (confirmHands) confirmHands.onclick = () => {
     const next = structuredClone(d);
-    next.timing.context = { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" };
+    next.timing.context = timingContext(next.timing.stat);
     commit(next);
   };
   $("edit-timing").onclick = showTiming;
@@ -523,42 +540,55 @@ async function showTiming() {
       <label>Cycle hits<input id="tm-hits" type="number" step="any" value="${d.timing?.hitsPerCycle ?? ""}"></label>
       <label>Hit chance<input id="tm-chance" type="number" step="any" min="0" max="1" value="${d.timing?.hitChance ?? ""}"></label>
       <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="tm-rows">${rows(d.timing?.breakpoints)}</tbody></table>
-      <button id="tm-add">Add row</button>
+      <button id="tm-add">Add row</button><button id="tm-clear">Clear attack profile</button>
     </fieldset>
     <fieldset><legend>Recovery (FHR)</legend>
       <label>Source<input id="rc-source" value="${esc(d.recovery?.source ?? "user-measured")}"></label>
       <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="rc-rows">${rows(d.recovery?.breakpoints)}</tbody></table>
-      <button id="rc-add">Add row</button>
+      <button id="rc-add">Add row</button><button id="rc-clear">Clear recovery profile</button>
     </fieldset>
     <p id="tm-msg" role="status"></p>
     <div class="actions sticky"><button id="tm-cancel">Cancel</button><button id="tm-save" class="gold">Save profiles</button></div>`);
   const readRows = (prefix) => [...document.querySelectorAll(`#${prefix}-rows tr`)].map((tr) => ({
-    minimum: +tr.querySelector(`[data-min]`).value, frames: +tr.querySelector(`[data-frames]`).value,
+    minimum: tr.querySelector("[data-min]").valueAsNumber, frames: tr.querySelector("[data-frames]").valueAsNumber,
   }));
-  const validate = (bps) => {
-    if (!Array.isArray(bps) || bps[0]?.minimum !== 0 || bps.some((b, i) => !Number.isSafeInteger(b.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 || (i > 0 && (b.minimum <= bps[i - 1].minimum || b.frames >= bps[i - 1].frames))))
-      throw new Error("Rows must start at zero with increasing integer minimums and decreasing positive integer frames.");
+  const validate = (bps, label) => {
+    for (const [i, b] of bps.entries()) {
+      if (!Number.isSafeInteger(b.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 ||
+          (i === 0 ? b.minimum !== 0 : b.minimum <= bps[i - 1].minimum || b.frames >= bps[i - 1].frames))
+        throw Error(`${label} row ${i + 1} needs a whole-number threshold ${i ? "above the previous one" : "of zero"} and a positive whole frame count${i ? " below the previous one" : ""}.`);
+    }
   };
   $("tm-add").onclick = () => { $("tm-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
   $("rc-add").onclick = () => { $("rc-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
+  for (const prefix of ["tm", "rc"]) {
+    $(prefix + "-clear").onclick = () => $(prefix + "-rows").replaceChildren();
+  }
   $("tm-cancel").onclick = () => $("modal").close();
   $("tm-save").onclick = () => {
     try {
       const timingBps = readRows("tm");
       const recoveryBps = readRows("rc");
-      validate(timingBps);
-      if (recoveryBps.length) validate(recoveryBps);
+      if (timingBps.length) {
+        validate(timingBps, "Attack");
+        const chance = $("tm-chance").value === "" ? 1 : $("tm-chance").valueAsNumber;
+        const hits = $("tm-hits").value === "" ? 1 : $("tm-hits").valueAsNumber;
+        if (!(chance > 0 && chance <= 1 && hits > 0)) throw Error("Use positive cycle hits and a hit chance above zero through one.");
+      }
+      if (recoveryBps.length) validate(recoveryBps, "Recovery");
       const next = structuredClone(d);
-      next.timing = {
+      if (timingBps.length) next.timing = {
         stat: $("tm-stat").value, breakpoints: timingBps, source: $("tm-source").value || "user-measured",
         ...( $("tm-hits").value !== "" ? { hitsPerCycle: +$("tm-hits").value } : {}),
         ...( $("tm-chance").value !== "" ? { hitChance: +$("tm-chance").value } : {}),
-        ...( $("tm-stat").value === "ias" ? { context: { weapon: d.equipment.weapon?.id ?? "empty", offhand: d.equipment.offhand?.id ?? "empty" } } : {}),
+        context: timingContext($("tm-stat").value),
       };
+      else delete next.timing;
       if (recoveryBps.length) next.recovery = { breakpoints: recoveryBps, source: $("rc-source").value || "user-measured" };
       else delete next.recovery;
+      const checked = validateDraft(next);
       $("modal").close();
-      commit(next);
+      commit(checked);
     } catch (e) { $("tm-msg").textContent = e.message; $("tm-msg").classList.add("bad"); }
   };
 }
@@ -691,7 +721,7 @@ function equipmentPreview(button, el, candidate, errors = () => []) {
       const problems = errors();
       if (problems.length) throw Error(problems.join(" "));
       const next = candidate();
-      const a = await post("equipment-preview", { ...next, previous: Object.values(source.equipment).map(x => x.id) });
+      const a = await post("equipment-preview", { ...withStash(next), previous: Object.values(source.equipment).map(x => x.id) });
       if (run !== serial || !current()) return;
       const notes = [...a.changes];
       if (!a.result) notes.push(a.error);
@@ -726,7 +756,14 @@ function picker(slot) {
     slotNames[slot],
     `<div id="current"></div><input id="query" type="search" placeholder="Search items or bases" aria-label="Search items or bases"><div id="matches"></div>`,
   );
-  const results = cat.gear[slot];
+  const catalog = cat.gear[slot];
+  const owned = d.ownership === "stash" ? stashDoc.copies.flatMap((copy, index) => {
+    const row = catalog.find(g => g.name === copy.name && (!copy.base || g.base === copy.base));
+    if (!row || copy.kind === "charm") return [];
+    const label = [row.label, "Owned #" + (index + 1), ...Object.values(copy.rolls ?? {}), ...(copy.fillers ?? []).map(f => f ?? "empty")];
+    return [{ ...row, label: label.join(" · "), copy }];
+  }) : [];
+  const results = d.ownership === "stash" ? [...owned, ...catalog.filter(g => g.kind === "runeword")] : catalog;
   function details(y) {
     return `<p>${esc(y.label)} · Level ${y.level} · ${y.strength} Str · ${y.dexterity} Dex · ${d.roll} roll</p>
     <p class="mods">${esc(y.stats.join(" · "))}</p>${y.runes ? `<p>${esc(y.runes.join(" + "))}</p>` : ""}`;
@@ -734,7 +771,9 @@ function picker(slot) {
   function select(y) {
     // Re-equipping the item already worn must keep its rolls and per-socket
     // fillers unless the picker filler control is changed.
-    const currentEq = x === y ? d.equipment[slot] : undefined;
+    const currentEq = y?.copy ? {
+      id: y.id, base: y.base, copyId: y.copy.id, rolls: y.copy.rolls, fillers: y.copy.fillers,
+    } : x === y ? d.equipment[slot] : undefined;
     const mixed = new Set(currentEq?.fillers).size > 1;
     const initialFiller = mixed ? "mixed" : currentEq?.filler ?? currentEq?.fillers?.[0] ?? "";
     $("current").innerHTML =
@@ -792,7 +831,7 @@ function picker(slot) {
   $("query").oninput = filter;
   $("query").focus();
 }
-async function itemDetail(slot, eq, { readOnly = false, equipped, context } = {}) {
+async function itemDetail(slot, eq, { readOnly = false, equipped, context, editCopy } = {}) {
   if (!eq) return;
   // Set progress must count the proposed swap, not the currently worn gear.
   const proposed = { ...(equipped ?? d.equipment), [slot]: eq };
@@ -833,23 +872,34 @@ async function itemDetail(slot, eq, { readOnly = false, equipped, context } = {}
     ${detail.recipeFixed ? `<p class="hint">Runeword sockets are fixed by the recipe.</p>` : ""}
     ${detail.notes?.length ? `<p class="hint">${esc(detail.notes.join(" "))}</p>` : ""}
     </fieldset><p id="detail-delta" aria-live="polite"></p>
-    ${readOnly ? "" : `<div class="actions sticky"><button id="detail-reset">Reset rolls</button><button class="gold" id="detail-equip">Equip</button></div>`}`,
+    ${readOnly ? "" : `<div class="actions sticky"><button id="detail-reset">Reset rolls</button><button class="gold" id="detail-equip">${editCopy ? "Update copy" : "Equip"}</button>${editCopy ? '<button id="copy-cancel">Back</button>' : ""}</div>`}`,
   );
   if (readOnly) return;
   const candidate = () => {
-    const entry = { id: eq.id, base: eq.base };
+    const entry = { id: eq.id, base: eq.base, ...(eq.copyId ? { copyId: eq.copyId } : {}) };
     if (detail.sockets) entry.fillers = [...edits.fillers];
     if (Object.keys(edits.rolls).length) entry.rolls = { ...edits.rolls };
     return { ...d, equipment: { ...d.equipment, [slot]: entry } };
   };
-  const preview = equipmentPreview($("detail-equip"), $("detail-delta"), candidate, () => validateEdits(detail, edits));
+  const check = () => validateEdits(detail, edits);
+  const preview = editCopy ? () => {
+    const errors = check();
+    $("detail-delta").textContent = errors.join(" ");
+    $("detail-equip").disabled = errors.length > 0;
+  } : equipmentPreview($("detail-equip"), $("detail-delta"), candidate, check);
+  if (editCopy) {
+    $("copy-cancel").onclick = () => editCopy();
+    $("detail-equip").onclick = () => {
+      if (!check().length) editCopy(candidate().equipment[slot]);
+    };
+  }
   $("item-fields").oninput = (e) => {
     if (e.target.dataset.roll) edits.rolls[e.target.dataset.roll] = e.target.valueAsNumber;
     if (e.target.dataset.socket !== undefined) edits.fillers[+e.target.dataset.socket] = e.target.value || null;
     void preview();
   };
   $("detail-reset").onclick = openDetailAgain;
-  function openDetailAgain() { void itemDetail(slot, { ...eq, rolls: {}, fillers: edits.fillers }); }
+  function openDetailAgain() { void itemDetail(slot, { ...eq, rolls: {}, fillers: edits.fillers }, { editCopy }); }
   void preview();
 }
 function options() {
@@ -859,16 +909,17 @@ function options() {
     `<form id="form"><div class="pair">
     <label>Item rolls<select id="roll">${choices(["min", "avg", "max"], d.roll)}</select></label>
     <label>Spare points<select id="spare">${choices(["vitality", "strength", "dexterity", "energy"], d.spareStats)}</select></label>
-    <label>Monster<input id="monster" placeholder="Average enemy" value="${esc(d.monster)}"></label>
-    <label>Enemy type<select id="versus">${choices(["", "demon", "undead"], d.versus)}</select></label>
+    ${d.target || d.monsterId ? '<p>Use Target to change the selected monster.</p>' : ""}
+    <label ${d.target || d.monsterId ? "hidden" : ""}>Monster<input id="monster" placeholder="Average enemy" value="${esc(d.monster)}"></label>
+    <label>Enemy type<select id="versus">${choices(["", "demon", "undead"], d.target ? d.target.versus : d.versus)}</select></label>
     <label><input type="checkbox" id="quests" ${d.questsDone ? "checked" : ""}> Quest rewards</label>
-    <label><input type="checkbox" id="sunder" ${d.sundered ? "checked" : ""}> Sundered</label>
-    </div><p>Minimum sheet values</p><div class="pair">${["life", "fcr", "ias", "fireRes", "coldRes", "lightRes", "poisonRes"].map((k) => `<label>${labels[k] || title(k)}<input type="number" id="min-${k}" value="${esc(d.constraints[k])}"></label>`).join("")}</div>
+    <label><input type="checkbox" id="sunder" ${(d.target ? d.target.sundered : d.sundered) ? "checked" : ""}> Sundered</label>
+    </div><p>Minimum sheet values</p><div class="pair">${["life", "fcr", "ias", "fhr", "fireRes", "coldRes", "lightRes", "poisonRes"].map((k) => `<label>${labels[k] || title(k)}<input type="number" id="min-${k}" value="${esc(d.constraints[k])}"></label>`).join("")}</div>
     <details><summary>Advanced inputs · JSON</summary>${advanced
       .filter((k) => k !== "constraints")
       .map(
         (k, i) =>
-          `<label>${title(k)}<textarea id="json-${k}" placeholder="${esc(['{"all":0}', '{"item_allskills":1}', '{"items":["Magefist"]}', '{"stat":"ias","breakpoints":[{"minimum":0,"frames":25}]}'][i])}">${esc(JSON.stringify(d[k]))}</textarea></label>`,
+          `<label>${title(k)}<textarea id="json-${k}" placeholder="${esc(['{"all":0}', '{"item_allskills":1}', '{"items":["Magefist"]}', '{"stat":"ias","breakpoints":[{"minimum":0,"frames":25}]}'][i])}">${esc(JSON.stringify(k === "enemyResist" && d.target ? d.target.enemyResist : d[k]))}</textarea></label>`,
       )
       .join(
         "",
@@ -901,11 +952,18 @@ function options() {
     next.monster = $("monster").value.trim() || undefined;
     next.versus = $("versus").value || undefined;
     next.sundered = $("sunder").checked;
+    if (next.target) {
+      next.target = { ...next.target, versus: next.versus, sundered: next.sundered, enemyResist: next.enemyResist };
+      delete next.monster; delete next.versus; delete next.sundered; delete next.enemyResist;
+    }
     next.questsDone = $("quests").checked;
     next.roll = $("roll").value;
     next.spareStats = $("spare").value;
-    $("modal").close();
-    commit(next, { reload: true });
+    try {
+      const checked = validateDraft(next);
+      $("modal").close();
+      commit(checked, { reload: true });
+    } catch (err) { $("problem").textContent = err.message; }
   };
 }
 function compare(a) {
@@ -913,21 +971,7 @@ function compare(a) {
   const r = a.result;
   const row = (k, b, c) =>
     `<tr><th>${esc(k)}</th><td>${esc(b ?? "—")}</td><td>${esc(c ?? "—")}</td><td>${typeof b === "number" && typeof c === "number" && c !== b ? (c > b ? "+" : "") + fmt(c - b) : ""}</td></tr>`;
-  const gearText = (eq, k) => {
-    const x = eq[k];
-    if (!x) return "Empty";
-    return (
-      (item(k, x)?.name || x.id) +
-      " · " +
-      (item(k, x)?.label || x.base) +
-      (x.filler
-        ? " · " +
-          (item(k, x)?.sockets || 1) +
-          "× " +
-          (cat.fillers.find((f) => f.code === x.filler)?.name || x.filler)
-        : "")
-    );
-  };
+  const gearText = (eq, k) => gearLabelFor(k)(eq[k]);
   const changes = slots
     .filter((k) => gearText(d.equipment, k) !== gearText(a.next.equipment, k))
     .map((k) => row(slotNames[k], gearText(d.equipment, k), gearText(a.next.equipment, k)));
@@ -951,14 +995,30 @@ function compare(a) {
     <div class="actions sticky"><button id="discard">Discard</button><button id="apply" class="gold" ${a.status === "ready" ? "" : "disabled"}>Apply build</button></div>`,
   );
   $("discard").onclick = () => $("modal").close();
-  $("apply").onclick = () => {
-    if (preview !== a || a.status !== "ready") return;
-    if (a.stashRevision !== undefined && d.ownership === "stash" && a.stashRevision !== stashRevision) {
-      status("The shared stash changed after this search. Run Optimize again before applying.", true);
-      return;
+  $("apply").onclick = async () => {
+    if (a.status !== "ready") return;
+    const button = $("apply");
+    if (a.stashRevision !== undefined) {
+      try {
+        const latest = await lib.loadStash();
+        if (!button.isConnected || !$("modal").open) return;
+        if (a.stashRevision !== latest?.revision || a.stashRevision !== stashRevision) {
+          $("modal").close();
+          status("The shared stash changed after this search. Run Optimize again before applying.", true);
+          return;
+        }
+      } catch (err) {
+        $("modal").close();
+        status("Could not verify shared stash. " + err.message, true);
+        return;
+      }
+    }
+    if (preview !== a) {
+      $("modal").close();
+      return status("Build changed. Run Optimize again.", true);
     }
     $("modal").close();
-    commit(a.next);
+    commit(validateDraft(a.next));
   };
 }
 async function optimize() {
@@ -1138,15 +1198,18 @@ const gearLabelFor = (slot) => (eq) => {
   let text = (found?.name || eq.id) + " · " + (found?.label || eq.base);
   const fillers = eq.fillers ?? (eq.filler ? Array(found?.sockets || 1).fill(eq.filler) : []);
   if (fillers.length) text += " · " + fillers.map((f) => (f ? cat.fillers.find((x) => x.code === f)?.name || f : "empty")).join(", ");
+  if (eq.copyId) text += " · copy " + eq.copyId;
   if (eq.rolls) text += " · rolls " + Object.entries(eq.rolls).map(([k, v]) => `${k}=${v}`).join(", ");
   return text;
 };
 function withAssumptions(draft, source) {
   const copy = structuredClone(draft);
-  for (const k of ["difficulty", "monster", "enemyResist", "sundered", "versus", "objective"]) {
-    if (source[k] === undefined) delete copy[k];
+  for (const k of ["difficulty", "target", "monsterId", "monster", "enemyResist", "sundered", "versus", "objective"]) {
+    if (source[k] === undefined || (source.target && !["difficulty", "target", "objective"].includes(k))) delete copy[k];
     else copy[k] = structuredClone(source[k]);
   }
+  if (copy.objective === "hit") delete copy.timing;
+  if (copy.target) copy.target.difficulty = copy.difficulty;
   return copy;
 }
 async function compareBuilds() {
@@ -1207,7 +1270,7 @@ async function compareBuilds() {
     $("cmp-refresh").hidden = !stale;
     const inspectSide = async (draft) => {
       try {
-        const answer = await post("inspect", draft);
+        const answer = await post("inspect", withStash(draft));
         return { draft, result: answer.result ?? null, error: answer.error ?? answer.conflict ?? null };
       } catch (e) {
         return { draft, result: null, error: e.message };
@@ -1465,10 +1528,13 @@ async function showCharms() {
 
 async function showTarget() {
   const current = d.target ?? { kind: d.monsterId ? "monster" : "average", ...(d.monsterId ? { id: d.monsterId } : {}), difficulty: d.difficulty, ...(d.enemyResist ? { enemyResist: d.enemyResist } : {}), ...(d.versus ? { versus: d.versus } : {}), ...(d.sundered !== undefined ? { sundered: d.sundered } : {}) };
-  let working = structuredClone(current);
+  let working = { ...structuredClone(current), difficulty: d.difficulty };
   const elems = [["all", "All"], ["phys", "Physical"], ["fire", "Fire"], ["cold", "Cold"], ["ltng", "Lightning"], ["pois", "Poison"], ["mag", "Magic"]];
   const render = async () => {
+    const anchor = document.createElement("div");
+    $("content").replaceChildren(anchor);
     const presets = await lib.allNamed("presets").catch(() => []);
+    if (!anchor.isConnected || !$("modal").open) return;
     $("content").innerHTML = `
     <p class="hint">One encounter at a time. Blank means no override (distinct from zero). Applying a preset replaces the whole target context in one undoable edit. Enemy resistance is what the target has; your hero resistance is on the sheet.</p>
     <form id="target-form">
@@ -1488,22 +1554,28 @@ async function showTarget() {
       ${presets.map((p) => `<div class="library-row"><div><strong>${esc(p.name)}</strong> <small>${esc(p.target?.kind ?? "")}${p.target?.id ? " · " + esc(p.target.id) : ""} · ${esc(p.target?.difficulty ?? "")}</small></div>
         <div class="actions"><button data-preset-apply="${esc(p.key)}">Apply</button><button data-preset-rename="${esc(p.key)}">Rename</button><button data-preset-duplicate="${esc(p.key)}">Duplicate</button><button data-preset-delete="${esc(p.key)}">Delete</button></div></div>`).join("") || "<p>No saved encounters.</p>"}
     </fieldset>`;
+    let previewId = 0, searchId = 0;
+    const targetPreview = $("t-preview"), results = $("t-results");
     const preview = async () => {
+      const id = ++previewId;
       try {
         const a = await post("target-preview", { target: working, difficulty: working.difficulty });
-        $("t-preview").textContent = `${a.name} (${a.difficulty}) · ${Object.entries(a.resists).map(([k, v]) => `${k} ${v}`).join(", ")}${a.steps.length ? " · overrides: " + a.steps.map((s) => `${s.element} ${s.from}→${s.to}`).join(", ") : ""}`;
-      } catch (e) { $("t-preview").textContent = e.message; $("t-preview").classList.add("bad"); }
+        if (id !== previewId) return;
+        targetPreview.classList.remove("bad");
+        targetPreview.textContent = `${a.name} (${a.difficulty}) · ${Object.entries(a.resists).map(([k, v]) => `${k} ${v}`).join(", ")}${a.steps.length ? " · overrides: " + a.steps.map((s) => `${s.element} ${s.from}→${s.to}`).join(", ") : ""}`;
+      } catch (e) { if (id === previewId) { targetPreview.textContent = e.message; targetPreview.classList.add("bad"); } }
     };
     const search = async () => {
-      const q = $("t-q").value.trim();
+      const id = ++searchId, q = $("t-q").value.trim();
       try {
         const hits = await post("monsters", { difficulty: working.difficulty, query: q || undefined, limit: 20 });
-        $("t-results").innerHTML = hits.map((m) => `<button type="button" data-monster="${esc(m.id)}">${esc(m.name)} <small>· ${esc(m.id)} · level ${m.level} · fire ${m.resists.fire}, cold ${m.resists.cold}, ltng ${m.resists.ltng}</small></button>`).join("") || "<p>No matches.</p>";
-        $("t-results").onclick = (e) => {
+        if (id !== searchId) return;
+        results.innerHTML = hits.map((m) => `<button type="button" data-monster="${esc(m.id)}">${esc(m.name)} <small>· ${esc(m.id)} · level ${m.level} · fire ${m.resists.fire}, cold ${m.resists.cold}, ltng ${m.resists.ltng}</small></button>`).join("") || "<p>No matches.</p>";
+        results.onclick = (e) => {
           const id = e.target.closest("button")?.dataset.monster;
           if (id) { working = { ...working, kind: "monster", id }; render(); }
         };
-      } catch (e) { $("t-results").textContent = e.message; }
+      } catch (e) { if (id === searchId) results.textContent = e.message; }
     };
     $("t-q").oninput = search;
     $("t-difficulty").onchange = (e) => { working.difficulty = e.target.value; search(); preview(); };
@@ -1572,68 +1644,97 @@ async function showTarget() {
         render();
       };
     });
-    await search();
-    await preview();
+    await Promise.all([search(), preview()]);
   };
   open("Target encounter", "");
   await render();
 }
 
 async function showUpgrades() {
-  let token = null;
-  const render = (a) => {
+  let serial = 0;
+  const snapshot = () => JSON.stringify([activeRecord?.id, withStash(d)]);
+  const render = (a, signature, filters = {}) => {
     const rows = (a?.recommendations ?? []).map((r, i) => `<tr>
       <th>${esc(slotNames[r.slot])}</th><td>${esc(r.item)} · ${esc(r.base)}</td>
       <td>${r.gain >= 0 ? "+" : ""}${fmt(r.gain)}${r.percent !== null ? ` (${fmt(r.percent)}%)` : " (no baseline)"}</td>
-      <td>${esc(r.source)}${r.cost !== null ? " · " + esc(String(r.cost)) : ""}${r.missing?.length ? " · missing " + esc(r.missing.join(" + ")) : ""}</td>
+      <td>${esc(r.source)}${r.cost !== null ? " · " + esc(String(r.cost)) : ""}${r.runes?.length ? " · " + esc(r.runes.join(" + ")) : ""}${r.frames ? " · " + r.frames + " frames" : ""}</td>
       <td>${esc(Object.entries(r.sheetChanges ?? {}).map(([k, v]) => `${k} ${v >= 0 ? "+" : ""}${fmt(v)}`).join(", "))}</td>
       <td><button data-apply="${i}">Apply</button></td></tr>`).join("");
     $("content").innerHTML = `
     <p class="hint">One replacement at a time against your exact loadout, hard points and target. Locked slots and fixed IAS hands are excluded. Prices use your own units; a budget excludes unpriced options.</p>
     <form id="upg-filters">
       <label>Slot<select id="upg-slot"><option value="">All slots</option>${slots.map((s) => `<option value="${s}">${esc(slotNames[s])}</option>`).join("")}</select></label>
-      <label>Source<select id="upg-source"><option value="all">Owned or catalog</option><option value="owned">Owned only</option><option value="catalog">Catalog only</option></select></label>
-      <label>Budget<input id="upg-budget" type="number" min="0" placeholder="none"></label>
+      <label>Source<select id="upg-source"><option value="all">All sources</option><option value="owned">Owned only</option><option value="craft">Craftable only</option><option value="catalog">Catalog only</option></select></label>
+      <label>Budget<input id="upg-budget" type="number" min="0" step="any" placeholder="none"></label>
+      <label>Prices by item name (JSON)<input id="upg-prices" placeholder='{"Magefist": 5}'></label>
       <label>Limit<input id="upg-limit" type="number" min="1" max="50" value="10"></label>
       <button>Search upgrades</button>
     </form>
     <p id="upg-msg" role="status">${a ? (a.recommendations.length ? "" : "No improvement found within the tested scope.") : "Choose filters and search."}</p>
     ${a?.rejected?.length ? `<p class="hint">Excluded as infeasible: ${esc(a.rejected.map((r) => `${r.item} (${r.reason})`).join(" · "))}</p>` : ""}
     <table><thead><tr><th>Slot</th><th>Item</th><th>Gain</th><th>Source</th><th>Sheet changes</th><th></th></tr></thead><tbody>${rows || "<tr><td colspan='6'>No results yet.</td></tr>"}</tbody></table>`;
-    $("upg-filters").onsubmit = async (e) => {
+    const form = $("upg-filters"), msg = $("upg-msg");
+    for (const [id, val] of Object.entries(filters)) $(id).value = val;
+    const active = id => id === serial && form.isConnected && $("modal").open;
+    const fail = error => {
+      msg.textContent = error;
+      msg.classList.add("bad");
+    };
+    const stale = "Inputs changed. Search again before applying.";
+    form.oninput = () => {
+      serial++;
+      if (a) fail(stale);
+      else msg.textContent = "Choose filters and search.";
+      document.querySelectorAll("[data-apply]").forEach(btn => btn.disabled = true);
+    };
+    form.onsubmit = async (e) => {
       e.preventDefault();
-      $("upg-msg").textContent = "Searching…";
+      const id = ++serial, start = snapshot();
+      msg.classList.remove("bad");
+      msg.textContent = "Searching…";
+      document.querySelectorAll("[data-apply]").forEach(btn => btn.disabled = true);
       try {
-        const q = { draft: withStash(d) };
+        const q = { draft: withStash(d), source: $("upg-source").value, limit: +$("upg-limit").value || 10 };
         if ($("upg-slot").value) q.slots = [$("upg-slot").value];
-        q.source = $("upg-source").value;
         if ($("upg-budget").value !== "") q.budget = +$("upg-budget").value;
-        q.limit = Math.max(1, Math.min(50, +$("upg-limit").value || 10));
+        if ($("upg-prices").value.trim()) q.prices = JSON.parse($("upg-prices").value);
         const answer = await post("upgrades", q);
+        if (!active(id)) return;
         if (answer.error) throw Error(answer.error);
-        token = answer.token;
-        render(answer);
-      } catch (err) { $("upg-msg").textContent = err.message; $("upg-msg").classList.add("bad"); }
+        if (start !== snapshot()) return fail(stale);
+        render(answer, start, Object.fromEntries(Array.from(form.elements).filter(el => el.id).map(el => [el.id, el.value])));
+      } catch (err) { if (active(id)) fail(err.message); }
     };
     document.querySelectorAll("[data-apply]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const rec = a.recommendations[+btn.dataset.apply];
-        if (!rec || !token) return;
-        const signature = JSON.stringify([d.class, d.level, d.difficulty, d.skill, d.monsterId, d.target, d.objective, d.constraints]);
-        if (token.signature !== signature || (d.ownership === "stash" && token.stashRevision !== stashRevision)) {
-          $("upg-msg").textContent = "Your inputs changed after this search. Search again before applying.";
-          $("upg-msg").classList.add("bad");
-          return;
-        }
-        if (rec.source === "catalog" && d.ownership && d.ownership !== "unrestricted") {
-          if (!confirm(`${rec.item} is not in your owned stock. Switch this build to Unrestricted ownership and apply?`)) return;
-        }
+        if (!rec || signature !== snapshot()) return fail(stale);
         const next = structuredClone(d);
+        const restricted = d.ownership ? d.ownership !== "unrestricted" : !!d.inventory;
+        if (rec.source === "catalog" && restricted) {
+          if (!confirm(`${rec.item} requires Unrestricted ownership. Switch this build and apply?`)) return;
+          next.ownership = "unrestricted";
+        }
         next.equipment[rec.slot] = rec.exact;
-        if (rec.source === "catalog" && d.ownership && d.ownership !== "unrestricted") next.ownership = "unrestricted";
-        $("modal").close();
-        commit(next);
-        status(`Applied ${rec.item} to ${slotNames[rec.slot]}. Undo restores the previous exact gear.`);
+        const id = ++serial;
+        try {
+          const check = await post("inspect", withStash(next));
+          const revision = withStash(d).stashRevision;
+          if (revision !== undefined && revision !== (await lib.loadStash())?.revision) {
+            if (active(id)) fail(stale);
+            return;
+          }
+          if (!active(id)) return;
+          if (signature !== snapshot()) return fail(stale);
+          if (check.error) throw Error(check.error);
+          const r = check.result;
+          const score = unroundedDps(check) ?? r.damageExact;
+          if (!r.feasible || !Number.isFinite(score) || Math.abs(score - rec.after) > 0.005001)
+            return fail("This upgrade no longer reproduces the predicted result. Search again.");
+          commit(validateDraft(next));
+          $("modal").close();
+          status(`Applied ${rec.item} to ${slotNames[rec.slot]}. Undo restores the previous exact gear.`);
+        } catch (err) { if (active(id)) fail(err.message); }
       };
     });
   };
@@ -1645,12 +1746,14 @@ async function showStash() {
   if (!runewordCache) {
     try { runewordCache = await post("runewords", {}); } catch { runewordCache = []; }
   }
+  // Broadcast updates must not advance the revision of an already-open editor.
   let draftStash = structuredClone(stashDoc);
+  let editorRevision = stashRevision;
   const gearItems = [];
   const seen = new Set();
   for (const slot of slots) for (const g of cat.gear[slot] ?? []) {
     const key = g.id + "|" + g.base;
-    if (!seen.has(key)) { seen.add(key); gearItems.push(g); }
+    if (!seen.has(key)) { seen.add(key); gearItems.push({ ...g, slot }); }
   }
   const runeFillers = (cat.fillers ?? []).filter((f) => /^r\d\d$/.test(f.code));
   const render = () => {
@@ -1661,17 +1764,40 @@ async function showStash() {
     <p id="stash-msg" role="status"></p>
     <label>Search copies<input id="stash-q" type="search" value="${esc(q)}" placeholder="Name or base"></label>
     <div id="stash-copies">${copies.map((c) => `<div class="library-row"><div><strong>${esc(c.name)}</strong> <small>${esc(c.kind)}${c.base ? " · " + esc(c.base) : ""}${c.fillers?.length ? " · " + esc(c.fillers.map((f) => f ?? "empty").join(", ")) : ""}${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</small></div>
-      <div class="actions"><button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
+      <div class="actions">${c.kind !== "charm" ? `<button data-edit-copy="${esc(c.id)}">Edit copy</button>` : ""}<button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
     <form id="add-item"><label>Add item copy<select id="add-item-sel">${gearItems.map((g) => `<option value="${esc(g.id)}|${esc(g.base)}">${esc(g.name)} · ${esc(g.label)}</option>`).join("")}</select></label><button>Add</button></form>
     <form id="add-word"><label>Finished runeword<select id="add-word-sel">${runewordCache.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${esc(w.runes.join(" + "))}</option>`).join("")}</select></label><label>Base<input id="add-word-base" placeholder="e.g. qui" required></label><button>Add</button></form>
-    <form id="add-base"><label>Base code<input id="add-base-code" placeholder="e.g. qui" required></label><label>Sockets<input id="add-base-sockets" type="number" min="1" max="6" value="4" required></label><label>Count<input id="add-base-count" type="number" min="1" value="1" required></label><button>Add</button></form>
+    <form id="add-base"><label>Base code<input id="add-base-code" placeholder="e.g. qui" required></label><label>Sockets<input id="add-base-sockets" type="number" min="1" max="6" value="4" required></label><label>Count (0 removes)<input id="add-base-count" type="number" min="0" value="1" required></label><button>Add</button></form>
     <fieldset><legend>Loose runes</legend>${runeFillers.map((f) => `<label>${esc(f.name)}<input data-rune="${esc(f.code)}" type="number" min="0" value="${draftStash.runes[f.name] ?? 0}"></label>`).join("")}</fieldset>
     <fieldset><legend>Socketed bases</legend>${draftStash.bases.map((b) => `<p>${esc(b.code)} · ${b.sockets} sockets · ×${b.count}</p>`).join("") || "<p>None.</p>"}</fieldset>
     <form id="craft-check"><label>Check craft<select id="craft-word">${runewordCache.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${esc(w.runes.join(" + "))}</option>`).join("")}</select></label><button>Preview</button></form>
     <p id="craft-result"></p>
     <div class="actions sticky"><button id="stash-export">Export backup</button><label class="import">Restore backup<input id="stash-file" type="file" accept="application/json,.json" hidden></label><button id="stash-save" class="gold">Save stash</button></div>`;
-    $("stash-q").oninput = render;
+    $("stash-q").oninput = e => {
+      const caret = e.target.selectionStart;
+      render();
+      $("stash-q").focus();
+      $("stash-q").setSelectionRange(caret, caret);
+    };
     $("stash-copies").onclick = async (e) => {
+      const editId = e.target.closest("button")?.dataset.editCopy;
+      if (editId) {
+        const copy = draftStash.copies.find(c => c.id === editId);
+        const row = gearItems.find(g => g.name === copy.name && (!copy.base || g.base === copy.base));
+        if (!row) {
+          $("stash-msg").textContent = "Select a character with the required class and level to edit this item.";
+          return;
+        }
+        await itemDetail(row.slot, { ...copy, id: row.id, base: row.base }, {
+          editCopy(entry) {
+            if (entry) draftStash = updateCopy(draftStash, editId, { rolls: entry.rolls, fillers: entry.fillers });
+            $("title").textContent = "Shared stash";
+            render();
+            if (entry) $("stash-msg").textContent = "Copy updated. Save stash to keep your changes.";
+          },
+        });
+        return;
+      }
       const id = e.target.closest("button")?.dataset.remove;
       if (!id || !confirm("Remove this copy from the shared stash? Builds using it keep their exact snapshot.")) return;
       try { draftStash = removeCopy(draftStash, id); render(); } catch (err) { $("stash-msg").textContent = err.message; }
@@ -1702,22 +1828,31 @@ async function showStash() {
     };
     document.querySelectorAll("[data-rune]").forEach((input) => {
       input.onchange = () => {
+        craftId++; craftResult.textContent = "";
         const f = runeFillers.find((x) => x.code === input.dataset.rune);
         try { draftStash = setRuneCount(draftStash, f.name, Math.max(0, Math.trunc(+input.value))); } catch (err) { $("stash-msg").textContent = err.message; }
       };
     });
-    $("craft-check").onsubmit = (e) => {
+    const craftResult = $("craft-result");
+    let craftId = 0;
+    $("craft-word").onchange = () => { craftId++; craftResult.textContent = ""; };
+    $("craft-check").onsubmit = async (e) => {
       e.preventDefault();
       const w = runewordCache.find((x) => x.name === $("craft-word").value);
       if (!w) return;
-      if (hasFinishedWord(draftStash, w.name)) $("craft-result").textContent = `An owned finished ${w.name} exists — no ingredients needed.`;
-      else {
-        const missing = craftShortage(draftStash, w.runes);
-        $("craft-result").textContent = missing.length ? `Missing: ${missing.map((m) => `${m.missing}× ${m.rune}`).join(", ")}.` : `Craftable now: ${w.runes.join(" + ")}.`;
-      }
+      const id = ++craftId;
+      try {
+        const a = await post("craft-preview", { ...d, stash: draftStash, word: w.id });
+        if (id !== craftId) return;
+        const missing = a.missing.map(m => `${m.count}× ${m.name}`);
+        if (!a.base) missing.push(`a compatible ${w.runes.length}-socket base`);
+        craftResult.textContent = a.owned ? `A finished ${w.name} is available. No ingredients needed.`
+          : missing.length ? "Missing: " + missing.join(", ") + "."
+          : `Craftable on ${a.base} with ${w.runes.join(" + ")}.`;
+      } catch (err) { if (id === craftId) craftResult.textContent = err.message; }
     };
     $("stash-export").onclick = () => {
-      download("horadric-stash.json", JSON.stringify(serializeStash(draftStash), null, 2));
+      download("horadric-stash.json", JSON.stringify(serializeStash(draftStash)));
     };
     $("stash-file").onchange = async (e) => {
       const file = e.target.files[0];
@@ -1725,19 +1860,21 @@ async function showStash() {
       try {
         const restored = importStash(await file.text());
         if (!confirm(`Replace the shared stash with this backup (${restored.copies.length} copies)? Saved builds are unchanged.`)) return;
-        await persistStash(restored);
-        draftStash = structuredClone(stashDoc);
-        $("stash-msg").textContent = "Backup restored.";
+        const saved = await persistStash(restored, editorRevision);
+        editorRevision = saved.revision;
+        draftStash = structuredClone(saved);
+        if (d.ownership === "stash" || d.charms) refresh();
         render();
+        $("stash-msg").textContent = "Backup restored.";
       } catch (err) {
         $("stash-msg").textContent = "Restore failed, stash unchanged: " + err.message;
       }
     };
     $("stash-save").onclick = async () => {
       try {
-        await persistStash(draftStash);
+        editorRevision = (await persistStash(draftStash, editorRevision)).revision;
         $("stash-msg").textContent = `Saved (revision ${stashRevision}).`;
-        if (d.ownership === "stash") refresh();
+        if (d.ownership === "stash" || d.charms) refresh();
       } catch (err) {
         $("stash-msg").textContent = "Save failed, stash unchanged: " + err.message;
       }
@@ -1756,7 +1893,14 @@ async function init() {
       stashRevision = stored.revision ?? 1;
       stashLoaded = true;
     } else {
-      await persistStash(emptyStash());
+      try { await persistStash(emptyStash(), 0); }
+      catch (e) {
+        if (!(e instanceof ConflictError)) throw e;
+        // Two tabs opened a fresh library together. Adopt the winning write.
+        stashDoc = validateStash(await lib.loadStash());
+        stashRevision = stashDoc.revision;
+        stashLoaded = true;
+      }
     }
   } catch (e) {
     status("Shared stash could not be loaded: " + e.message, true);
@@ -1770,7 +1914,7 @@ async function init() {
           if (fresh && fresh.revision > stashRevision) {
             stashDoc = validateStash(fresh);
             stashRevision = fresh.revision;
-            if (d.ownership === "stash") refresh();
+            if (d.ownership === "stash" || d.charms) refresh();
           }
         } catch { /* keep local snapshot; next save reports the conflict */ }
         return;
@@ -1861,6 +2005,8 @@ $("settings").onchange = (e) => {
   } else if (id === "primary") {
     selected = value;
     commit({ ...d, skill: value });
+  } else if (id === "difficulty" && d.target) {
+    commit({ ...d, difficulty: value, target: { ...d.target, difficulty: value } });
   } else if (id === "level") {
     commit({ ...d, level: Math.max(1, Math.min(99, Math.trunc(+value))) }, { reload: true });
   } else {

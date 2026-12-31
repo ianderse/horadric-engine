@@ -86,6 +86,31 @@ test("stashToInventory validates copies against the tables", () => {
   assert.deepEqual(withBase.bases, [{ code: "crs", sockets: 4 }, { code: "crs", sockets: 4 }]);
 });
 
+test("exact stash ring copies preserve identity and rolls without treating rings as socketed bases", () => {
+  const svc = new Service();
+  const inventory = stashToInventory(twoRings(), svc.items, (n) => svc.optimizer.runeNumber(n));
+  const req = { class: "Sorceress", level: 80, skill: "Fire Ball", difficulty: "normal" as const,
+    skillPoints: { "Fire Ball": 1, "Fire Bolt": 1 }, inventory,
+    exactGear: {
+      ring1: { id: "unique:Ring of Engagement", base: "rin", copyId: "ring-1", rolls: { "2:hp": 10 } },
+      ring2: { id: "unique:Ring of Engagement", base: "rin", copyId: "ring-2", rolls: { "2:hp": 20 } },
+    } };
+  const result = svc.evaluate(req);
+  const gear = Object.fromEntries(result.gear.map((g) => [g.slot, g.exact]));
+  assert.equal(result.sheet.life, svc.evaluate({ ...req, inventory: undefined, exactGear: {} }).sheet.life + 30);
+  assert.deepEqual(gear.ring1, req.exactGear.ring1);
+  assert.deepEqual(gear.ring2, req.exactGear.ring2);
+  assert.throws(() => svc.evaluate({ ...req, exactGear: { ring1: req.exactGear.ring1, ring2: req.exactGear.ring1 } }), /inventory|available|copy/i);
+});
+
+test("stash import rejects invalid roll keys, ranges and socket fillers", () => {
+  const svc = new Service();
+  const convert = (copy: any) => stashToInventory({ copies: [copy] }, svc.items, (n) => svc.optimizer.runeNumber(n));
+  assert.throws(() => convert({ id: "r", kind: "item", name: "Ring of Engagement", base: "rin", rolls: { "99:nope": 1 } }), /Unknown roll override/);
+  assert.throws(() => convert({ id: "r", kind: "item", name: "Ring of Engagement", base: "rin", rolls: { "2:hp": 99 } }), /between 10 and 20/);
+  assert.throws(() => convert({ id: "r", kind: "item", name: "Magefist", base: "tgl", fillers: ["not-a-gem"] }), /Expected 0 socket fillers|Unknown socket filler/);
+});
+
 test("build documents carry ownership and stash revision without breaking legacy drafts", () => {
   const draft = validateDraft({
     class: "Sorceress", level: 30, difficulty: "normal", questsDone: true, spareStats: "vitality",
@@ -95,4 +120,25 @@ test("build documents carry ownership and stash revision without breaking legacy
   assert.equal(draft.ownership, "stash");
   assert.equal(draft.stashRevision, 3);
   assert.throws(() => validateDraft({ ...draft, ownership: "cloud" }), /ownership/);
+});
+
+test("bound rolls, installed fillers and loose crafting resources are independent", () => {
+  const svc = new Service();
+  const { optimizer } = svc;
+  const convert = (stash: Parameters<typeof stashToInventory>[0]) => stashToInventory(stash, svc.items, n => optimizer.runeNumber(n));
+  const ring = { id: "unique:Ring of Engagement", base: "rin", copyId: "ring-1", rolls: { "2:hp": 20 } };
+  assert.throws(() => optimizer.validateEquipment("Sorceress", 80, "avg", { ring1: ring }, convert(twoRings())), /copy|rolls/);
+  const armor = { id: "unique:Spirit Forge", base: "xng", copyId: "forge", fillers: ["r09", "r09"] };
+  const lore = svc.items.find("Lore").find(i => i.runes)!;
+  const helm = { id: lore.id, base: "cap" };
+  const stash = { copies: [{ id: "forge", kind: "item" as const, name: "Spirit Forge", base: "xng", fillers: ["r09", null] }],
+    runes: { Ort: 1, Sol: 1 }, bases: [{ code: "cap", sockets: 2, count: 1 }] };
+  const stock = optimizer.validateEquipment("Sorceress", 80, "avg", { armor }, convert(stash))!;
+  assert.deepEqual(stock.craftShortage(lore, svc.items).missing, [{ code: "r09", count: 1 }]);
+  assert.throws(() => optimizer.validateEquipment("Sorceress", 80, "avg", { armor, helm }, convert(stash)), /inventory/);
+  assert.throws(() => optimizer.validateEquipment("Sorceress", 80, "avg", { armor: { ...armor, fillers: [null, null] } }, convert(stash)), /Installed/);
+  const available = convert({ ...stash, runes: { Ort: 2, Sol: 1 } });
+  const result = svc.evaluate({ class: "Sorceress", level: 80, skill: "Fire Ball", exactGear: { armor, helm }, inventory: available });
+  assert.ok(result.inventoryUsed?.some(r => r.name === "Lore" && r.source === "craft"));
+  assert.deepEqual(stash.runes, { Ort: 1, Sol: 1 });
 });

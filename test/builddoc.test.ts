@@ -71,3 +71,25 @@ test("import rejects fractional per-copy rolls", () => {
   const draft = { ...starter(), equipment: { ring1: { id: "unique:Ring of Engagement", base: "rin", rolls: { "2:hp": 12.5 } } } };
   assert.throws(() => parseDocument(JSON.stringify({ format: FORMAT, version: CURRENT_VERSION, draft })), /whole number/);
 });
+
+test("timing profiles preserve class, skill and exact-hand measurement context", () => {
+  const draft = {
+    ...starter(),
+    timing: {
+      stat: "ias",
+      breakpoints: [{ minimum: 0, frames: 30 }, { minimum: 20, frames: 25 }],
+      context: { class: "Paladin", skill: "Zeal", weapon: "unique:The Gnasher|hax", offhand: "empty" },
+    },
+    recovery: { breakpoints: [{ minimum: 0, frames: 9 }, { minimum: 20, frames: 8 }], source: "measured" },
+  };
+  assert.deepEqual(parseDocument(JSON.stringify(serializeDocument("Timing", draft))).draft.timing, draft.timing);
+  assert.throws(() => validateDraft({ ...draft, timing: { ...draft.timing, context: { class: "Paladin", unexpected: "bad" } } }), /Unknown timing.context/);
+});
+
+test("timing and recovery documents reject malformed, non-monotonic or fractional profiles", () => {
+  const base = starter();
+  const timing = { stat: "fcr", breakpoints: [{ minimum: 0, frames: 13 }, { minimum: 105, frames: 8 }] };
+  assert.throws(() => validateDraft({ ...base, timing: { ...timing, breakpoints: [{ minimum: 1, frames: 13 }] } }), /start at zero/);
+  assert.throws(() => validateDraft({ ...base, timing: { ...timing, breakpoints: [{ minimum: 0, frames: 13 }, { minimum: 0, frames: 8 }] } }), /must increase/);
+  assert.throws(() => validateDraft({ ...base, recovery: { breakpoints: [{ minimum: 0, frames: 9 }, { minimum: 20.5, frames: 8 }] } }), /integer minimums/);
+});

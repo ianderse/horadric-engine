@@ -15,3 +15,5 @@ export function buildComparison(
   a: CompareSide, b: CompareSide,
   options?: { gearLabels?: Record<string, (eq: Record<string, unknown>) => string>; diffOnly?: boolean },
 ): { comparable: boolean; rows: CompareRow[]; errors: { a: string | null; b: string | null } };
+export function comparisonTarget(draft: Record<string, unknown>): Record<string, unknown>;
+export function unroundedDps(side: CompareSide): number | null;

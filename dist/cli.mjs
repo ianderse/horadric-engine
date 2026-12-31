@@ -562,12 +562,61 @@ function compareUpgrades(options, baseline, slots, current, candidates, evaluate
   return { before: round2(before), recommendations: rows.slice(0, limit) };
 }
 
+// src/exact.ts
+function resolveFillers(exact, sockets, level, gems, bases, isRuneword) {
+  if (exact.filler !== void 0 && exact.fillers !== void 0)
+    throw new Error("Exact equipment mixes legacy filler with fillers.");
+  if (isRuneword && (exact.filler !== void 0 || exact.fillers?.length))
+    throw new Error("Runeword sockets are fixed by the recipe and cannot be replaced.");
+  const list = exact.fillers ?? (exact.filler !== void 0 ? Array(sockets).fill(exact.filler) : Array(sockets).fill(null));
+  if (list.length !== sockets) throw new Error(`Expected ${sockets} socket fillers, got ${list.length}.`);
+  for (const f of list) {
+    if (f === null) continue;
+    const g = gems.get(f);
+    if (!g) throw new Error(`Unknown socket filler "${f}".`);
+    if (num(bases.get(f)?.levelreq) > level) throw new Error(`Socket filler "${g.name}" needs level ${bases.get(f)?.levelreq}.`);
+  }
+  return list;
+}
+function rollRestriction(group) {
+  if (!group.some((m) => m.min < m.max)) return "Fixed value";
+  if (group.some((m) => m.perLevel)) return "Scales with character level";
+  if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) return "Damage range endpoints";
+  if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) return "Proc or charge level";
+  if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) return "Fixed item property";
+  if (group.some((m) => m.min !== group[0].min || m.max !== group[0].max)) return "Multiple ranges";
+}
+function applyRolls(mods, rolls) {
+  if (!rolls) return mods;
+  const out = mods.map((m) => ({ ...m }));
+  for (const [key, value] of Object.entries(rolls)) {
+    const group = out.filter((m) => m.src === key);
+    if (!group.length) throw new Error(`Unknown roll override "${key}".`);
+    if (!Number.isSafeInteger(value)) throw new Error(`Roll override "${key}" must be a whole number.`);
+    const reason = rollRestriction(group);
+    if (reason) throw new Error(`Roll override "${key}" is read-only (${reason}).`);
+    const { min: lo, max: hi } = group[0];
+    if (value < lo || value > hi) throw new Error(`Roll override "${key}" must be between ${lo} and ${hi}.`);
+    for (const m of group) {
+      m.min = value;
+      m.max = value;
+    }
+  }
+  return out;
+}
+
 // src/inventory.ts
 var Stock = class {
   counts = /* @__PURE__ */ new Map();
+  owned = /* @__PURE__ */ new Map();
+  copiesByItem = /* @__PURE__ */ new Map();
+  hasExactCopies = false;
+  get exactCopies() {
+    return this.hasExactCopies;
+  }
   bases = /* @__PURE__ */ new Set();
   constructor(input, items, runeNumber) {
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.entries(input).some(([k, v]) => !["items", "runewords", "bases", "runes"].includes(k) || !Array.isArray(v)))
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.entries(input).some(([k, v]) => !["items", "runewords", "bases", "runes", "copies"].includes(k) || !Array.isArray(v)))
       throw new Error("Inventory expects arrays of items, runewords, bases and runes.");
     const add = (k) => this.counts.set(k, (this.counts.get(k) ?? 0) + 1);
     const item = (name, word) => {
@@ -582,8 +631,30 @@ var Stock = class {
       this.bases.add(b);
       return b;
     };
-    for (const name of input.items ?? []) add("item:" + item(name, false).name);
-    for (const { name, base: code } of input.runewords ?? []) {
+    this.hasExactCopies = input.copies !== void 0;
+    if (this.hasExactCopies) {
+      if (input.copies.length > 1e4) throw new Error("Inventory exceeds the 10000-copy limit.");
+      for (const copy of input.copies) {
+        if (!copy.id || this.owned.has(copy.id)) throw new Error(`Duplicate or empty inventory copy id: ${copy.id}`);
+        if (copy.kind !== "item" && copy.kind !== "runeword") throw new Error(`Unknown inventory copy kind: ${copy.kind}`);
+        const it = item(copy.name, copy.kind === "runeword");
+        const b = items.d.bases.get(copy.base);
+        if (!b || copy.kind === "runeword" && b.spawnable !== "1") throw new Error(`Invalid inventory copy base: ${copy.base}`);
+        if (copy.kind === "runeword" && !items.fits(it, b)) throw new Error(`${it.name} cannot use base ${copy.base}`);
+        if (copy.kind === "item" && it.base?.code !== copy.base) throw new Error(`${it.name} must use its catalog base ${it.base?.code ?? "(none)"}.`);
+        if (copy.kind === "runeword") {
+          base(copy.base, it.runes.length);
+          this.bases.add(b);
+        }
+        const normalized = { ...copy, name: it.name };
+        this.owned.set(copy.id, normalized);
+        const key = it.id + "|" + copy.base;
+        if (!this.copiesByItem.has(key)) this.copiesByItem.set(key, []);
+        this.copiesByItem.get(key).push(normalized);
+        this.counts.set("copy:" + copy.id, 1);
+      }
+    } else for (const name of input.items ?? []) add("item:" + item(name, false).name);
+    if (!this.hasExactCopies) for (const { name, base: code } of input.runewords ?? []) {
       const it = item(name, true);
       if (!items.fits(it, base(code, it.runes.length))) throw new Error(`${name} cannot use base ${code}`);
       add(`word:${it.name}:${code}`);
@@ -595,33 +666,30 @@ var Stock = class {
     for (const name of input.runes ?? []) add("r" + String(runeNumber(name)).padStart(2, "0"));
   }
   allows(it, base) {
+    if (this.copiesFor(it, base).length) return true;
     return this.consume([{ item: it, base }]);
+  }
+  copiesFor(it, base) {
+    return this.copiesByItem.get(it.id + "|" + base.code)?.filter((c) => this.counts.get("copy:" + c.id)) ?? [];
+  }
+  copy(id) {
+    return this.owned.get(id);
   }
   /** Permanently reserve gear from this stock (e.g. fixed companion gear).
    *  Returns false without changing counts when the gear cannot be reserved. */
   take(gear, exactRunes) {
-    const spent2 = /* @__PURE__ */ new Map();
-    const take = (k) => {
-      const n = (spent2.get(k) ?? 0) + 1;
-      if (n > (this.counts.get(k) ?? 0)) return false;
-      spent2.set(k, n);
-      return true;
-    };
-    if (exactRunes) for (const [code, n] of exactRunes) {
-      const owned = this.counts.get(code) ?? 0;
-      if ((spent2.get(code) ?? 0) + n > owned) return false;
-      spent2.set(code, (spent2.get(code) ?? 0) + n);
-    }
-    for (const c of gear) {
-      if (!c.item) continue;
-      const { name, runes } = c.item, base = c.base.code;
-      if (take(runes ? `word:${name}:${base}` : "item:" + name)) continue;
-      if (!runes || !take(`base:${base}:${runes.length}`) || !runes.every(take)) return false;
-    }
-    for (const [k, n] of spent2) this.counts.set(k, (this.counts.get(k) ?? 0) - n);
-    return true;
+    return this.consume(gear, void 0, exactRunes, true);
   }
-  consume(gear, report, exactRunes) {
+  craftShortage(word, items) {
+    const recipe = word.runes;
+    const available = [...this.owned.values()].find((c) => c.name === word.name && this.counts.get("copy:" + c.id));
+    const base = [...this.bases].find((b) => items.fits(word, b) && this.counts.get(`base:${b.code}:${recipe.length}`));
+    const need = /* @__PURE__ */ new Map();
+    for (const rune of recipe) need.set(rune, (need.get(rune) ?? 0) + 1);
+    const missing = [...need].map(([code, count]) => ({ code, count: count - (this.counts.get(code) ?? 0) })).filter((m) => m.count > 0);
+    return { owned: available?.id, base: base?.code, missing };
+  }
+  consume(gear, report, exactRunes, reserve = false) {
     const spent2 = /* @__PURE__ */ new Map();
     const take = (k) => {
       const n = (spent2.get(k) ?? 0) + 1;
@@ -636,6 +704,12 @@ var Stock = class {
     }
     for (const c of gear) {
       if (!c.item) continue;
+      if (this.hasExactCopies && c.copyId) {
+        const copy = this.owned.get(c.copyId);
+        if (!copy || copy.name !== c.item.name || copy.base !== c.base.code || copy.kind !== (c.item.runes ? "runeword" : "item") || !take("copy:" + copy.id)) return false;
+        report?.push({ name: copy.name, base: copy.base, source: "owned", copyId: copy.id });
+        continue;
+      }
       const { name, runes } = c.item, base = c.base.code;
       if (take(runes ? `word:${name}:${base}` : "item:" + name)) {
         report?.push({ name, base, source: "owned" });
@@ -644,6 +718,7 @@ var Stock = class {
         report?.push({ name, base, source: "craft", runes });
       }
     }
+    if (reserve) for (const [k, n] of spent2) this.counts.set(k, (this.counts.get(k) ?? 0) - n);
     return true;
   }
 };
@@ -684,8 +759,25 @@ function throughput(req, skill) {
   if (skill.summon || skill.aura === "1" || skill.EType === "pois") throw new Error("DPS requires a direct hit skill.");
   const { stat, breakpoints, hitsPerCycle = 1, hitChance = 1 } = req.timing ?? casting(skill);
   if (stat !== "ias" && stat !== "fcr") throw new Error("Timing stat must be ias or fcr.");
+  const context = req.timing?.context;
+  if (context?.class && parseClass(context.class) !== parseClass(req.class))
+    throw new Error("Measured timing belongs to a different class. Reconfirm the profile.");
+  if (context?.skill && context.skill.toLowerCase() !== skill.skill.toLowerCase())
+    throw new Error("Measured timing belongs to a different skill. Reconfirm the profile.");
   if (stat === "ias" && (!req.locked?.weapon || !req.locked.offhand)) {
     throw new Error('IAS timing requires fixed weapon and offhand slots. Use "empty" for an unused hand.');
+  }
+  if (stat === "ias" && context) {
+    const hand = (slot) => {
+      const exact = req.exactGear?.[slot];
+      if (exact) return `${exact.id}|${exact.base}`;
+      return req.locked?.[slot]?.toLowerCase() === "empty" ? "empty" : void 0;
+    };
+    for (const slot of ["weapon", "offhand"]) {
+      const actual = hand(slot), recorded = context[slot];
+      if (recorded && actual !== recorded)
+        throw new Error(`Measured IAS timing uses different ${slot} hands. Reconfirm the profile for the current gear.`);
+    }
   }
   if (!Number.isFinite(hitsPerCycle) || hitsPerCycle <= 0 || !Number.isFinite(hitChance) || hitChance <= 0 || hitChance > 1)
     throw new Error("Use positive hitsPerCycle and hitChance in (0, 1].");
@@ -704,7 +796,8 @@ function throughput(req, skill) {
         hitsPerCycle,
         hitChance,
         nextBreakpoint: tier.nextMinimum,
-        expectedDps: Math.round(dps(r) * 10) / 10
+        expectedDps: Math.round(dps(r) * 10) / 10,
+        breakpoints: rows.map(({ minimum, frames }) => ({ minimum, frames }))
       };
     }
   };
@@ -1096,51 +1189,10 @@ function checkSlots(gear) {
     if (typeof item !== "string" || !item.trim()) throw new Error(`Specify an item or "empty" for ${slot}.`);
   }
 }
-function resolveFillers(exact, sockets, level, gems, bases, isRuneword) {
-  if (exact.filler !== void 0 && exact.fillers !== void 0)
-    throw new Error("Exact equipment mixes legacy filler with fillers.");
-  if (isRuneword && (exact.filler !== void 0 || exact.fillers?.length))
-    throw new Error("Runeword sockets are fixed by the recipe and cannot be replaced.");
-  const list = exact.fillers ?? (exact.filler !== void 0 ? Array(sockets).fill(exact.filler) : Array(sockets).fill(null));
-  if (list.length !== sockets) throw new Error(`Expected ${sockets} socket fillers, got ${list.length}.`);
-  for (const f of list) {
-    if (f === null) continue;
-    const g = gems.get(f);
-    if (!g) throw new Error(`Unknown socket filler "${f}".`);
-    if (num(bases.get(f)?.levelreq) > level) throw new Error(`Socket filler "${g.name}" needs level ${bases.get(f)?.levelreq}.`);
-  }
-  return list;
-}
-function rollRestriction(group) {
-  if (!group.some((m) => m.min < m.max)) return "Fixed value";
-  if (group.some((m) => m.perLevel)) return "Scales with character level";
-  if (group.some((m) => /^(.*)(min|max)dam$/.test(m.stat) || m.stat === "mindamage" || m.stat === "maxdamage")) return "Damage range endpoints";
-  if (group.some((m) => m.stat.startsWith("item_skillon") || m.stat === "item_charged_skill")) return "Proc or charge level";
-  if (group.some((m) => ["item_numsockets", "item_levelreq", "ethereal", "indestructible", "item_cannotbefrozen"].includes(m.stat))) return "Fixed item property";
-  if (group.some((m) => m.min !== group[0].min || m.max !== group[0].max)) return "Multiple ranges";
-}
-function applyRolls(mods, rolls) {
-  if (!rolls) return mods;
-  const out = mods.map((m) => ({ ...m }));
-  for (const [key, value] of Object.entries(rolls)) {
-    const group = out.filter((m) => m.src === key);
-    if (!group.length) throw new Error(`Unknown roll override "${key}".`);
-    if (!Number.isSafeInteger(value)) throw new Error(`Roll override "${key}" must be a whole number.`);
-    const reason = rollRestriction(group);
-    if (reason) throw new Error(`Roll override "${key}" is read-only (${reason}).`);
-    const { min: lo, max: hi } = group[0];
-    if (value < lo || value > hi) throw new Error(`Roll override "${key}" must be between ${lo} and ${hi}.`);
-    for (const m of group) {
-      m.min = value;
-      m.max = value;
-    }
-  }
-  return out;
-}
 var EMPTY = { name: "(empty)", vec: [], types: /* @__PURE__ */ new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
 function socketRunes(gear) {
   const demand = /* @__PURE__ */ new Map();
-  for (const c of gear) for (const code of c.fixedFillers ?? []) {
+  for (const c of gear) for (const code of c.looseFillers ?? (c.copyId ? [] : c.fixedFillers ?? [])) {
     if (code && /^r\d\d$/.test(code)) demand.set(code, (demand.get(code) ?? 0) + 1);
   }
   return demand;
@@ -1161,15 +1213,16 @@ var Optimizer = class {
     if (!["normal", "nightmare", "hell"].includes(difficulty)) throw new Error("Invalid difficulty");
     if (req.questsDone !== void 0 && typeof req.questsDone !== "boolean") throw new Error("questsDone must be boolean");
     const enemyRes = { ...this.typicalResists(difficulty) };
-    const monsterId = t?.kind === "monster" ? t.id : req.monsterId;
+    const monsterId = t ? t.kind === "monster" ? t.id : void 0 : req.monsterId;
+    if (t?.kind === "monster" && !monsterId) throw new Error("Monster target requires an id.");
     if (monsterId) Object.assign(enemyRes, this.monsterResistsById(monsterId, difficulty).resists);
     else if (!t && req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
-    const overrides = t?.enemyResist ?? req.enemyResist;
+    const overrides = t ? t.enemyResist : req.enemyResist;
     for (const e of ELEMS) {
       const v = overrides?.[e] ?? overrides?.all;
       if (v !== void 0) enemyRes[e] = v;
     }
-    const b = { cls, level: req.level, difficulty, points: /* @__PURE__ */ new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: t?.sundered ?? req.sundered ?? false, versus: t?.versus ?? req.versus };
+    const b = { cls, level: req.level, difficulty, points: /* @__PURE__ */ new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: t ? t.sundered ?? false : req.sundered ?? false, versus: t ? t.versus : req.versus };
     const keys = new Keys();
     const sim = new Sim(d, b, keys, skill);
     if (num(skill.reqlevel) > req.level) throw new Error(`${d.skillName(skill)} needs level ${skill.reqlevel}.`);
@@ -1286,6 +1339,13 @@ var Optimizer = class {
       bonuses: (it.setBonuses ?? []).map((x) => ({ need: x.need, vec: toVec(d, keys, x.mods, b.level, roll) }))
     };
   }
+  candForCopy(p, it, base, copy) {
+    const candidate = this.cand(p, it, base, copy.rolls);
+    if (!candidate) return void 0;
+    if (copy.fillers?.some((code) => code && num(this.d.bases.get(code)?.levelreq) > p.b.level)) return void 0;
+    const fillers = resolveFillers({ id: it.id, base: base.code, ...copy.fillers ? { fillers: copy.fillers } : {} }, candidate.sockets, p.b.level, this.d.gems, this.d.bases, !!it.runes);
+    return { ...candidate, copyId: copy.id, ownedRolls: copy.rolls, fixedSockets: candidate.sockets, fixedFillers: fillers, sockets: 0 };
+  }
   /** Reserve fixed hireling gear from shared stock before hero candidates. */
   reserveMercenary(p, req, stock) {
     if (!stock || !req.mercenary?.gear) return;
@@ -1295,7 +1355,8 @@ var Optimizer = class {
       const item = this.items.all.find((i) => i.id === entry.id);
       const base = this.d.bases.get(entry.base);
       if (!item || !base) throw new Error(`Invalid mercenary gear for ${slot}: ${entry.id} on ${entry.base}.`);
-      const c = this.cand(p, item, base);
+      const ownedCopy = entry.copyId ? stock.copy(entry.copyId) : stock.copiesFor(item, base)[0];
+      const c = ownedCopy ? this.candForCopy(p, item, base, ownedCopy) : this.cand(p, item, base, entry.rolls);
       if (!c) throw new Error(`Mercenary gear for ${slot} cannot be equipped by this character context.`);
       mercCands.push(c);
     }
@@ -1314,22 +1375,27 @@ var Optimizer = class {
     const costs = new Map(Object.entries(prices).map(([k, v]) => [k.toLowerCase(), v]));
     if ([...costs.values(), budget ?? 0].some((v) => !Number.isFinite(v) || v < 0)) throw new Error("Prices and budget must be nonnegative numbers.");
     const p = this.prepare(req);
-    const speed = throughput(req, p.skill);
-    const metric = (r) => speed ? speed.dps(r) : r.averageDamagePerHit ?? r.damage ?? 0;
-    const stock = req.inventory === void 0 ? void 0 : new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
-    this.reserveMercenary(p, req, stock);
-    const evalExact = (gear) => this.optimize({
+    const evalExact = (gear, inventory) => this.optimize({
       ...req,
+      inventory,
       exactGear: gear,
       skillPoints,
       restarts: 0,
-      locked: Object.fromEntries(SLOTS.map((s2) => [s2, gear[s2] ? gear[s2].id : "empty"]))
+      kinds: [],
+      locked: Object.fromEntries(SLOTS.map((s2) => [s2, gear[s2]?.id ?? "empty"]))
     });
-    const baseline = evalExact(exactGear);
+    const metric = (r) => {
+      const t = r.throughput;
+      return t ? r.damageExact * 25 * t.hitsPerCycle * t.hitChance / t.frames : r.damageExact;
+    };
+    const baseline = evalExact(exactGear, req.inventory);
     const before = metric(baseline);
-    const baseCands = this.candidates(p, req, stock);
+    const free = { ...req, exactGear: void 0, locked: void 0 };
+    const stock = req.inventory && new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
+    const owned = stock && source !== "catalog" ? this.candidates(p, free, stock) : void 0;
+    const catalog = source === "all" || source === "catalog" ? this.candidates(p, free, void 0, source === "catalog") : void 0;
     const fixedHands = req.timing?.stat === "ias";
-    const sig = (eq) => eq ? `${eq.id}|${eq.base}|${(eq.fillers ?? (eq.filler ? [eq.filler] : [])).join(",")}|${JSON.stringify(eq.rolls ?? {})}` : "";
+    const sig = (eq) => eq ? `${eq.id}|${eq.base}|${eq.copyId ?? ""}|${(eq.fillers ?? (eq.filler ? [eq.filler] : [])).join(",")}|${JSON.stringify(eq.rolls ?? {})}` : "";
     const round2 = (v) => Math.round(v * 100) / 100;
     const recommendations = [];
     const rejected = [];
@@ -1337,29 +1403,31 @@ var Optimizer = class {
       if (onlySlots && !onlySlots.includes(slot)) continue;
       if (locks.includes(slot)) continue;
       if (fixedHands && (slot === "weapon" || slot === "offhand")) continue;
-      const free = { ...req, exactGear: void 0, locked: void 0 };
-      const cands = this.candidates(p, free, source === "catalog" ? void 0 : stock, source === "catalog");
-      for (const c of cands[slot]) {
+      const seenCandidateKeys = /* @__PURE__ */ new Set();
+      for (const c of [...owned?.[slot] ?? [], ...catalog?.[slot] ?? []]) {
         if (!c.item || !c.base) continue;
-        const exact = { id: c.item.id, base: c.base.code ?? "" };
+        const exact = {
+          id: c.item.id,
+          base: c.base.code ?? "",
+          ...c.copyId ? { copyId: c.copyId } : {},
+          ...c.ownedRolls ? { rolls: c.ownedRolls } : {},
+          ...c.fixedFillers?.length ? { fillers: c.fixedFillers } : {}
+        };
+        const key = sig(exact);
+        if (seenCandidateKeys.has(key)) continue;
         if (sig(exact) === sig(exactGear[slot])) continue;
         const cost = costs.get(c.name.toLowerCase());
         if (budget !== void 0 && (cost === void 0 || cost > budget)) continue;
-        let consumable = stock === void 0 || source === "catalog";
-        let missing;
-        if (stock && source !== "catalog") {
-          const fresh = new Stock(req.inventory, this.items, (n) => this.runeNumber(n));
-          const others = SLOTS.filter((s2) => s2 !== slot).map((s2) => baseCands[s2][0]);
-          consumable = fresh.consume(others, void 0, socketRunes(others)) && fresh.consume([c], void 0, socketRunes([c]));
-          if (!consumable && source === "owned") continue;
-          if (!consumable) missing = c.item.runes ? [...c.item.runes] : [`base ${c.base.code}`];
-        }
+        const fromStock = owned?.[slot].includes(c);
         let after;
         try {
-          after = evalExact({ ...exactGear, [slot]: exact });
+          after = evalExact({ ...exactGear, [slot]: exact }, fromStock ? req.inventory : void 0);
         } catch {
           continue;
         }
+        seenCandidateKeys.add(key);
+        const used = after.inventoryUsed?.[after.gear.filter((g) => g.exact).findIndex((g) => g.slot === slot)];
+        if ((source === "owned" || source === "craft") && used?.source !== source) continue;
         if (!after.feasible) {
           if (rejected.length < 5) rejected.push({ slot, item: c.name, reason: after.unmet?.join(" \xB7 ") || "infeasible" });
           continue;
@@ -1377,15 +1445,18 @@ var Optimizer = class {
           exact,
           after: round2(metric(after)),
           gain: round2(gain),
+          rawGain: gain,
           percent: before > 0 ? round2(100 * gain / before) : null,
           cost: cost ?? null,
-          source: consumable ? "owned" : "catalog",
-          missing,
+          source: used?.source ?? "catalog",
+          runes: used?.runes?.map((code) => this.d.gems.get(code)?.name ?? code),
+          frames: after.throughput?.frames,
           sheetChanges
         });
       }
     }
-    recommendations.sort((a2, b) => b.gain - a2.gain || (a2.cost ?? Infinity) - (b.cost ?? Infinity) || String(a2.item).localeCompare(String(b.item)) || String(a2.slot).localeCompare(String(b.slot)));
+    recommendations.sort((a2, b) => b.rawGain - a2.rawGain || (a2.cost ?? Infinity) - (b.cost ?? Infinity) || String(a2.item).localeCompare(String(b.item)) || String(a2.slot).localeCompare(String(b.slot)));
+    for (const rec of recommendations) delete rec.rawGain;
     return { before: round2(before), baseline, recommendations: recommendations.slice(0, limit), rejected };
   }
   /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */
@@ -1430,31 +1501,56 @@ var Optimizer = class {
       if (it.kind !== "runeword" && !it.slot) continue;
       for (const base of it.kind === "runeword" ? stock ? stock.bases : this.bases(p, it, catalog || exactIds.has(it.id)) : [it.base]) {
         if (stock && (it.runes && !this.items.fits(it, base) || !stock.allows(it, base))) continue;
-        const c = this.cand(p, it, base);
-        if (stock && c) c.sockets = 0;
-        if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
-        const slot = it.slot ?? this.items.slotOf(base);
-        if (slot === "ring") {
-          out.ring1.push(c);
-          out.ring2.push(c);
-        } else {
-          out[slot].push(c);
-          if (slot === "weapon" && dual(c.types, c.twoHanded)) out.offhand.push(c);
+        const copies = stock?.copiesFor(it, base) ?? [];
+        const variants = copies.map((copy) => this.candForCopy(p, it, base, copy));
+        if (!copies.length || it.runes && stock?.consume([{ item: it, base }]))
+          variants.push(this.cand(p, it, base));
+        for (const c of variants) {
+          if (stock && c && !c.copyId) {
+            c.fixedSockets ??= c.sockets;
+            c.sockets = 0;
+          }
+          if (!c || !isLocked && base._table === "weapons" && !this.skillAllows(p.skill, c.types) && !p.skill.itypea1?.includes("sh")) continue;
+          const slot = it.slot ?? this.items.slotOf(base);
+          if (slot === "ring") {
+            out.ring1.push(c);
+            out.ring2.push(c);
+          } else {
+            out[slot].push(c);
+            if (slot === "weapon" && dual(c.types, c.twoHanded)) out.offhand.push(c);
+          }
         }
       }
     }
     for (const s2 of SLOTS) {
       const exact = req.exactGear?.[s2];
       if (exact) {
-        const row = out[s2].find((c) => c.item?.id === exact.id && c.base?.code === exact.base);
-        const match = row && this.cand(p, row.item, row.base, exact.rolls);
-        if (!match) throw new Error(`Invalid item or base for ${s2}. Check level, class and inventory.`);
-        const fillers = resolveFillers(exact, match.sockets, p.b.level, this.d.gems, this.d.bases, !!match.item?.runes);
+        const matches = out[s2].filter((c) => c.item?.id === exact.id && c.base?.code === exact.base);
+        const sameRolls = (c) => {
+          const rolls = c.ownedRolls ?? {};
+          return !exact.rolls || Object.keys(rolls).length === Object.keys(exact.rolls).length && Object.entries(exact.rolls).every(([key, value]) => rolls[key] === value);
+        };
+        const row = stock?.exactCopies ? matches.find((c) => (!exact.copyId || c.copyId === exact.copyId) && (!c.copyId || sameRolls(c))) : matches[0];
+        if (!row) throw new Error(`Invalid item or base for ${s2}. Check level, class, copy, rolls and inventory.`);
+        const match = this.cand(p, row.item, row.base, exact.rolls ?? row.ownedRolls);
+        const installed = row.fixedFillers ?? [];
+        const fillers = row.copyId && exact.fillers === void 0 && exact.filler === void 0 ? installed : resolveFillers(exact, match.sockets, p.b.level, this.d.gems, this.d.bases, !!match.item?.runes);
+        if (installed.some((f, i) => f !== null && fillers[i] !== f))
+          throw new Error(`Installed sockets on owned copy ${row.copyId} cannot be changed in an equipment preview.`);
+        const looseFillers = fillers.map((f, i) => installed[i] ? null : f);
         if (stock) {
-          for (const f of fillers) if (f && !/^r\d\d$/.test(f))
+          for (const f of looseFillers) if (f && !/^r\d\d$/.test(f))
             throw new Error(`Socket gem "${f}" in ${s2} is not tracked by inventory. Use runes or remove the inventory restriction.`);
         }
-        out[s2] = [{ ...match, fixedSockets: match.sockets, fixedFillers: fillers, sockets: 0 }];
+        out[s2] = [{
+          ...match,
+          copyId: row.copyId ?? exact.copyId,
+          ownedRolls: row.ownedRolls ?? exact.rolls,
+          fixedSockets: match.sockets,
+          fixedFillers: fillers,
+          looseFillers,
+          sockets: 0
+        }];
         continue;
       }
       const want = req.locked?.[s2];
@@ -1471,16 +1567,19 @@ var Optimizer = class {
     return out;
   }
   // Manual gear edits are legal even before a primary or its prerequisites are chosen.
-  validateEquipment(character, level, roll, exactGear, inventory) {
+  validateEquipment(character, level, roll, exactGear, inventory, mercenary) {
     const cls = parseClass(character);
     const skill = [...this.d.skills.values()].find((s2) => s2.charclass === cls && num(s2.reqlevel, 1) <= level);
-    const req = { class: character, level, roll, exactGear, skill: skill.skill, kinds: [] };
+    const req = { class: character, level, roll, exactGear, skill: skill.skill, kinds: [], mercenary };
     const stock = inventory && new Stock(inventory, this.items, (n) => this.runeNumber(n));
-    const choices = this.candidates(this.prepare(req), req, stock);
+    const prepared = this.prepare(req);
+    this.reserveMercenary(prepared, req, stock);
+    const choices = this.candidates(prepared, req, stock);
     if (!stock) return;
     const gear = SLOTS.map((slot) => choices[slot][0]);
-    if (!stock.consume(gear, void 0, socketRunes(gear)))
+    if (!stock.take(gear, socketRunes(gear)))
       throw new Error("Insufficient inventory. Check item copies and runes shared between sockets and recipes.");
+    return stock;
   }
   budget(b) {
     return b.level - 1 + 4 * b.questTiers;
@@ -1640,9 +1739,10 @@ var Optimizer = class {
       const vs = [0, 1, 2].map((a2) => toVec(this.d, keys, this.items.gemMods(g.code, a2), b.level, p.roll));
       return { code: g.code, name: g.name, vecs: [vs[0].filter((x) => x[0] !== kEd), vs[1], vs[2]], eds: [vs[0].find((x) => x[0] === kEd)?.[1] ?? 0, 0, 0] };
     });
-    const exactRuneDemand = socketRunes(SLOTS.map((slot) => cands[slot][0]));
-    for (const slot of SLOTS) {
-      const c = cands[slot][0];
+    const folded = /* @__PURE__ */ new Set();
+    for (const slot of SLOTS) for (const c of cands[slot]) {
+      if (folded.has(c)) continue;
+      folded.add(c);
       if (!c?.fixedFillers?.length) continue;
       for (const code of c.fixedFillers) {
         if (!code) continue;
@@ -1659,7 +1759,7 @@ var Optimizer = class {
     const W = SLOTS.indexOf("weapon"), O = SLOTS.indexOf("offhand");
     const requiresShield = p.skill.itypea1 === "shld";
     const legal = (s2) => {
-      if (stock && !stock.consume(s2.c, void 0, exactRuneDemand)) return false;
+      if (stock && !stock.consume(s2.c, void 0, socketRunes(s2.c))) return false;
       const w = s2.c[W], o = s2.c[O];
       if (!this.skillAllows(p.skill, requiresShield ? o.types : w.types)) return false;
       if (o.base) {
@@ -2091,7 +2191,7 @@ var Optimizer = class {
     if (trace) evalState(best, trace);
     const hits = this.hitInfo(p, S);
     const consumption = [];
-    stock?.consume(best.c, consumption, exactRuneDemand);
+    stock?.consume(best.c, consumption, socketRunes(best.c));
     return {
       character: `Level ${b.level} ${p.cls} / ${this.d.skillName(p.skill)}`,
       ...comparison ? { comparison } : {},
@@ -2122,8 +2222,9 @@ var Optimizer = class {
           exact: {
             id: c.item.id,
             base: c.base.code,
-            ...exactIn?.fillers ? { fillers: exactIn.fillers } : exactIn?.filler ? { filler: exactIn.filler } : c.sockets && best.f[i] >= 0 ? { filler: fillers[best.f[i]].code } : {},
-            ...exactIn?.rolls ? { rolls: exactIn.rolls } : {}
+            ...c.copyId ? { copyId: c.copyId } : exactIn?.copyId ? { copyId: exactIn.copyId } : {},
+            ...exactIn?.fillers !== void 0 ? { fillers: exactIn.fillers } : exactIn?.filler !== void 0 ? { filler: exactIn.filler } : c.copyId && c.fixedFillers?.length ? { fillers: c.fixedFillers } : c.sockets && best.f[i] >= 0 ? { filler: fillers[best.f[i]].code } : {},
+            ...c.ownedRolls ? { rolls: c.ownedRolls } : exactIn?.rolls ? { rolls: exactIn.rolls } : {}
           },
           ...c.fixedFillers?.length ? { sockets: c.fixedFillers.map((f) => f ? this.d.gems.get(f).name : "empty").join(", ") } : {},
           slot: sl,
@@ -2475,6 +2576,7 @@ var Service = class {
    *  of the precedence: monster/average base, then `all`, then per-element. */
   targetPreview(target, difficulty) {
     const diff = target.difficulty ?? difficulty;
+    if (target.kind === "monster" && !target.id) throw new Error("Monster target requires an id.");
     const base = target.kind === "monster" && target.id ? this.optimizer.monsterResistsById(target.id, diff) : { id: void 0, name: "Average enemy", resists: this.optimizer.typicalResists(diff) };
     const steps = [];
     const resists = { ...base.resists };

@@ -3,14 +3,35 @@
 // resolved by the caller. No DOM, no storage, no evaluation here.
 export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"];
 const PCT_POINT_KEYS = new Set(["fireRes", "coldRes", "lightRes", "poisonRes", "fcr", "ias", "fhr", "frw", "mf"]);
-const TARGET_KEYS = ["monster", "enemyResist", "sundered", "versus"];
+function stable(value) {
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((k) => [k, stable(value[k])]));
+  return value ?? null;
+}
+
+/** Normalize current encounter objects and legacy target fields to the inputs
+ *  the engine actually scores. Top-level difficulty is authoritative. */
+export function comparisonTarget(draft) {
+  const target = draft.target;
+  const hasTarget = !!target;
+  const kind = target?.kind ?? (draft.monsterId || draft.monster ? "monster" : "average");
+  const id = kind === "monster" ? target?.id ?? (!hasTarget ? draft.monsterId ?? draft.monster : null) : null;
+  return {
+    kind,
+    id: typeof id === "string" && !target?.id && !draft.monsterId ? id.trim().toLowerCase() : id,
+    difficulty: draft.difficulty ?? target?.difficulty ?? "hell",
+    enemyResist: stable(hasTarget ? target.enemyResist ?? null : draft.enemyResist ?? null),
+    versus: hasTarget ? target.versus ?? null : draft.versus ?? null,
+    sundered: hasTarget ? target.sundered ?? false : draft.sundered ?? false,
+  };
+}
 
 export function assumptionsMatch(a, b) {
   return (
+    a.class === b.class &&
     a.skill === b.skill &&
     a.objective === b.objective &&
-    a.difficulty === b.difficulty &&
-    TARGET_KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null))
+    JSON.stringify(comparisonTarget(a)) === JSON.stringify(comparisonTarget(b))
   );
 }
 
@@ -35,7 +56,7 @@ function suppressed(section, label, a, b, reason) {
   return { section, label, a, b, delta: null, pct: null, unit: "number", changed: JSON.stringify(a ?? null) !== JSON.stringify(b ?? null), comparable: false, reason };
 }
 
-function unroundedDps(side) {
+export function unroundedDps(side) {
   const r = side.result, t = r?.throughput;
   if (!r || !t) return null;
   const damage = num(r.damageExact) ?? num(r.averageDamagePerHit);
@@ -45,7 +66,7 @@ function unroundedDps(side) {
 
 function gearKey(eq) {
   if (!eq) return "empty";
-  return [eq.id, eq.base, eq.filler ?? "", JSON.stringify(eq.fillers ?? null), JSON.stringify(eq.rolls ?? null)].join("|");
+  return [eq.id, eq.base, eq.copyId ?? "", eq.filler ?? "", JSON.stringify(eq.fillers ?? null), JSON.stringify(stable(eq.rolls))].join("|");
 }
 
 export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}) {
@@ -55,7 +76,10 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
   // Identity / assumptions
   for (const [k, name] of [["class", "Class"], ["level", "Level"], ["difficulty", "Difficulty"], ["skill", "Primary skill"], ["objective", "Objective"], ["roll", "Rolls"], ["questsDone", "Quest rewards"]])
     rows.push(row("Assumptions", name, a.draft[k], b.draft[k], "text"));
-  for (const k of TARGET_KEYS) rows.push(row("Assumptions", k, a.draft[k] ?? null, b.draft[k] ?? null, "text"));
+  const targetA = comparisonTarget(a.draft), targetB = comparisonTarget(b.draft);
+  rows.push(row("Assumptions", "Target", targetA.id ?? targetA.kind, targetB.id ?? targetB.kind, "text"));
+  for (const k of ["enemyResist", "sundered", "versus"])
+    rows.push(row("Assumptions", k, JSON.stringify(targetA[k]), JSON.stringify(targetB[k]), "text"));
   // Gear by stable slot identity (ring1 and ring2 stay distinct).
   for (const slot of SLOTS) {
     const ea = a.draft.equipment?.[slot], eb = b.draft.equipment?.[slot];
@@ -97,7 +121,7 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
       ? "One side could not be evaluated"
       : !a.result.feasible || !b.result.feasible
         ? "One side does not meet its requirements"
-        : "Assumptions differ: primary, objective, difficulty or target";
+        : "Assumptions differ: class, primary, objective or target";
     rows.push(suppressed("Damage", "Average damage per hit", dmgA, dmgB, reason));
     rows.push(suppressed("Damage", "Expected DPS", unroundedDps(a), unroundedDps(b), reason));
   }

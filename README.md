@@ -23,6 +23,10 @@ If another tab saves first, choose **Builds → Save as** to keep your edits sep
 
 The joint search tries alternative point allocations on actual equipment. It is a bounded heuristic. It holds the primary and minimums, then can move **any other spent points**. Manual sockets support an independent filler per socket. Inventory mode leaves extra sockets empty. Local testing used mod revision `f47a440`.
 
+## Importing a character from d2r-reimagined.com
+
+In **Builds**, paste a character URL (or bare id) and choose **Import character**. The planner reads the public parsed save, shows an import report, and creates a new build on confirm. Class, level (capped at 99), hard skill ranks, equipped unique/set/runeword gear, and socket fillers are mapped by table identity; stored named items and runes become an inventory list. Rare/magic items, charms, mercenary gear, attribute points, difficulty, weapon-switch sets, and exact rolls are reported as not imported — never guessed. The website is only read, never written.
+
 ## Skill details
 
 The skill editor shows the table description, unlock and rank limits, hard and effective ranks, prerequisite and synergy links in both directions, and a side-effect-free **Preview +1 point** that measures the current primary against a copy with one extra hard rank. The sheet shows a damage breakdown by element — pre-resistance ranges, resistance before and after pierce, critical expectation and flock multiplicity — reconciled to the displayed total. Descriptions and synergy percentages come only from the mod tables and the engine's modeled formulas; unmodeled references are flagged, not guessed. All fixtures are table-based estimates at mod revision `f47a440`, not in-game observations.

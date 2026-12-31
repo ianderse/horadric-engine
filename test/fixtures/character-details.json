@@ -1,0 +1,4212 @@
+{
+ "character": {
+  "id": "6b5316a6-81fc-404a-bf94-f2bda90e269d",
+  "ownerDisplayName": "Frank_Dux",
+  "name": "Frank_Dux",
+  "class": "Druid",
+  "level": 100,
+  "experience": 3837739017,
+  "isHardcore": false,
+  "isDead": false,
+  "lastPlayedAtUtc": "2026-12-08T00:53:39",
+  "leaderboardBlacklisted": false
+ },
+ "save": {
+  "character": {
+   "weaponSwitch": 0,
+   "mercenary": {
+    "hasMercenary": true
+   }
+  },
+  "skills": {
+   "entries": [
+    {
+     "id": 221,
+     "points": 0
+    },
+    {
+     "id": 222,
+     "points": 0
+    },
+    {
+     "id": 223,
+     "points": 0
+    },
+    {
+     "id": 224,
+     "points": 1
+    },
+    {
+     "id": 225,
+     "points": 0
+    },
+    {
+     "id": 226,
+     "points": 1
+    },
+    {
+     "id": 227,
+     "points": 25
+    },
+    {
+     "id": 228,
+     "points": 1
+    },
+    {
+     "id": 229,
+     "points": 0
+    },
+    {
+     "id": 230,
+     "points": 0
+    },
+    {
+     "id": 231,
+     "points": 0
+    },
+    {
+     "id": 232,
+     "points": 0
+    },
+    {
+     "id": 233,
+     "points": 0
+    },
+    {
+     "id": 234,
+     "points": 0
+    },
+    {
+     "id": 235,
+     "points": 0
+    },
+    {
+     "id": 236,
+     "points": 8
+    },
+    {
+     "id": 237,
+     "points": 25
+    },
+    {
+     "id": 238,
+     "points": 0
+    },
+    {
+     "id": 239,
+     "points": 0
+    },
+    {
+     "id": 240,
+     "points": 0
+    },
+    {
+     "id": 241,
+     "points": 0
+    },
+    {
+     "id": 242,
+     "points": 0
+    },
+    {
+     "id": 243,
+     "points": 0
+    },
+    {
+     "id": 244,
+     "points": 0
+    },
+    {
+     "id": 245,
+     "points": 0
+    },
+    {
+     "id": 246,
+     "points": 25
+    },
+    {
+     "id": 247,
+     "points": 25
+    },
+    {
+     "id": 248,
+     "points": 0
+    },
+    {
+     "id": 249,
+     "points": 0
+    },
+    {
+     "id": 250,
+     "points": 0
+    }
+   ]
+  },
+  "items": {
+   "entries": [
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 1,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 221326494,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 785,
+       "suffixId": 650
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 0,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 3514616332,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 965,
+       "suffixId": 704
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 1,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 3087914100,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 791,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 1,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 530420429,
+     "itemLevel": 98,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 965,
+       "suffixId": 708
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 0,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 1342179299,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 790,
+       "suffixId": 647
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 1,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 1546446645,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 785,
+       "suffixId": 647
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xi5",
+     "baseName": "RMap Infernal Rift T5 V2",
+     "seed": 3670610388,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 172,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3344998095,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3006821304,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 2,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3191574552,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 1,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3089956493,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3887692679,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xk5",
+     "baseName": "RMap Corrupted Durance T5 V2",
+     "seed": 433704969,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 168,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 444167329,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xe5",
+     "baseName": "RMap Ashen Steppes T5 V2",
+     "seed": 1656951042,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 156,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 1289669256,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 2,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 2452839945,
+     "itemLevel": 97,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 785,
+       "suffixId": 632
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 153692136,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xh5",
+     "baseName": "RMap Forsaken Highlands T5 V2",
+     "seed": 2190492568,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 0,
+       "suffixId": 830
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 2,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 4275961646,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 635
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 2,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm2",
+     "baseName": "Large Charm",
+     "seed": 2938492853,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 881,
+       "suffixId": 671
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 3655452131,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xd5",
+     "baseName": "RMap Sandswept Tomb T5 V2",
+     "seed": 2295449466,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 1128,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xf5",
+     "baseName": "RMap Frozen Depths T5 V2",
+     "seed": 732470660,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 1128,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 2,
+      "bodyLocation": "Neck",
+      "inventoryX": 2,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "amu",
+     "baseName": "Amulet",
+     "seed": 655942878,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        349,
+        368,
+        285
+       ],
+       "suffixes": [
+        284,
+        353,
+        0
+       ],
+       "rarePrefixId": 156,
+       "rareSuffixId": 139
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xc5",
+     "baseName": "RMap Forsaken Catacombs T5 V2",
+     "seed": 236620429,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 158,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 0,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xe5",
+     "baseName": "RMap Ashen Steppes T5 V2",
+     "seed": 2416251385,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 0,
+       "suffixId": 830
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 10,
+      "bodyLocation": "Gloves",
+      "inventoryX": 10,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "xtg",
+     "baseName": "Battle Gauntlets",
+     "seed": 4252471937,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1080,
+      "properties": {
+       "setUniqueFileIndex": 1080
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 8,
+      "bodyLocation": "Belt",
+      "inventoryX": 8,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "hbl",
+     "baseName": "Plated Belt",
+     "seed": 3644862954,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1126,
+      "properties": {
+       "setUniqueFileIndex": 1126
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 2,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xt5",
+     "baseName": "RMap Fallen Travincal T5 V2",
+     "seed": 3565574512,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 159,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 2453056719,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xf5",
+     "baseName": "RMap Frozen Depths T5 V2",
+     "seed": 2920719976,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 0,
+       "suffixId": 830
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xe5",
+     "baseName": "RMap Ashen Steppes T5 V2",
+     "seed": 2268822149,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 166,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 576402468,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 649
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 529491161,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 640
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 228478313,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 639
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 3286952877,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 639
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 1750598386,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 787,
+       "suffixId": 647
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 1,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mrl",
+     "baseName": "RMap Vizjerei Prism",
+     "seed": 2591370599,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xe5",
+     "baseName": "RMap Ashen Steppes T5 V2",
+     "seed": 1838834237,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 1128,
+       "suffixId": 830
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 4,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 289052953,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 5,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 3260822331,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 425,
+      "properties": {
+       "setUniqueFileIndex": 425
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 6,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1142915219,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 422,
+      "properties": {
+       "setUniqueFileIndex": 422
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 4,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1000899090,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 5,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1551167460,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 6,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1264050096,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 7,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 776227677,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 7,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1539454814,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 423,
+      "properties": {
+       "setUniqueFileIndex": 423
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 7,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 3597382051,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 2,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 4055558825,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 965,
+       "suffixId": 728
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm2",
+     "baseName": "Large Charm",
+     "seed": 1219614476,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 898,
+       "suffixId": 687
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 1321198646,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1385,
+      "properties": {
+       "setUniqueFileIndex": 1385
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 1,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xi5",
+     "baseName": "RMap Infernal Rift T5 V2",
+     "seed": 2540498405,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 173,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 862833767,
+     "itemLevel": 85,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1426,
+      "properties": {
+       "setUniqueFileIndex": 1426
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 4245027152,
+     "itemLevel": 85,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1427,
+      "properties": {
+       "setUniqueFileIndex": 1427
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 1,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cs2",
+     "baseName": "Crafted Sunder Charm",
+     "seed": 1874708627,
+     "itemLevel": 69,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 436,
+      "properties": {
+       "setUniqueFileIndex": 436
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 1,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 989708276,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1389,
+      "properties": {
+       "setUniqueFileIndex": 1389
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 2554667575,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1381,
+      "properties": {
+       "setUniqueFileIndex": 1381
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 2,
+      "inventoryY": 3,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 1684519009,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 788,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 0,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm2",
+     "baseName": "Large Charm",
+     "seed": 3293536211,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 898,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 2,
+      "storePageId": 6,
+      "storePage": "CharmInventory"
+     },
+     "codeText": "cm1",
+     "baseName": "Small Charm",
+     "seed": 856681710,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1382,
+      "properties": {
+       "setUniqueFileIndex": 1382
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 7,
+      "bodyLocation": "LeftRing",
+      "inventoryX": 7,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 2828280280,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1370,
+      "properties": {
+       "setUniqueFileIndex": 1370
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 1331046212,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1369,
+      "properties": {
+       "setUniqueFileIndex": 1369
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 2,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xs5",
+     "baseName": "RMap Sunscar Dunes T5 V2",
+     "seed": 1188399023,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 163,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 3185996484,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 324,
+       "suffixId": 7
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 3,
+      "bodyLocation": "Torso",
+      "inventoryX": 3,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "uul",
+     "baseName": "Shadow Plate",
+     "seed": 1139770450,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 67,
+      "properties": {
+       "setUniqueFileIndex": 67
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 1829656631,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 698024973,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 3184158611,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 4212043593,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 1,
+      "bodyLocation": "Head",
+      "inventoryX": 1,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "drd",
+     "baseName": "Earth Spirit",
+     "seed": 2591975087,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1303,
+      "properties": {
+       "setUniqueFileIndex": 1303
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 2192497881,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 1205930443,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 3756174801,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 322987217,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 9,
+      "bodyLocation": "Feet",
+      "inventoryX": 9,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "utb",
+     "baseName": "Mirrored Boots",
+     "seed": 4103790289,
+     "itemLevel": 93,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1115,
+      "properties": {
+       "setUniqueFileIndex": 1115
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 8,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1830125996,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 424,
+      "properties": {
+       "setUniqueFileIndex": 424
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 6,
+      "bodyLocation": "RightRing",
+      "inventoryX": 6,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 3849667203,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1370,
+      "properties": {
+       "setUniqueFileIndex": 1370
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 690233073,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 428,
+      "properties": {
+       "setUniqueFileIndex": 428
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 4,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 1844863305,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        389,
+        322,
+        0
+       ],
+       "suffixes": [
+        297,
+        5,
+        252
+       ],
+       "rarePrefixId": 161,
+       "rareSuffixId": 146
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 5,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "uit",
+     "baseName": "Monarch",
+     "seed": 3965280708,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 253,
+      "properties": {
+       "setUniqueFileIndex": 253
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "gmd",
+       "baseName": "Diamond",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "gmd",
+       "baseName": "Diamond",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "gmd",
+       "baseName": "Diamond",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "gmo",
+       "baseName": "Chaos Onyx",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 5,
+      "inventoryY": 4,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 1619687606,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 420,
+      "properties": {
+       "setUniqueFileIndex": 420
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 7,
+      "inventoryY": 4,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cm3",
+     "baseName": "Grand Charm",
+     "seed": 2389461388,
+     "itemLevel": 99,
+     "quality": "Magic",
+     "qualityData": {
+      "type": "MagicQualityData",
+      "properties": {
+       "prefixId": 965,
+       "suffixId": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 6,
+      "inventoryY": 4,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "cjw",
+     "baseName": "Colossal Jewel",
+     "seed": 702971478,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 423,
+      "properties": {
+       "setUniqueFileIndex": 423
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "CompactSave",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "lab",
+     "baseName": "Forsaken Token",
+     "seed": 0,
+     "itemLevel": 1,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 2,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "tbk",
+     "baseName": "Tome of Town Portal",
+     "seed": 3552992900,
+     "itemLevel": 1,
+     "quality": "Normal",
+     "qualityData": {
+      "type": "NormalScrollBookQualityData",
+      "properties": {
+       "spellType": 0
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "StarterItem",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 0,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "box",
+     "baseName": "Horadric Cube",
+     "seed": 958752512,
+     "itemLevel": 1,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 3,
+      "inventoryY": 0,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "mws",
+     "baseName": "RMap Horadric Astrolabe",
+     "seed": 1657054902,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Stored",
+      "bodyLocationId": 0,
+      "bodyLocation": "None",
+      "inventoryX": 9,
+      "inventoryY": 3,
+      "storePageId": 0,
+      "storePage": "Inventory"
+     },
+     "codeText": "xt5",
+     "baseName": "RMap Fallen Travincal T5 V2",
+     "seed": 188942312,
+     "itemLevel": 99,
+     "quality": "Rare",
+     "qualityData": {
+      "type": "RareCraftQualityData",
+      "properties": {
+       "prefixes": [
+        1128,
+        0,
+        0
+       ],
+       "suffixes": [
+        830,
+        0,
+        0
+       ],
+       "rarePrefixId": 173,
+       "rareSuffixId": 124
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 12,
+      "bodyLocation": "LeftHand",
+      "inventoryX": 12,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "uts",
+     "baseName": "Ward",
+     "seed": 671153002,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1060,
+      "properties": {
+       "setUniqueFileIndex": 1060
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r22",
+       "baseName": "Um Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r22",
+       "baseName": "Um Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r22",
+       "baseName": "Um Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r22",
+       "baseName": "Um Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "Ethereal",
+       "JustSaved",
+       "Runeword"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 11,
+      "bodyLocation": "RightHand",
+      "inventoryX": 11,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "fla",
+     "baseName": "Flail",
+     "seed": 319769105,
+     "itemLevel": 93,
+     "quality": "Normal",
+     "runewordId": 20519,
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r11",
+       "baseName": "Amn Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r08",
+       "baseName": "Ral Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r23",
+       "baseName": "Mal Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r24",
+       "baseName": "Ist Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 4,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r27",
+       "baseName": "Ohm Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 4,
+      "bodyLocation": "RightArm",
+      "inventoryX": 4,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "7wd",
+     "baseName": "Mythical Sword",
+     "seed": 1694134070,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 533,
+      "properties": {
+       "setUniqueFileIndex": 533
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 222177790,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 4151084917,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 48094502,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 5,
+      "bodyLocation": "LeftArm",
+      "inventoryX": 5,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "uts",
+     "baseName": "Ward",
+     "seed": 338260312,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 101,
+      "properties": {
+       "setUniqueFileIndex": 101
+      }
+     },
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 2968538470,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 2172006410,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 1071060180,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "JustSaved",
+         "Chronicle"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "jew",
+       "baseName": "Jewel",
+       "seed": 1743193822,
+       "itemLevel": 99,
+       "quality": "Unique",
+       "qualityData": {
+        "type": "SetUniqueQualityData",
+        "fileIndex": 1400,
+        "properties": {
+         "setUniqueFileIndex": 1400
+        }
+       },
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    }
+   ]
+  },
+  "mercenaryItems": {
+   "entries": [
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "JustSaved",
+       "Runeword"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 1,
+      "bodyLocation": "Head",
+      "inventoryX": 1,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "ba6",
+     "baseName": "Jawbone Visor",
+     "seed": 679430268,
+     "itemLevel": 99,
+     "quality": "Normal",
+     "runewordId": 20616,
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r31",
+       "baseName": "Jah Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r24",
+       "baseName": "Ist Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r19",
+       "baseName": "Fal Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 7,
+      "bodyLocation": "LeftRing",
+      "inventoryX": 7,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 4224962805,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 269,
+      "properties": {
+       "setUniqueFileIndex": 269
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "Ethereal",
+       "JustSaved",
+       "Runeword"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 3,
+      "bodyLocation": "Torso",
+      "inventoryX": 3,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "utp",
+     "baseName": "Archon Plate",
+     "seed": 619828290,
+     "itemLevel": 96,
+     "quality": "Superior",
+     "qualityData": {
+      "type": "SuperiorQualityData",
+      "fileIndex": 2,
+      "properties": {
+       "superiorFileIndex": 2
+      }
+     },
+     "runewordId": 53519,
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r30",
+       "baseName": "Ber Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r23",
+       "baseName": "Mal Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r28",
+       "baseName": "Lo Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 10,
+      "bodyLocation": "Gloves",
+      "inventoryX": 10,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "xvg",
+     "baseName": "Sharkskin Gloves",
+     "seed": 2869530785,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 233,
+      "properties": {
+       "setUniqueFileIndex": 233
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 8,
+      "bodyLocation": "Belt",
+      "inventoryX": 8,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "utc",
+     "baseName": "Troll Belt",
+     "seed": 2722040662,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 408,
+      "properties": {
+       "setUniqueFileIndex": 408
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 6,
+      "bodyLocation": "RightRing",
+      "inventoryX": 6,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "rin",
+     "baseName": "Ring",
+     "seed": 3515558546,
+     "itemLevel": 98,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1362,
+      "properties": {
+       "setUniqueFileIndex": 1362
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 2,
+      "bodyLocation": "Neck",
+      "inventoryX": 2,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "amu",
+     "baseName": "Amulet",
+     "seed": 2675571110,
+     "itemLevel": 99,
+     "quality": "Unique",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 1379,
+      "properties": {
+       "setUniqueFileIndex": 1379
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "JustSaved",
+       "Chronicle"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 9,
+      "bodyLocation": "Feet",
+      "inventoryX": 9,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "xhb",
+     "baseName": "War Boots",
+     "seed": 151852994,
+     "itemLevel": 99,
+     "quality": "Set",
+     "qualityData": {
+      "type": "SetUniqueQualityData",
+      "fileIndex": 326,
+      "properties": {
+       "setUniqueFileIndex": 326
+      }
+     },
+     "personalizedName": "",
+     "sockets": []
+    },
+    {
+     "flags": {
+      "names": [
+       "Identified",
+       "Socketed",
+       "Ethereal",
+       "JustSaved",
+       "Runeword"
+      ]
+     },
+     "position": {
+      "mode": "Equipped",
+      "bodyLocationId": 4,
+      "bodyLocation": "RightArm",
+      "inventoryX": 4,
+      "inventoryY": 0,
+      "storePageId": 255,
+      "storePage": "Null"
+     },
+     "codeText": "6ws",
+     "baseName": "Archon Staff",
+     "seed": 311627446,
+     "itemLevel": 99,
+     "quality": "Superior",
+     "qualityData": {
+      "type": "SuperiorQualityData",
+      "fileIndex": 0,
+      "properties": {
+       "superiorFileIndex": 0
+      }
+     },
+     "runewordId": 20575,
+     "personalizedName": "",
+     "sockets": [
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 0,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r32",
+       "baseName": "Cham Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 1,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r23",
+       "baseName": "Mal Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 2,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r31",
+       "baseName": "Jah Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 3,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r29",
+       "baseName": "Sur Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 4,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r31",
+       "baseName": "Jah Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      },
+      {
+       "flags": {
+        "names": [
+         "Identified",
+         "CompactSave",
+         "JustSaved"
+        ]
+       },
+       "position": {
+        "mode": "Socketed",
+        "bodyLocationId": 0,
+        "bodyLocation": "None",
+        "inventoryX": 5,
+        "inventoryY": 0,
+        "storePageId": 255,
+        "storePage": "Null"
+       },
+       "codeText": "r30",
+       "baseName": "Ber Rune",
+       "seed": 0,
+       "itemLevel": 1,
+       "quality": "Normal",
+       "personalizedName": "",
+       "sockets": []
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

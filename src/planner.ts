@@ -6,6 +6,7 @@ import { Service } from "./service.ts";
 import { catalog } from "./catalog.ts";
 import { num, parseClass } from "./data.ts";
 import { SLOTS, type Request, type Equipment } from "./optimize.ts";
+import { mapCharacter, parseCharacterId } from "./character-import.ts";
 
 const name = z.string().trim().min(1).max(150);
 const numbers = z.record(name, z.number().finite());
@@ -194,6 +195,29 @@ if (!isMainThread) {
           beforeError: before.error ?? null, afterError: after.error ?? null,
           delta: bDmg !== null && aDmg !== null ? { perHit: aDmg - bDmg, pct: bDmg > 0 ? ((aDmg - bDmg) / bDmg) * 100 : null } : null,
         });
+      }
+      if (path === "/character-import") {
+        const id = parseCharacterId(data?.url ?? data?.id);
+        if (!id) return send({ error: "Enter a d2r-reimagined.com character URL or a 32-character character id." }, 400);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        let payload: unknown;
+        try {
+          const res = await fetch(`https://api.d2r-reimagined.com/characters/${id}/details`, {
+            headers: { accept: "application/json" }, signal: controller.signal,
+          });
+          if (res.status === 404) return send({ error: "That character is private, deleted, or does not exist." }, 404);
+          if (!res.ok) return send({ error: `Character lookup failed (HTTP ${res.status}).` }, 502);
+          payload = await res.json();
+        } catch (e) {
+          return send({ error: e instanceof Error && e.name === "AbortError" ? "Character lookup timed out." : "Could not reach the character API." }, 504);
+        } finally { clearTimeout(timer); }
+        try {
+          const { name: buildName, draft: imported, report } = mapCharacter(service.data, service.items, payload);
+          return send({ name: buildName, draft: imported, report });
+        } catch (e) {
+          return send({ error: "The character data has an unexpected shape and could not be imported." }, 502);
+        }
       }
       if (path === "/item-detail") {
         const q = z.object({

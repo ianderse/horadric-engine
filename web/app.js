@@ -866,8 +866,42 @@ async function showLibrary() {
     `<p class="hint">Stored only in this browser and origin. Export a JSON file for a portable backup. ${conflictState ? '<span class="bad">A conflict is pending: your local edits are kept. Save as to keep both copies.</span>' : ""}</p>
     <form id="saveas"><input name="name" placeholder="Name for this build" value="${esc(activeRecord?.name ?? "")}" aria-label="Build name"><button class="gold">Save as</button></form>
     <label class="import">Import JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
+    <form id="charimport"><label>Character URL<input id="char-url" placeholder="d2r-reimagined.com/characters/…" aria-label="Character URL or id"></label><button>Import character</button></form>
+    <p id="char-report" aria-live="polite"></p>
     <div id="library-list">${records.map(row).join("") || "<p>No saved builds yet.</p>"}</div>`,
   );
+  let pendingImport = null;
+  $("charimport").onsubmit = async (e) => {
+    e.preventDefault();
+    const el = $("char-report");
+    el.textContent = "Fetching character…";
+    try {
+      const a = await post("character-import", { url: $("char-url").value });
+      pendingImport = a;
+      const r = a.report;
+      el.innerHTML = `<p><strong>${esc(a.name)}</strong> · ${esc(r.class)} · level ${r.level}${r.levelCapped ? " (capped from 100)" : ""}</p>` +
+        `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
+        (r.skipped.length ? `<p class="bad">Skipped: ${esc(r.skipped.join(" · "))}</p>` : "") +
+        (r.unmapped.length ? `<p class="hint">Not imported: ${esc(r.unmapped.join(" · "))}</p>` : "") +
+        `<div class="actions"><button id="char-cancel">Cancel</button><button class="gold" id="char-confirm">Create build</button></div>`;
+      $("char-cancel").onclick = () => { pendingImport = null; $("char-report").textContent = "Import cancelled."; };
+      $("char-confirm").onclick = async () => {
+        if (!pendingImport) return;
+        if (!(await flushSave())) {
+          status("Your current edits could not be saved, so the import was not applied.", true);
+          return;
+        }
+        const created = await lib.create(newRecord(pendingImport.name, pendingImport.draft));
+        pendingImport = null;
+        await switchTo(created);
+        $("modal").close();
+        status(`Imported “${displayName(created)}”.`);
+      };
+    } catch (err) {
+      el.textContent = err.message;
+      el.classList.add("bad");
+    }
+  };
   $("saveas").onsubmit = async (e) => {
     e.preventDefault();
     const nameValue = new FormData(e.target).get("name").trim();

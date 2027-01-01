@@ -8,7 +8,8 @@
  *  limits, or when the player explicitly asks for a level-99 projection of
  *  a higher-level character (overspending stays visible, never trimmed). */
 import { parseClass } from "./data.ts";
-import type { Items } from "./items.ts";
+import { applyRolls } from "./exact.ts";
+import type { Item, Items } from "./items.ts";
 
 export type Difficulty = "normal" | "nightmare" | "hell";
 export const DIFFICULTIES: Difficulty[] = ["normal", "nightmare", "hell"];
@@ -16,6 +17,11 @@ export const DIFFICULTIES: Difficulty[] = ["normal", "nightmare", "hell"];
 export const QUEST_POINT_TOTALS: Record<Difficulty, number> = { normal: 4, nightmare: 8, hell: 12 };
 
 export interface NormalizedItem {
+  /** Unique key for this possession (for example an inventory cell), when the
+   *  decoder knows it. Two identical items in different cells have different
+   *  keys; without one, identity falls back to location, item id and
+   *  occurrence order. */
+  key?: string;
   /** Planner slot name (weapon, helm, ring1, ...) or "inventory". */
   location: string;
   /** Planner identity: "unique:...", "set:..." or "runeword:...". */
@@ -45,8 +51,9 @@ export interface NormalizedCharacter {
   attributes: { strength: number; dexterity: number; vitality: number; energy: number };
   unallocatedAttributes: number;
   unspentSkillPoints: number;
-  /** Earned quest reward identifiers, per difficulty. */
-  questRewards: Record<Difficulty, string[]>;
+  /** Earned quest rewards, per difficulty, each with the skill points the
+   *  reward actually grants. Identifiers alone do not determine the budget. */
+  questRewards: Record<Difficulty, { id: string; points: number }[]>;
   activeWeaponSet: 0 | 1;
   weaponSets: Record<0 | 1, NormalizedItem[]>;
   inventory: NormalizedItem[];
@@ -125,35 +132,75 @@ export function mapNormalizedCharacter(
   for (const [skill, points] of Object.entries(record.hardRanks)) {
     if (Number.isInteger(points) && points > 0) ranks[skill] = points;
   }
-  const spent = Object.values(ranks).reduce((a, b) => a + b, 0);
-  const budget = level - 1 + QUEST_POINT_TOTALS[record.difficulty];
-  if (spent > budget) report.overspend = { spent, budget };
-
-  // The planner's questsDone is all-or-none per difficulty. Partial rewards
-  // map to false with the discrepancy named, never to a claimed exact match.
+  // The planner's questsDone is all-or-none per difficulty and the engine
+  // grants quest points only when it is true (budget = level - 1 + 4 per
+  // completed difficulty tier). The overspend budget must use the same
+  // rule, or a partially-rewarded character would look legal here and be
+  // refused by the engine.
   const earned = record.questRewards[record.difficulty] ?? [];
-  const questsDone = earned.length >= QUEST_POINT_TOTALS[record.difficulty];
+  const earnedPoints = earned.reduce((a, r) => a + (Number.isFinite(r.points) ? r.points : 0), 0);
+  const questsDone = earnedPoints >= QUEST_POINT_TOTALS[record.difficulty];
   if (!questsDone) {
-    report.questDiscrepancy = `${earned.length} of ${QUEST_POINT_TOTALS[record.difficulty]} quest rewards earned on ${record.difficulty}; the planner models quests as all-or-none, so questsDone is false and the difference is not scored.`;
+    report.questDiscrepancy = `${earnedPoints} of ${QUEST_POINT_TOTALS[record.difficulty]} quest skill points earned on ${record.difficulty}; the planner models quests as all-or-none, so questsDone is false and the earned points are not scored.`;
   }
+  const spent = Object.values(ranks).reduce((a, b) => a + b, 0);
+  const budget = level - 1 + (questsDone ? QUEST_POINT_TOTALS[record.difficulty] : 0);
+  if (spent > budget) report.overspend = { spent, budget };
 
   const selectedSet = options.selectedWeaponSet ?? record.activeWeaponSet;
   report.alternateWeaponSet = selectedSet === 0 ? 1 : 0;
   const equipment: Record<string, Record<string, unknown>> = {};
-  const nativeSockets = (id: string) =>
-    items.byId(id)?.mods.filter((m) => m.stat === "item_numsockets").reduce((a, m) => a + m.max, 0) ?? 0;
+  const nativeSockets = (item: Item | undefined) =>
+    item?.mods.filter((m) => m.stat === "item_numsockets").reduce((a, m) => a + m.max, 0) ?? 0;
+  // Keep only rolls the engine would accept: keyed by mod source, whole
+  // numbers inside the roll range and not read-only. Dropping a roll is
+  // reported; inventing one never happens.
+  const checkedRolls = (item: Item, rolls: Record<string, number> | undefined) => {
+    const kept: Record<string, number> = {};
+    for (const [key, value] of Object.entries(rolls ?? {})) {
+      try { applyRolls(item.mods, { [key]: value }); kept[key] = value; }
+      catch { report.omissions.push(`${item.id}: roll override "${key}" is not an engine-accepted roll for this item.`); }
+    }
+    return Object.keys(kept).length ? kept : undefined;
+  };
+  const checkedFillers = (item: Item, sockets: (string | null)[] | undefined) => {
+    if (!sockets?.length) return undefined;
+    if (item.kind === "runeword") {
+      report.omissions.push(`${item.id}: runeword sockets are fixed by the recipe, so socket contents were not carried over.`);
+      return undefined;
+    }
+    if (sockets.length !== nativeSockets(item)) {
+      report.omissions.push(`${item.id}: ${sockets.length} socket contents do not match the item's native sockets.`);
+      return undefined;
+    }
+    const unknown = sockets.filter((f) => f !== null && !items.d.gems.has(f));
+    if (unknown.length) {
+      report.omissions.push(`${item.id}: unknown socket filler(s) ${[...new Set(unknown)].join(", ")}; sockets left empty.`);
+      return undefined;
+    }
+    return [...sockets];
+  };
   for (const entry of record.weaponSets[selectedSet] ?? []) {
     if (!EQUIP_SLOTS[entry.location]) { report.omissions.push(`${entry.name ?? entry.id ?? "item"}: location "${entry.location}" is not a hero slot.`); continue; }
-    if (!entry.id || !items.byId(entry.id)) { report.omissions.push(`${entry.name ?? entry.id ?? "item"} in ${entry.location}: no planner identity; nothing was substituted.`); continue; }
-    const mapped: Record<string, unknown> = { id: entry.id, ...(entry.base ? { base: entry.base } : {}) };
-    if (entry.rolls && Object.keys(entry.rolls).length) mapped.rolls = { ...entry.rolls };
-    if (entry.sockets?.length && entry.sockets.length === nativeSockets(entry.id)) {
-      mapped.fillers = [...entry.sockets];
-    } else if (entry.sockets?.length) {
-      report.omissions.push(`${entry.id} in ${entry.location}: ${entry.sockets.length} socket contents do not match the item's native sockets.`);
+    const item = entry.id ? items.byId(entry.id) : undefined;
+    if (!item) { report.omissions.push(`${entry.name ?? entry.id ?? "item"} in ${entry.location}: no planner identity; nothing was substituted.`); continue; }
+    if (!entry.base) { report.omissions.push(`${item.id} in ${entry.location}: no base recorded, so the exact entry cannot be replayed.`); continue; }
+    if (item.kind !== "runeword" && entry.base !== item.base?.code) {
+      report.omissions.push(`${item.id} in ${entry.location}: recorded base ${entry.base} is not the item's catalog base ${item.base?.code}.`);
+      continue;
     }
+    const baseRow = items.d.bases.get(entry.base);
+    if (item.kind === "runeword" && (!baseRow || !items.fits(item, baseRow))) {
+      report.omissions.push(`${item.id} in ${entry.location}: base ${entry.base} does not fit the runeword.`);
+      continue;
+    }
+    const mapped: Record<string, unknown> = { id: item.id, base: entry.base };
+    const rolls = checkedRolls(item, entry.rolls);
+    if (rolls) mapped.rolls = rolls;
+    const fillers = checkedFillers(item, entry.sockets);
+    if (fillers) mapped.fillers = fillers;
     equipment[entry.location] = mapped;
-    report.imported.push(`${entry.location}: ${entry.id}`);
+    report.imported.push(`${entry.location}: ${item.id}`);
   }
   if (report.alternateWeaponSet !== null) {
     report.omissions.push(`Weapon set ${report.alternateWeaponSet} was not selected; its ${record.weaponSets[report.alternateWeaponSet]?.length ?? 0} item(s) are not equipped.`);
@@ -163,9 +210,11 @@ export function mapNormalizedCharacter(
   const inventoryRunes: string[] = [];
   for (const entry of record.inventory) {
     if (entry.isRune && entry.code) {
-      // One entry per stack unit, duplicates preserved, as the draft schema
-      // and the public importer expect.
-      for (let i = 0; i < Math.max(1, entry.quantity ?? 1); i++) inventoryRunes.push(entry.code);
+      // The engine resolves inventory runes by name, not code. Translate
+      // through the gems table; an unknown code is omitted, never guessed.
+      const gem = items.d.gems.get(entry.code);
+      if (!gem?.name) { report.omissions.push(`inventory rune ${entry.code}: not a known rune.`); continue; }
+      for (let i = 0; i < Math.max(1, entry.quantity ?? 1); i++) inventoryRunes.push(gem.name);
       report.imported.push(`inventory rune: ${entry.code}`);
       continue;
     }
@@ -204,14 +253,25 @@ function fnv1a(text: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-export interface StashSelection { location: string; id: string }
+/** A selection names one possession by its unique key, never by location
+ *  and item id alone: identical copies occupy different cells. */
+export interface StashSelection { key: string }
 export interface ImportPlan {
   /** Stable per (digest, selection): repeated confirmation reuses it. */
   operationId: string;
   draft: Record<string, unknown> | null;
   report: OfflineReport;
-  /** Stash copies the player selected for transfer, deduped. */
-  stashAdditions: { id: string; kind: string; name: string; base?: string; rolls?: Record<string, number> }[];
+  /** Stash copies the player selected for transfer, one per possession. */
+  stashAdditions: { id: string; kind: string; name: string; base?: string; rolls?: Record<string, number>; fillers?: (string | null)[] }[];
+}
+
+/** Unique possession key for a pool entry: the decoder's key when present,
+ *  otherwise location, item id and occurrence order. */
+export function possessionKey(pool: NormalizedItem[], index: number): string {
+  const entry = pool[index]!;
+  if (entry.key) return entry.key;
+  const occurrence = pool.slice(0, index).filter((e) => e.location === entry.location && e.id === entry.id).length;
+  return `${entry.location}:${entry.id ?? entry.code ?? "item"}#${occurrence}`;
 }
 
 export function planImport(
@@ -220,26 +280,32 @@ export function planImport(
   options: MapOptions & { stashSelection?: StashSelection[] } = {},
 ): ImportPlan {
   const { draft, report } = mapNormalizedCharacter(items, record, options);
-  const selected = new Map<string, StashSelection>();
-  for (const s of options.stashSelection ?? []) selected.set(`${s.location}:${s.id}`, s);
   const pool = [...(record.weaponSets[0] ?? []), ...(record.weaponSets[1] ?? []), ...record.inventory];
-  const seen = new Set<string>();
+  const byKey = new Map(pool.map((entry, i) => [possessionKey(pool, i), entry]));
   const stashAdditions: ImportPlan["stashAdditions"] = [];
-  for (const s of selected.values()) {
-    const entry = pool.find((e) => e.location === s.location && e.id === s.id);
-    if (!entry) { report.omissions.push(`Selected transfer ${s.location}:${s.id} does not exist in the decoded character.`); continue; }
-    const key = `${s.location}:${s.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const item = items.byId(s.id);
+  const seen = new Set<string>();
+  for (const s of options.stashSelection ?? []) {
+    if (seen.has(s.key)) continue;
+    seen.add(s.key);
+    const entry = byKey.get(s.key);
+    if (!entry) { report.omissions.push(`Selected transfer ${s.key} does not exist in the decoded character.`); continue; }
+    const item = entry.id ? items.byId(entry.id) : undefined;
+    if (!item) { report.omissions.push(`Selected transfer ${s.key}: no planner identity; nothing was transferred.`); continue; }
+    const nativeSockets = item.mods.filter((m) => m.stat === "item_numsockets").reduce((a, m) => a + m.max, 0);
+    const fillers = entry.sockets?.length && item.kind !== "runeword" && entry.sockets.length === nativeSockets &&
+      entry.sockets.every((f) => f === null || items.d.gems.has(f)) ? [...entry.sockets] : undefined;
+    if (entry.sockets?.length && !fillers) report.omissions.push(`${item.id}: socket contents were not transferred (count or filler mismatch).`);
+    // The stash id follows the possession, not the save digest, so the same
+    // possession imported from a changed save is recognized, not duplicated.
     stashAdditions.push({
-      id: `import-${fnv1a(`${record.digest}:${key}`)}`,
-      kind: "item",
-      name: item?.name ?? s.id,
+      id: `import-${fnv1a(s.key)}`,
+      kind: item.kind === "runeword" ? "runeword" : "item",
+      name: item.name,
       ...(entry.base ? { base: entry.base } : {}),
       ...(entry.rolls ? { rolls: { ...entry.rolls } } : {}),
+      ...(fillers ? { fillers } : {}),
     });
   }
-  const operationId = fnv1a(`${record.digest}|${[...selected.keys()].sort().join(",")}|${options.selectedWeaponSet ?? record.activeWeaponSet}`);
+  const operationId = fnv1a(`${record.digest}|${[...seen].sort().join(",")}|${options.selectedWeaponSet ?? record.activeWeaponSet}`);
   return { operationId, draft, report, stashAdditions };
 }

@@ -9,10 +9,10 @@
 
 ## 2. Character translation
 
-- [x] 2.1 Map class, earned rewards, attributes, unspent points and hard ranks. Test a gear-boosted skill, partially earned rewards and a level 100 character without automatic rank cuts. Run existing public URL fixtures to verify shared lookup parity.
-  Evidence: `src/offline-import.ts` maps normalized records (binary-independent) and `test/offline-import.test.ts` covers the gear-boosted rank, partial rewards, level-100 preservation and explicit projection. Identity lookup is shared with the public importer (`items.byId`); the public URL fixtures in `test/character-import.test.ts` still pass.
-- [x] 2.2 Map weapon sets, bases, item IDs, per-copy rolls and socket order. Verify exact replay for known gear and visible omissions for unsupported items and effects.
-  Evidence: `test/offline-import.test.ts` covers both weapon sets, rolls, ordered sockets, duplicates, and omissions for unknown identities and socket-count mismatches. Binary decoding itself remains evidence-gated.
+- [ ] 2.1 Map class, earned rewards, attributes, unspent points and hard ranks. Test a gear-boosted skill, partially earned rewards and a level 100 character without automatic rank cuts. Run existing public URL fixtures to verify shared lookup parity.
+  Reopened after independent review: the overspend budget used the full quest-point total even when questsDone was false, so a level-12 character with 12 hard points and no rewards looked legal here and was refused by the engine. Fixed: rewards now carry actual skill points, and the budget follows the engine rule (quest points only when questsDone is true). Still open: no verified decoder feeds real records, so acceptance against a real save is unproven.
+- [ ] 2.2 Map weapon sets, bases, item IDs, per-copy rolls and socket order. Verify exact replay for known gear and visible omissions for unsupported items and effects.
+  Reopened after independent review: the mapped fixture failed the real /inspect endpoint (`Unknown rune "r01"`, `Unknown roll override "1:mag%"`) because inventory runes were emitted as codes and rolls were passed unvalidated. Fixed: runes translate to names, rolls are validated per key with `applyRolls`, bases and fillers are checked, and a test now runs the mapped draft through `Service.evaluate` and `Stock`. Still open: binary decoding and exact replay of real saves are unproven.
 - [ ] 2.3 Build the review screen with primary selection, assumptions and an unresolved draft option. Test desktop and phone cancellation and confirm no automatic allocation or misleading score.
 
 ## 3. Durable transfer

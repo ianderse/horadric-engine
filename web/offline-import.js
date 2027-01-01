@@ -8,6 +8,9 @@ import { newRecord } from "./builddoc.js";
 import { addCopy, emptyStash, validateStash } from "./stash.js";
 
 const receiptKey = (operationId) => `import-receipt:${operationId}`;
+// Concurrent confirmations of one operation share a single attempt in this
+// process; across processes the receipt check below decides.
+const inflight = new Map();
 
 /** Nothing is staged yet, so cancelling is a no-op by construction. */
 export function cancelImport() {
@@ -17,10 +20,20 @@ export function cancelImport() {
 /**
  * Commit a reviewed plan. Returns { status: "created", record } or
  * { status: "duplicate", recordId } when this operation already landed.
- * Throws on revision conflicts and storage failures, leaving prior state
- * untouched (the backend applies the whole transaction or none of it).
+ * Build, stash additions, receipt and the active-build pointer land in one
+ * atomic backend transaction. Throws on revision conflicts and storage
+ * failures, leaving prior state untouched.
  */
-export async function commitImport(library, plan, { name, dataRevision, stashRevision } = {}) {
+export function commitImport(library, plan, options = {}) {
+  const pending = inflight.get(plan.operationId);
+  if (pending) return pending;
+  const attempt = commitImportOnce(library, plan, options);
+  inflight.set(plan.operationId, attempt);
+  attempt.then(() => inflight.delete(plan.operationId), () => inflight.delete(plan.operationId));
+  return attempt;
+}
+
+async function commitImportOnce(library, plan, { name, dataRevision, stashRevision } = {}) {
   if (!plan.draft) throw new Error(`Import is unresolved: ${plan.report.unresolved ?? "no draft was produced."}`);
   const prior = await library.backend.get("meta", receiptKey(plan.operationId));
   if (prior) return { status: "duplicate", recordId: prior.recordId };
@@ -30,7 +43,14 @@ export async function commitImport(library, plan, { name, dataRevision, stashRev
   if (plan.stashAdditions.length) {
     const current = await library.loadStash();
     let stash = current ?? emptyStash();
-    for (const addition of plan.stashAdditions) stash = addCopy(stash, addition);
+    // A possession already transferred (same stash id from a changed save)
+    // is skipped, not duplicated and not a reason to fail the import.
+    const held = new Set(stash.copies.map((c) => c.id));
+    for (const addition of plan.stashAdditions) {
+      if (held.has(addition.id)) continue;
+      stash = addCopy(stash, addition);
+      held.add(addition.id);
+    }
     validateStash(stash);
     const expected = stashRevision ?? current?.revision ?? 0;
     const next = { ...stash, revision: expected + 1, updatedAt: Date.now() };
@@ -38,6 +58,7 @@ export async function commitImport(library, plan, { name, dataRevision, stashRev
     if (expected === 0) op.expectAbsent = true; else op.expectRevision = expected;
     ops.push(op);
   }
+  ops.push({ op: "put", store: "meta", value: { key: "active", id: record.id, revision: record.revision } });
   ops.push({
     op: "put", store: "meta", expectAbsent: true,
     value: {
@@ -48,9 +69,10 @@ export async function commitImport(library, plan, { name, dataRevision, stashRev
   try {
     await library.backend.transact(ops);
   } catch (e) {
-    // A racing duplicate may have landed the receipt first: report it
-    // instead of writing a second build.
-    if (e?.name === "AlreadyExists") {
+    // A racing duplicate may have landed first: a build or receipt that
+    // already exists, or a stash revision moved by the winner, means the
+    // operation already committed. Report it instead of failing.
+    if (e?.name === "AlreadyExists" || e?.name === "RevisionConflict") {
       const landed = await library.backend.get("meta", receiptKey(plan.operationId));
       if (landed) return { status: "duplicate", recordId: landed.recordId };
     }

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import net from "node:net";
 import { test } from "node:test";
 
 test("planner isolates local requests and verifies previews before acceptance", { timeout: 30000 }, async (t) => {
@@ -343,38 +342,51 @@ test("an aborted charm search terminates its worker and releases the search slot
   // Write the whole request, then kill the socket the moment the bytes are on
   // the wire — exactly what a cancelled fetch does — and report only once the
   // destroy is done, so the following request can observe the freed slot.
+  // Abort the way the browser does: the request is fully sent, the worker
+  // is spawned and loading, then the fetch is cancelled.
   const abortOne = async () => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const body = JSON.stringify({ draft });
-    const sock = net.connect(port, "127.0.0.1", () => {
-      sock.write(`POST /charms HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => {
-        sock.destroy();
-        resolve();
-      });
-    });
-    sock.on("error", () => {});
-    await promise;
+    const control = new AbortController();
+    const pending = fetch(root + "/charms", { method: "POST", headers: { "Content-Type": "application/json", origin: root }, body: JSON.stringify({ draft }), signal: control.signal }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 60));
+    control.abort();
+    await pending;
+  };
+  // Self-calibrating discrimination: a normal search takes T to load the
+  // game data and run. An unterminated aborted worker would free its slot
+  // only after that same work, so recovery would take ~T. A terminated
+  // worker exits in milliseconds, so recovery is a small fraction of T.
+  // Busy probes are refused instantly, so recovery is sampled densely.
+  // Workers exit only through the response-close terminate path, so drain
+  // the crowded searches first.
+  for (let i = 0; i < 50 && (await call("/charms", { draft })).status !== 200; i++) { /* drain */ }
+  const started = Date.now();
+  assert.equal((await call("/charms", { draft })).status, 200);
+  const normalMs = Date.now() - started;
+  // Recovery is measured by two independent samplers, each refiring
+  // immediately whenever a probe is refused. A probe that is accepted
+  // takes T to answer, so waiting for completions would measure the
+  // probe, not the slot; dispatch into a free slot is what matters.
+  // Both samplers being accepted within 40 ms of the abort proves both
+  // aborted workers were terminated; an unterminated worker would hold
+  // its slot for the rest of its ~T load.
+  const sampleSlot = async (t0: number) => {
+    for (;;) {
+      const dispatched = Date.now();
+      if ((await call("/charms", { draft })).status === 200) return dispatched - t0;
+      if (dispatched - t0 > normalMs) return null;
+    }
   };
   await Promise.all([abortOne(), abortOne()]);
-  // The slot returns when the terminated worker exits, which is a server-side
-  // event the client can only observe through the pool itself: retry the pair
-  // while a slot is still draining, and fail if capacity never comes back.
-  let released = false;
-  for (let attempt = 0; attempt < 30 && !released; attempt++) {
-    const fresh = await Promise.all([0, 1].map(async () => (await call("/charms", { draft })).status));
-    released = fresh.every((s) => s === 200);
-  }
-  assert.ok(released, "aborted searches release their slots once the workers exit");
+  const t0 = Date.now();
+  const [first, second] = await Promise.all([sampleSlot(t0), sampleSlot(t0)]);
+  assert.ok(first !== null && second !== null && Math.max(first, second) < 40, `aborted searches release their slots by terminating the workers (slots accepted at ${first} ms and ${second} ms after abort, normal search ${normalMs} ms)`);
 
-  // Repeated aborts do not accumulate a leak: the pool stays usable. The probe
-  // retries while a slot is still draining (the same exit lag as above, again
-  // observed through the pool) and fails if capacity never comes back.
+  // Repeated aborts do not accumulate a leak: capacity returns promptly each
+  // time, under the same bound.
   for (let i = 0; i < 4; i++) {
     await abortOne();
-    let usable = false;
-    for (let attempt = 0; attempt < 30 && !usable; attempt++) {
-      usable = (await call("/charms", { draft })).status === 200;
-    }
-    assert.ok(usable, `search after abort ${i}`);
+    const at = Date.now();
+    const usable = await sampleSlot(at);
+    assert.ok(usable !== null && usable < 40, `search after abort ${i}`);
   }
 });

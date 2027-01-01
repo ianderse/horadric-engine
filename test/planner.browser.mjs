@@ -1526,6 +1526,38 @@ test("a received build differing only in its enemy override gets no damage delta
 // thing. Live charm optimisation stays gated by the unverified activation region,
 // so the search answer is intercepted to prove the pairing: the improved layout
 // on screen is what must land in the build, not the board it was measured from.
+test("changing a search minimum invalidates the displayed proposal", async t => {
+  const p = await session(t);
+  await p.route("**/charms", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    const layout = { ...structuredClone(body.draft.charms), placements: [{ copyId: "charm-fake", code: "cm1", x: 3, y: 2 }] };
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout, before: body.draft.charms, improved: true, stalled: false, score: 12, beforeScore: 10, work: 2, visited: 2, truncated: false, added: ["charm-fake"], moved: [], removed: [], minimums: [], unscorable: 0, objective: "average damage per hit" }) });
+  });
+  await p.route("**/charm-apply", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: body.layout, replay: { feasible: true }, charms: { counted: [], excluded: [] } }) });
+  });
+  await p.click("#charms");
+  await p.click("#charm-search");
+  await p.locator("#content").filter({ hasText: "Proposed layout" }).waitFor({ timeout: 20000 });
+  // Tighten the minimum after the proposal was measured: the proposal no
+  // longer satisfies the search's own constraints and must be withdrawn.
+  await p.fill("#charm-min-count", "2");
+  await p.waitForFunction(() => !document.getElementById("content")?.textContent.includes("Proposed layout"));
+  // Apply now commits the arranged board (empty), never the stale proposal.
+  await p.click("#charm-apply");
+  await p.locator("#modal").waitFor({ state: "hidden", timeout: 20000 });
+  let stored = null;
+  for (let i = 0; i < 20 && stored === null; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    stored = await p.evaluate(async () => {
+      const { Library, indexedDBBackend } = await import("/library.js");
+      return (await new Library(indexedDBBackend()).loadActive())?.document?.draft?.charms ?? null;
+    });
+  }
+  assert.deepEqual(stored?.placements ?? [], [], "Apply committed the arranged board, not the superseded proposal");
+});
+
 test("an improved charm result applies the layout it displayed", async t => {
   const p = await session(t);
   // Opening the charm dialog synchronises the shared stash, which is what the
@@ -1806,9 +1838,11 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
     body.set(u32(checksumOf(body)), 12);
     return body;
   };
-  const pick = async (name, buffer) => {
+  // Wait for this selection's own refusal text, not the generic prefix a
+  // previous selection may already have left in the report.
+  const pick = async (name, buffer, expected) => {
     await p.setInputFiles("#d2s-file", { name, mimeType: "application/octet-stream", buffer: Buffer.from(buffer) });
-    await p.locator("#d2s-report").filter({ hasText: "Offline import unavailable" }).waitFor({ timeout: 10000 });
+    await p.locator("#d2s-report").filter({ hasText: expected }).waitFor({ timeout: 10000 });
   };
   await install(p);
   const before = await p.evaluate(async () => {
@@ -1822,21 +1856,16 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
   await p.locator("#d2s-file").waitFor();
 
   // Oversized: refused from file.size alone, before any read.
-  await pick("huge.d2s", new Uint8Array(4 * 1024 * 1024 + 1));
-  assert.match(await p.textContent("#d2s-report"), /exceeds the 4194304 byte limit/);
+  await pick("huge.d2s", new Uint8Array(4 * 1024 * 1024 + 1), "exceeds the 4194304 byte limit");
   // Empty and malformed inputs get specific reasons, not guesses.
-  await pick("empty.d2s", new Uint8Array(0));
-  assert.match(await p.textContent("#d2s-report"), /the file is empty/);
-  await pick("bad-sig.d2s", buildSave({ signature: 0x4d4a0000 }));
-  assert.match(await p.textContent("#d2s-report"), /signature is 0x4d4a0000, expected 0xaa55aa55/);
-  await pick("v97.d2s", buildSave({ version: 97 }));
-  assert.match(await p.textContent("#d2s-report"), /Unsupported save version 97/);
+  await pick("empty.d2s", new Uint8Array(0), "the file is empty");
+  await pick("bad-sig.d2s", buildSave({ signature: 0x4d4a0000 }), "signature is 0x4d4a0000, expected 0xaa55aa55");
+  await pick("v97.d2s", buildSave({ version: 97 }), "Unsupported save version 97");
   // A structurally valid save reaches the evidence gate: decoding stays off.
   const valid = buildSave();
   valid.set([...Buffer.from("SENTINEL-NAME")], 0x12b);
   valid.set(u32(checksumOf(valid)), 12);
-  await pick("valid.d2s", valid);
-  assert.match(await p.textContent("#d2s-report"), /no verified Reimagined profile/);
+  await pick("valid.d2s", valid, "no verified Reimagined profile");
   // A replaced selection is decided by the newest file, not the stale one.
   await p.setInputFiles("#d2s-file", { name: "first.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ signature: 1 })) });
   await p.setInputFiles("#d2s-file", { name: "second.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ version: 98 })) });

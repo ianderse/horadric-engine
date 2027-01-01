@@ -628,6 +628,36 @@ plan atomically (build + selected stash copies + meta receipt, deduplicated
 by operation id). `test/offline-import.test.ts` covers all of it with
 synthetic normalized records.
 
+### Round 4 — independent-review fix pass (8 findings)
+
+All eight reviewer findings reproduced and fixed; tasks 2.1/2.2 reopened
+because their earlier evidence was premature (mapping only, not engine
+acceptance).
+
+1. **Engine acceptance.** Inventory runes are now translated from codes to
+   names through the gems table, rolls are validated per key with
+   `applyRolls`, and bases/fillers are checked. A regression test runs the
+   mapped draft through `Service.evaluate` and `Stock`.
+2. **Stash identity.** Selections name possessions by unique key
+   (decoder key, else location+id+occurrence). Two identical copies
+   transfer separately, socket fillers are carried, unknown items are
+   refused, and stash ids follow the possession so a changed save does
+   not duplicate a transfer.
+3. **Quest budget.** Rewards carry actual skill points; the overspend
+   budget follows the engine rule (quest points only when questsDone is
+   true). Level-12/no-rewards now reports `{ spent: 12, budget: 11 }`.
+4. **Worker leak.** Completed d2s workers are terminated; a new selection
+   cancels before any early refusal, so stale verdicts cannot overwrite.
+5. **Stale charm proposals.** Minimum changes stop the search, withdraw
+   the proposal, and re-render (focus restored).
+6. **Import transaction.** The active-build pointer lands in the same
+   atomic transaction; concurrent confirmations share one attempt and
+   racing RevisionConflicts resolve to the landed receipt.
+7. **Cancellation test.** Rewritten with fetch aborts and independent
+   refiring samplers: passes 5/5 with the terminate handler, fails 5/5
+   without it (slots accepted at ~200 ms vs ~0 ms).
+8. **Flaky picker test.** Waits on each selection's specific refusal text.
+
 **Still blocked (unchanged tasks 1.1, 1.2, 2.3, 3.1, 3.2):** enabling
 a real profile needs a consented Reimagined `.d2s` checked against
 independently recorded in-game values (class, level, hard ranks,

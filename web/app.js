@@ -1243,6 +1243,11 @@ async function showLibrary() {
     const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
+    // A new selection supersedes any inspection still running, including
+    // ones whose verdict has not landed yet: cancel first, so an early
+    // refusal below can never be overwritten by a stale worker answer.
+    cancelD2s();
+    const seq = d2sSeq;
     const report = $("d2s-report");
     report.classList.remove("bad");
     const refuse = (reason) => {
@@ -1253,8 +1258,6 @@ async function showLibrary() {
     // without ever being read into memory, and the original is never written.
     if (file.size > MAX_D2S_BYTES) return refuse(`save exceeds the ${MAX_D2S_BYTES} byte limit.`);
     if (file.size === 0) return refuse("the file is empty.");
-    cancelD2s();
-    const seq = d2sSeq;
     let bytes;
     try {
       bytes = new Uint8Array(await file.arrayBuffer());
@@ -1275,6 +1278,9 @@ async function showLibrary() {
       if (ev.data.seq !== seq || d2sWorker !== worker) return;
       clearTimeout(d2sTimer); d2sTimer = null;
       d2sWorker = null;
+      // The verdict is in: release the worker instead of leaking it for the
+      // lifetime of the page.
+      worker.terminate();
       if (ev.data.ok) report.textContent = `Decoded ${ev.data.preview.version} save. Review the preview before creating a build.`;
       else refuse(ev.data.error);
     };
@@ -2269,8 +2275,19 @@ async function showCharms() {
     <label>Search minimum: at least<input id="charm-min-count" type="number" min="0" value="${minCount}"> of base<input id="charm-min-code" value="${esc(minCode)}" placeholder="cm3"></label>
     ${result ? searchSummary() : ""}
     <div class="actions sticky"><button id="charm-search">${charmSearch ? "Cancel search" : "Search better layout"}</button><button id="charm-apply" class="gold" ${result && !result.improved && !result.stalled ? "disabled" : ""}>Apply layout</button></div>`;
-    $("charm-min-count").oninput = (e) => { minCount = Math.max(0, Math.trunc(+e.target.value || 0)); };
-    $("charm-min-code").oninput = (e) => { minCode = e.target.value.trim(); };
+    // A proposal was measured against the old minimums: changing them
+    // invalidates it and stops any search still running for it, exactly
+    // like a board edit. Re-render, then restore focus to the field.
+    const onMinimum = (id) => (e) => {
+      if (id === "charm-min-count") minCount = Math.max(0, Math.trunc(+e.target.value || 0));
+      else minCode = e.target.value.trim();
+      stopCharmSearch();
+      result = null;
+      render();
+      $(id)?.focus();
+    };
+    $("charm-min-count").oninput = onMinimum("charm-min-count");
+    $("charm-min-code").oninput = onMinimum("charm-min-code");
     $("charm-pick").onchange = (e) => { selected = e.target.value || null; moving = null; render(); };
     $("charm-reserve").onchange = (e) => { reserve = e.target.checked; };
     const grid = $("charm-grid");

@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeShare, encodeShare, projectForShare, shareFileText, sharePreview, shareSizes } from "../web/share.js";
+import { readFileSync } from "node:fs";
+import { HOST_ALLOWANCE_BYTES, MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare, projectForShare, shareFileText, shareOmissions, sharePreview, shareSizes } from "../web/share.js";
 import { validateDraft } from "../web/builddoc.js";
+import { Service } from "../src/service.ts";
+import type { SharePayload } from "../web/share.js";
 
 const shareSizesOf = shareSizes;
 const validate = validateDraft;
@@ -215,4 +218,206 @@ test("throwaway copy ids are a function of the document, not of decode order", (
   assert.deepEqual(placementsOf(second).map((p) => p.copyId), placementsOf(first).map((p) => p.copyId));
   assert.deepEqual(other.charms, undefined, "a build without charms invents no board");
   assert.equal(validate(second).charms.placements.length, 2);
+});
+
+// Private data must not survive projection inside timing/recovery breakpoint
+// rows, and the decoder must refuse such rows by name. The draft validator
+// clones rows verbatim, so only the share allowlist can keep them out.
+test("timing and recovery breakpoints project to minimum/frames only", () => {
+  const draft = {
+    ...privateDraft(),
+    timing: {
+      stat: "fcr", source: "user-measured", hitsPerCycle: 2, hitChance: 0.9,
+      context: { class: "Sorceress", skill: "Fire Ball" },
+      breakpoints: [
+        { minimum: 0, frames: 10, id: "local-1", sourcePath: "/Users/ian/secret.txt" },
+        { minimum: 20, frames: 5, note: "do not share" },
+      ],
+    },
+    recovery: {
+      source: "user-measured",
+      breakpoints: [{ minimum: 0, frames: 10, owner: "ian" }, { minimum: 30, frames: 6 }],
+    },
+  } as unknown as Draft;
+  const payload = projectForShare(draft);
+  const text = JSON.stringify(payload);
+  for (const sentinel of ["secret.txt", "local-1", "do not share", "hitsPerCycle", "hitChance", "context"]) {
+    assert.ok(!text.includes(sentinel), `payload must not contain ${sentinel}`);
+  }
+  assert.deepEqual(payload.draft.timing, {
+    stat: "fcr", source: "user-measured",
+    breakpoints: [{ minimum: 0, frames: 10 }, { minimum: 20, frames: 5 }],
+  });
+  assert.deepEqual(payload.draft.recovery, {
+    breakpoints: [{ minimum: 0, frames: 10 }, { minimum: 30, frames: 6 }], source: "user-measured",
+  });
+  const omissions = shareOmissions(draft);
+  assert.ok(omissions.includes("3 private keys dropped from timing breakpoints"), omissions.join(" | "));
+  assert.ok(omissions.includes("1 private key dropped from recovery breakpoints"), omissions.join(" | "));
+  assert.ok(omissions.some((o) => o.startsWith("timing fields not shared: hitsPerCycle, hitChance, context")), omissions.join(" | "));
+
+  const decoded = decodeShare(encodeShare(payload));
+  assert.deepEqual(decoded.draft.timing, payload.draft.timing);
+  assert.deepEqual(decoded.draft.recovery, payload.draft.recovery);
+
+  const withRowExtra = structuredClone(payload) as any;
+  withRowExtra.draft.timing.breakpoints[0].sourcePath = "/Users/ian/secret.txt";
+  assert.throws(() => decodeShare(JSON.stringify(withRowExtra)),
+    /timing\.breakpoints\[0\] carries an undisclosed field "sourcePath"/);
+  const withTopExtra = structuredClone(payload) as any;
+  withTopExtra.draft.timing.hitChance = 0.9;
+  assert.throws(() => decodeShare(JSON.stringify(withTopExtra)),
+    /timing carries an undisclosed field "hitChance"/);
+  const withRecoveryExtra = structuredClone(payload) as any;
+  withRecoveryExtra.draft.recovery.breakpoints[1].id = "x";
+  assert.throws(() => decodeShare(JSON.stringify(withRecoveryExtra)),
+    /recovery\.breakpoints\[1\] carries an undisclosed field "id"/);
+});
+
+test("decoder refuses private fields at draft, charm-mod and v1 placement depths", () => {
+  const payload = projectForShare(stagedDraft());
+  for (const key of ["inventory", "ownership", "stashRevision", "mystery"]) {
+    const clone = structuredClone(payload) as any;
+    clone.draft[key] = key === "stashRevision" ? 42 : { anything: true };
+    assert.throws(() => decodeShare(JSON.stringify(clone)), new RegExp(`draft carries an undisclosed field "${key}"`), key);
+  }
+  const modClone = structuredClone(payload) as any;
+  modClone.draft.charms.charms[0].mods[0].copyId = "victim-copy";
+  assert.throws(() => decodeShare(JSON.stringify(modClone)),
+    /charms\.charms\[0\]\.mods\[0\] carries an undisclosed field "copyId"/);
+  const priceClone = structuredClone(payload) as any;
+  priceClone.draft.charms.charms[0].mods[0].price = 512;
+  assert.throws(() => decodeShare(JSON.stringify(priceClone)),
+    /charms\.charms\[0\]\.mods\[0\] carries an undisclosed field "price"/);
+
+  const legacy = {
+    format: "horadric-share", version: 1, label: "Old link",
+    draft: { ...projectForShare(privateDraft()).draft,
+      charms: { grid: { width: 10, height: 8 }, placements: [{ code: "cm1", x: 0, y: 0 }] } },
+  };
+  for (const extra of [{ copyId: "victim-copy" }, { price: 512 }, { inventory: { items: [] } }, { snapshot: { code: "cm1" } }]) {
+    const clone = structuredClone(legacy) as any;
+    clone.draft.charms.placements[0] = { ...clone.draft.charms.placements[0], ...extra };
+    assert.throws(() => decodeShare(JSON.stringify(clone)),
+      new RegExp(`charms\\.placements\\[0\\] carries an undisclosed field "${Object.keys(extra)[0]}"`),
+      JSON.stringify(extra));
+  }
+  const lockedLegacy = structuredClone(legacy) as any;
+  lockedLegacy.draft.charms.placements[0].locked = true;
+  assert.equal(decodeShare(JSON.stringify(lockedLegacy)).draft.charms.placements[0].locked, true);
+});
+
+// Independent evidence for claim 3: the real charm rows in uniqueitems.json,
+// expanded through the real property rows in properties.json. Func 11 rows
+// carry a parameter, which the engine attaches to the mod as `param`.
+test("Collin's charms from the game tables round-trip with param intact", () => {
+  type TableFile = { records: { fields: Record<string, string> }[] };
+  const readTable = (name: string): TableFile =>
+    JSON.parse(readFileSync(new URL(`../data/source/tables/${name}`, import.meta.url), "utf8")) as TableFile;
+  const uniqueitems = readTable("uniqueitems.json");
+  const properties = readTable("properties.json");
+  const propByCode = new Map(properties.records.map((r) => [r.fields.code, r.fields]));
+  const charmMod = (code: string, par: string) => {
+    const row = uniqueitems.records.map((r) => r.fields)
+      .find((f) => f.code === code && f.par1 === par);
+    assert.ok(row, `uniqueitems.json has a ${code} charm with par1 ${par}`);
+    const prop = propByCode.get(row.prop1);
+    assert.equal(prop?.func1, "11", `${row.prop1} is a func-11 (parameterised) property`);
+    // The engine swaps min/max when min exceeds max (items.ts mods()).
+    let lo = Number(row.min1), hi = Number(row.max1);
+    if (lo > hi) [lo, hi] = [hi, lo];
+    return { code: row.code, snapshot: { code: row.code, mods: [{ stat: prop!.stat1, param: row.par1, min: lo, max: hi, code: row.prop1 }] } };
+  };
+  const lesser = charmMod("cm4", "proc_SplashDamage");
+  const destruction = charmMod("cm5", "proc_SplashDamage_Five");
+  assert.equal(lesser.snapshot.mods[0].stat, "item_splashonhit");
+  assert.equal(destruction.snapshot.mods[0].stat, "item_splashonhit_five");
+
+  const draft = {
+    ...privateDraft(),
+    charms: {
+      grid: { width: 10, height: 8 },
+      placements: [
+        { copyId: "collin-1", x: 0, y: 0, ...lesser },
+        { copyId: "collin-2", x: 1, y: 0, ...destruction },
+      ],
+    },
+  } as unknown as Draft;
+  const decoded = decodeShare(encodeShare(projectForShare(draft)));
+  const placements = placementsOf(validateDraft(decoded.draft));
+  assert.deepEqual(placements.map((p) => p.snapshot?.mods?.[0]), [
+    { stat: "item_splashonhit", min: 1, max: 100, param: "proc_SplashDamage" },
+    { stat: "item_splashonhit_five", min: 1, max: 100, param: "proc_SplashDamage_Five" },
+  ], "both charms keep their func-11 param; the property code is not carried");
+});
+
+// A legacy free-text monster target must score the same before and after a
+// share round trip; damage is computed by the real engine, not the module.
+test("free-text monster target scores identically after a share round trip", () => {
+  const service = new Service();
+  const evaluate = (d: Draft) => service.evaluate(d as unknown as Parameters<Service["evaluate"]>[0]).averageDamagePerHit;
+  const draft = {
+    class: "Sorceress", level: 30, difficulty: "hell", skill: "Fire Ball",
+    ranks: { "Fire Ball": 12 }, spareStats: "vitality", roll: "avg", objective: "hit",
+    questsDone: true, constraints: {}, locks: [], equipment: {}, keep: {},
+    monster: "Diablo", versus: "demon", sundered: true,
+    enemyResist: { fire: 50 },
+  } as unknown as Draft;
+  const before = evaluate(draft);
+  const decoded = decodeShare(encodeShare(projectForShare(draft)));
+  assert.equal(decoded.draft.monster, "Diablo");
+  assert.equal(decoded.draft.versus, "demon");
+  assert.equal(decoded.draft.sundered, true);
+  assert.deepEqual(decoded.draft.enemyResist, { fire: 50 });
+  const after = evaluate(decoded.draft);
+  assert.equal(after, before, "the round trip must not change what is scored");
+  // Sanity: on a plain draft (no overrides to swamp the target) the monster
+  // must actually matter, or the equality above proves nothing.
+  const plain = { ...draft, versus: undefined, sundered: undefined, enemyResist: undefined };
+  assert.notEqual(evaluate(plain), evaluate({ ...plain, monster: undefined }));
+});
+
+// The reported link size must be the real emitted code plus one documented
+// host allowance, and the gate must refuse exactly at the boundary.
+test("link sizes are measured from the emitted code and gate at the boundary", () => {
+  const small = projectForShare(privateDraft(), { label: "Small" });
+  const code = encodeShare(small);
+  const sizes = shareSizes(small);
+  assert.equal(sizes.linkBytes, Buffer.byteLength(code) + Buffer.byteLength("#share=") + HOST_ALLOWANCE_BYTES);
+  assert.equal(sizes.linkFits, sizes.linkBytes <= MAX_LINK_BYTES);
+  assert.equal(sizes.jsonBytes, Buffer.byteLength(JSON.stringify(small)));
+
+  const padPayload = (n: number): SharePayload =>
+    ({ format: "horadric-share", version: 2, label: "x".repeat(n), draft: { class: "Sorceress" } }) as unknown as SharePayload;
+  let fitting = padPayload(0), over: SharePayload | undefined;
+  for (let n = 1; n < 20000; n++) {
+    const candidate = padPayload(n);
+    if (shareSizes(candidate).linkBytes > MAX_LINK_BYTES) { over = candidate; break; }
+    fitting = candidate;
+  }
+  assert.ok(over, "a label long enough to overflow the link budget exists");
+  const fitSizes = shareSizes(fitting);
+  const overSizes = shareSizes(over);
+  assert.ok(fitSizes.linkBytes <= MAX_LINK_BYTES && fitSizes.linkFits);
+  assert.ok(overSizes.linkBytes > MAX_LINK_BYTES && !overSizes.linkFits);
+  const fitCode = encodeShare(fitting);
+  assert.equal(Buffer.byteLength(fitCode) + Buffer.byteLength("#share=") + HOST_ALLOWANCE_BYTES, fitSizes.linkBytes);
+  assert.throws(() => encodeShare(over), new RegExp(`link would be ${overSizes.linkBytes} bytes, over the ${MAX_LINK_BYTES}-byte limit \\(8 KiB link budget\\)`));
+});
+
+// fileBytes must measure the pretty-printed file text the decoder bounds.
+test("file sizes are measured from the emitted file text", () => {
+  const small = projectForShare(privateDraft(), { label: "Small" });
+  const smallSizes = shareSizes(small);
+  assert.equal(smallSizes.fileBytes, Buffer.byteLength(shareFileText(small)));
+  assert.equal(smallSizes.fileFits, smallSizes.fileBytes <= MAX_DECODED_BYTES);
+  assert.ok(smallSizes.fileBytes > smallSizes.jsonBytes, "pretty-printed text is larger than compact JSON");
+
+  const huge = { ...privateDraft(), constraints: Object.fromEntries(Array.from({ length: 14000 }, (_, i) => [`k${i}`, 1e9 + i])) };
+  const bigPayload = projectForShare(huge);
+  const bigSizes = shareSizes(bigPayload);
+  assert.equal(bigSizes.fileBytes, Buffer.byteLength(shareFileText(bigPayload)));
+  assert.equal(bigSizes.fileFits, false, "the emitted file, not the compact JSON, is what the decoder bounds");
+  assert.ok(bigSizes.fileBytes > MAX_DECODED_BYTES);
+  assert.throws(() => decodeShare(shareFileText(bigPayload)), /256 KiB/);
 });

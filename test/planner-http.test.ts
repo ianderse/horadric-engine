@@ -205,7 +205,11 @@ test("hireling routes report evidence, per-slot verdicts and copy conflicts", { 
   assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => r.verified && /strength/.test(r.rule)));
   assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => !r.verified && /aura stacking/.test(r.rule)));
   assert.ok(prof.body.evidence.classRestrictedTypes.some((r: { type: string; heroClass: string }) => r.type === "phlm" && r.heroClass === "Barbarian"));
-  assert.deepEqual(prof.body.hireling, { str: 533, dex: 448 });
+  // The hireling table samples this hireling at L31 (96/73) and L55 (138/109);
+  // L43 is the midpoint of that bracket, floored. The previous expectation
+  // (533/448) came from reading the table's `Str/Lvl` column as strength per
+  // level, which it is not.
+  assert.deepEqual(prof.body.hireling, { str: 117, dex: 91 });
 
   // Options are listed per base, and a reserved item type carries its reason.
   const pelt = prof.body.slots.helm.bases.find((b: { type: string }) => b.type === "pelt");

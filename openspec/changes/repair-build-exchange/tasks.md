@@ -16,6 +16,66 @@
 
 - [x] 3.1 Run npm run build, npm run typecheck, npm test, npm run test:browser and openspec validate --all --strict. Record the table revision, desktop and phone results, and any remaining gaps in OVERNIGHT_PROGRESS.md. Keep unverified scenarios open.
 
+## Reviewer findings (independent review, round 2) — reproduced and fixed
+
+**The encoder sent what the disclosure said it withheld.** A draft carrying two
+`timing` profiles and a `recovery` profile left as `{"timing":[…],"recovery":{…}}`
+— 220 of 2 071 bytes on the sample build, 24 timing rows — and the decoder read
+them back, so the panel's "Not included: casting breakpoints, …" was false. Only
+the three top-level private names were checked. Both sides now agree on one list:
+the encoder projects timing and recovery down to `{stat, source?, breakpoints:
+[{min, frames}]}`, the decoder refuses anything else by name, and the panel prints
+what a *specific* build leaves behind (`shareOmissions`) instead of a fixed
+sentence ("Not sent from this build: your shared stash and its inventory, which
+items you own and which copies, the exact sockets filled in each item, skill
+points spent outside the ranked skill"). Measured on the fixture: link 2 070 →
+1 872 bytes, and the emitted object keys are exactly
+`["class","difficulty","level","objective","questPoints","questsDone","ranks","roll","skill","spareStats"]`.
+Refusals are named, not silent: `timing.breakpoints[0] carries an undisclosed
+field "sourcePath"`, `draft carries a private field "inventory"`, `draft carries
+an unknown field "nonsense"`, `mods[0] carries an undisclosed field "maxLevel"`.
+A fixture carrying `inventory`, `ownership`, `stashRevision`, `exactGear` and
+`skillPoints` round-trips with none of the five present.
+
+**Version 1 links are now stricter, not looser.** The same private-field refusal
+and the same mod and timing checks run for `v: 1`, whose placements are checked
+against a narrower key set than v2's.
+
+**Fields the decoder accepted were dropped on the way out.** A charm mod's
+`param` — the row name under which a table stores its own parameter — was
+stripped while the decoder allowed it, so Collin's Lesser Might (`cm4`, func 11,
+par1 = `item_allskills`) and Collin's Destruction (`cm5`) left the machine at
+`{"stat":"item_other_percent","min":2,"max":5}` and came back unable to be
+scored; the `param` now travels and both bases round-trip through a file.
+`d.monster`, present since round 11, is carried as well. `test/share.test.ts` went
+from 11 tests to 17 covering these.
+
+**The size limits were six, not five.** The link bound was compared against the
+`d2rr://` payload alone and the file bound against `JSON.stringify(project)`
+pretty-printed with two-space indents while the bytes actually written use
+`JSON.stringify(doc, null, 2)` (6 789 measured vs 5 671 bounded on the same
+payload). Both are fixed with **one** measurement per artefact: the link gate, the
+reported figure and the decoder share a single byte count, with a named
+`HOST_ALLOWANCE_BYTES = 64` reserved for the origin the encoder cannot know — so a
+build can no longer pass the gate and then refuse to encode ("Shared build link
+would be 8205 bytes, over the 8192-byte limit (8 KiB link budget); use the
+sanitized file instead."), and the file bound measures the text that is written.
+Both artefacts keep an unsent sentinel off the wire at every size.
+
+**A received build that fights a different monster was reported as stronger.**
+The review compared only class, skill and objective (line 1 543 of `web/app.js`
+before this change) and printed a damage delta for a difference that was entirely
+the target's resistance, while `renderComparison`'s own guard refused exactly
+that. `versusHtml` now decides with the same helper (`damageComparable`) plus
+level, roll and quest-point parity, and both sides having been scored here; the
+refusal sentence names what differs (skill, objective, difficulty, level, roll,
+and the encounter: `No damage delta: these builds fight different monsters or
+assume different monster statistics…`). Evidence: browser test
+`a received build differing only in its enemy override gets no damage delta`,
+which shares a build with `target.enemyResist.fire = 100`, refuses the delta, and
+then — as the control — shares the same build with one extra ring and *does* print
+the delta, so the guard is a rule about assumptions and not a hidden number.
+
 ## Residuals kept open
 
 - A received copy enters the saved-build Compare dialog only after it has been

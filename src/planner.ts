@@ -255,7 +255,7 @@ function mercenaryProfile(input: { draft: Draft; variant: string; level: number;
   const variant = mercenaryVariants(service.data).find((v) => v.id === input.variant);
   if (!variant) throw new Error(`Unknown hireling variant "${input.variant}".`);
   const level = input.level;
-  const hireling = mercenaryAttributes(variant, level);
+  const hireling = mercenaryAttributes(service.data, variant, level);
   const heroAuraSource = new Map<string, string>();
   for (const [slot, eq] of Object.entries(input.draft.equipment)) {
     const item = service.items.all.find((i) => i.id === eq.id);
@@ -479,7 +479,15 @@ function charms(input: { draft: Draft; minimums?: { code: string; count: number 
         skillPoints: ranks, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}),
         ...(report.mods.length ? { charmMods: report.mods } : {}),
       });
-      value = draft.objective === "dps" ? (r.throughput?.expectedDps ?? r.averageDamagePerHit) : r.averageDamagePerHit;
+      // A layout that breaks the build's own minimum sheet values is not a better
+      // build, it is an illegal one: it scores as nothing, exactly like a layout
+      // the engine refuses to evaluate, so it can never win the search.
+      if (r.feasible === false) {
+        unscorable++;
+        value = Number.NEGATIVE_INFINITY;
+      } else {
+        value = draft.objective === "dps" ? (r.throughput?.expectedDps ?? r.averageDamagePerHit) : r.averageDamagePerHit;
+      }
     } catch {
       unscorable++;
       value = Number.NEGATIVE_INFINITY;

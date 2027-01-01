@@ -727,7 +727,10 @@ test("a shared build opens read-only on another machine, then keeps and forks on
     },
     mercenary: {
       variant: "Desert Mercenary|Def-Normal|2|1", level: 43,
-      gear: { weapon: { id: "unique:The Gnasher", base: "hax", copyId: "sender-merc-copy", rolls: { "3:dmg%": 88 } } },
+      // A roll override has to be a property the item can actually roll: every
+      // property on The Gnasher is fixed, so the engine refuses it (and used to
+      // swallow it silently). Tarnhelm's magic find is a range.
+      gear: { helm: { id: "unique:Tarnhelm", base: "skp", copyId: "sender-merc-copy", rolls: { "2:mag%": 50 } } },
     },
   });
   const senderOut = [];
@@ -753,7 +756,7 @@ test("a shared build opens read-only on another machine, then keeps and forks on
   const placements = arrived.draft.charms.placements;
   assert.deepEqual(placements.map((p) => [p.copyId, p.x, p.y]), [["share-ref-1", 0, 0], ["share-ref-2", 1, 0]]);
   assert.equal(placements[0].snapshot.mods[0].max, 1, "the one charm that carried accepted values still does");
-  assert.equal(arrived.draft.mercenary.gear.weapon.rolls["3:dmg%"], 88, "the hireling keeps its roll");
+  assert.equal(arrived.draft.mercenary.gear.helm.rolls["2:mag%"], 50, "the hireling keeps its roll");
   assert.equal(arrived.dataRevision, "f47a440");
   // Every charm identity that arrives is a throwaway reference, so the receiver
   // cannot even name a copy the sender owned.
@@ -1470,4 +1473,82 @@ test("a recovery-only difference names its tier change while damage stays equal"
   assert.deepEqual([threshold[1], threshold[2]], ["0", "63"], "and the threshold each side sits above");
   const dps = await cells("Expected DPS");
   assert.equal(dps[1], dps[2], "outgoing DPS is the same on both sides: " + dps.join(" | "));
+});
+
+// A received build that fights a different monster is not a stronger build. The
+// saved-build comparison already refuses to print a delta for that; the review
+// compared only skill, objective and difficulty, so it happily reported a damage
+// gain that came entirely from the target.
+test("a received build differing only in its enemy override gets no damage delta", async t => {
+  const { encodeShare, projectForShare } = await import("../web/share.js");
+  const p = await session(t);
+  await install(p, { level: 55, difficulty: "nightmare", ranks: { "Fire Ball": 10, "Fire Bolt": 1 } });
+  const shared = {
+    class: "Sorceress", level: 55, difficulty: "nightmare", questsDone: true, spareStats: "vitality",
+    roll: "avg", objective: "hit", constraints: {}, skill: "Fire Ball", ranks: { "Fire Ball": 10, "Fire Bolt": 1 }, keep: {}, locks: [],
+  };
+  const link = (extra, label) => encodeShare(projectForShare({ ...shared, ...extra }, { label, dataRevision: "f47a440" }));
+
+  await p.goto(url + "#share=" + link({ target: { kind: "average", difficulty: "nightmare", enemyResist: { fire: 50 } } }, "Fire-resistant monster"));
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor({ timeout: 20000 })
+    .catch(async () => { throw Error("the received draft was never scored here: " + await p.textContent("#content")); });
+  await p.click("#rcv-compare");
+  const box = p.locator("#rcv-cmp");
+  await box.filter({ hasText: "No damage delta" }).waitFor({ timeout: 20000 });
+  const refused = await box.innerText();
+  assert.doesNotMatch(refused, /damage per hit for the received build/, refused);
+  await p.click("#rcv-close");
+
+  // Control: the same comparison does report a delta when only the gear differs,
+  // so the guard is a rule about assumptions and not a permanently hidden number.
+  await p.goto(url + "#share=" + link({ equipment: { ring1: { id: "unique:Ring of Engagement", base: "rin" } } }, "One more ring"));
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor({ timeout: 20000 })
+    .catch(async () => { throw Error("the control review was never scored here: " + await p.textContent("#content")); });
+  await p.click("#rcv-compare");
+  await box.filter({ hasText: /damage per hit for the received build/ }).waitFor({ timeout: 20000 });
+  assert.match(await box.innerText(), /under these assumptions/);
+});
+
+// The board a search displays and the board Apply commits have to be the same
+// thing. Live charm optimisation stays gated by the unverified activation region,
+// so the search answer is intercepted to prove the pairing: the improved layout
+// on screen is what must land in the build, not the board it was measured from.
+test("an improved charm result applies the layout it displayed", async t => {
+  const p = await session(t);
+  // Opening the charm dialog synchronises the shared stash, which is what the
+  // apply step re-checks, so nothing has to be seeded here.
+  await p.route("**/charms", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    const before = body.draft.charms;
+    const layout = { ...structuredClone(before), placements: [{ copyId: "charm-fake", code: "cm1", x: 3, y: 2 }] };
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ layout, before, improved: true, stalled: false, score: 12, beforeScore: 10, work: 2, visited: 2, truncated: false, added: ["charm-fake"], moved: [], removed: [], minimums: [], unscorable: 0, objective: "average damage per hit" }),
+    });
+  });
+  // The replay endpoint echoes back exactly what the page asked to apply, which is
+  // what the build then stores: the assertion below can only pass if the proposal
+  // was sent.
+  await p.route("**/charm-apply", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: body.layout, charms: { counted: [], excluded: [] } }) });
+  });
+  await p.click("#charms");
+  await p.click("#charm-search");
+  await p.locator("#content").filter({ hasText: "Proposed layout" }).waitFor({ timeout: 20000 })
+    .catch(async () => { throw Error("no proposal was displayed: " + await p.textContent("#content") + " | " + await p.textContent("#charm-msg")); });
+  assert.match(await p.textContent("#content"), /1 added/, "the summary names what the proposal changes");
+  await p.click("#charm-apply");
+  await p.locator("#modal").waitFor({ state: "hidden", timeout: 20000 });
+  // The save is written after the dialog closes, so give it a moment to land.
+  let stored = null;
+  for (let i = 0; i < 20 && !(stored?.placements ?? []).length; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    stored = await p.evaluate(async () => {
+      const { Library, indexedDBBackend } = await import("/library.js");
+      return (await new Library(indexedDBBackend()).loadActive())?.document?.draft?.charms ?? null;
+    });
+  }
+  assert.deepEqual(stored?.placements?.map((c) => [c.copyId, c.x, c.y]), [["charm-fake", 3, 2]],
+    "the displayed layout was committed, not the board it was measured from; status said: " + await p.textContent("#status"));
 });

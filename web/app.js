@@ -4,7 +4,7 @@ import {
   newRecord, serializeDocument, validateDraft,
 } from "./builddoc.js";
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
-import { buildComparison, tierAt, unroundedDps } from "./compare.js";
+import { buildComparison, damageComparable, tierAt, unroundedDps } from "./compare.js";
 import { validateEdits } from "./itemedit.js";
 import {
   MAX_STASH_BYTES, addCopy, emptyStash, importStash,
@@ -13,7 +13,7 @@ import {
 import { decodeD2s } from "./d2s.js";
 import {
   MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare,
-  projectForShare, shareFileText, sharePreview, shareSizes,
+  projectForShare, shareFileText, shareOmissions, sharePreview, shareSizes,
 } from "./share.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
@@ -1441,6 +1441,7 @@ async function showShare() {
     <ul>${preview.included.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
     <p><strong>Never included:</strong> ${esc(preview.excluded.join(" · "))}</p>
     ${preview.dropped.length ? `<p class="bad">${esc(preview.dropped.join(" "))}</p>` : ""}
+    ${shareOmissions(d).length ? `<p class="hint">Not sent from this build: ${esc(shareOmissions(d).join(" · "))}</p>` : ""}
     <p class="hint">Link ${preview.linkBytes} bytes (budget ${MAX_LINK_BYTES}) · sanitized file ${preview.fileBytes} bytes (limit ${MAX_DECODED_BYTES}).</p>
     <form id="share-form"><label>Public label (optional)<input id="share-label" placeholder="e.g. Hell Fire Ball"></label><button class="gold">Create link</button></form>
     <p id="share-out" role="status"></p>
@@ -1537,9 +1538,18 @@ function versusHtml(theirs, mine, theirsAnswer, mineAnswer) {
     : `<span class="bad">not scored here</span>`);
   const legal = (a) => (!a || a.error ? `<span class="bad">not scored here</span>`
     : a.result?.feasible ? "legal on your tables" : `short: ${esc((a.result?.unmet ?? []).join("; ") || "unknown")}`);
-  const sameDeal = theirs.skill && theirs.skill === mine.skill
-    && theirs.difficulty === mine.difficulty && (theirs.objective ?? "hit") === (mine.objective ?? "hit");
+  // Same rule as the saved-build comparison, from the same helper: two builds
+  // only have a meaningful damage delta when nothing but the gear differs. The
+  // old inline check compared skill, difficulty and objective and missed the
+  // whole encounter — a received build targeting a fire-immune monster scored
+  // "+5.6 damage per hit" against an identical build with no override, when the
+  // difference was entirely the target. Level and roll move damage too, and an
+  // illegal build is not a comparable one.
+  const sameDeal = !!theirs.skill && damageComparable(theirs, mine)
+    && theirs.level === mine.level && (theirs.roll ?? "avg") === (mine.roll ?? "avg")
+    && !!theirs.questsDone === !!mine.questsDone;
   const delta = scored(theirsAnswer) && scored(mineAnswer) && sameDeal
+    && theirsAnswer.result.feasible && mineAnswer.result.feasible
     ? theirsAnswer.result.averageDamagePerHit - mineAnswer.result.averageDamagePerHit
     : null;
   const row = (label, a, b) => `<tr><th>${label}</th><td>${a}</td><td>${b}</td></tr>`;
@@ -1557,7 +1567,7 @@ function versusHtml(theirs, mine, theirsAnswer, mineAnswer) {
       mine.mercenary ? `${esc(mine.mercenary.variant)} · level ${mine.mercenary.level}` : "none")}
   </table>
   ${delta === null
-    ? `<p class="hint">No damage delta: the two builds do not share a primary skill, objective and difficulty, so their damage figures are not measuring the same thing.</p>`
+    ? `<p class="hint">No damage delta: the two builds do not measure the same thing — primary skill, objective, difficulty, level, roll or the encounter (monster, overrides, sundering) differ — so their damage figures are not comparable.</p>`
     : `<p>${delta >= 0 ? "+" : "−"}${Math.abs(Math.round(delta * 10) / 10)} damage per hit for the received build under these assumptions.</p>`}`;
 }
 
@@ -2214,6 +2224,9 @@ async function showCharms() {
         const key = `${x},${y}`;
         const rest = (working.reserved ?? []).filter(([rx, ry]) => `${rx},${ry}` !== key);
         working.reserved = rest.length === (working.reserved ?? []).length ? [...rest, [x, y]] : rest;
+        // Reserving a cell is a board change: a proposal measured against the
+        // old board must not stay applicable.
+        result = null;
         render();
         void refreshReport();
         return;
@@ -2269,12 +2282,22 @@ async function showCharms() {
     const started = signature(), revision = stashRevision;
     const msg = $("charm-msg");
     msg.classList.remove("bad");
+    // What gets applied is what the player read. A search result is a proposal
+    // about the board it started from, so it is applied only while that board is
+    // still the staged one; with no improvement on screen the arranged board is.
+    const proposal = result?.improved ? result.layout : null;
+    if (proposal && JSON.stringify(result.before) !== JSON.stringify(working)) {
+      msg.textContent = "The board changed after that search, so its proposal no longer matches what you see. Search again.";
+      msg.classList.add("bad");
+      return;
+    }
+    const applied = proposal ?? working;
     msg.textContent = "Replaying the layout…";
     try {
       // The draft must carry the staged layout, or the server would resolve the
       // copies against a build that owns none and capture nothing.
-      const staged = { ...d, charms: structuredClone(working) };
-      const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(working) });
+      const staged = { ...d, charms: structuredClone(applied) };
+      const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(applied) });
       if (revision !== stashRevision || (await lib.loadStash())?.revision !== stashRevision) {
         msg.textContent = "The shared stash changed. Nothing was applied; search again.";
         msg.classList.add("bad");
@@ -2297,6 +2320,9 @@ async function showCharms() {
   const runSearch = async () => {
     const control = new AbortController();
     charmSearch = control;
+    // A search in flight means the previous answer is history: it must not be
+    // applicable during the search, nor survive one that is cancelled or fails.
+    result = null;
     const started = signature(), revision = stashRevision;
     const minimums = minCount > 0 && minCode ? [{ code: minCode, count: minCount }] : undefined;
     $("charm-search").textContent = "Cancel search";

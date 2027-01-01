@@ -16,6 +16,45 @@
 - [ ] 3.2 Show before and after layouts, score, visited count and truncation. Exercise cancellation, a removed copy before Apply, replay failure and accepted layout persistence through the real planner.
   Remaining: charm-search cancellation is unexercised. With revision f47a440 nothing is scorable, so `/charms` answers immediately and there is no running search to stop; the abort path (client `AbortController` plus server-side worker termination) is shared with the optimizer search, whose cancellation is covered by `test/planner.browser.mjs`. Everything else in this task is verified.
 
+## Reviewer findings (independent review, round 2) — reproduced and fixed
+
+**Search reported one layout and Apply committed another.** The dialog's summary
+prints `result.layout`, while Apply committed the separately tracked `working`
+board — and both were handed to `/charm-apply`, which replays `draft.charms`
+through the engine and returns *that* layout, so whichever of the two the draft
+held became the build. Any edit between searching and applying (a placement, a
+removal, a reserve toggle — none of which cleared `result`) silently changed what
+Apply meant. Fixed by making the displayed thing the applied thing: `applyLayout`
+commits the proposal it displayed (`result.improved ? result.layout : null`),
+refuses when the staged board no longer matches the `result.before` it was
+measured from ("The board changed after that search. Run it again…"), and
+`result` is cleared when a new search starts and when a reserve cell is toggled,
+since either makes the displayed answer stale. Evidence: browser test
+`an improved charm result applies the layout it displayed`, which intercepts
+`/charms` to return an improved layout differing from the staged board, then reads
+the committed `draft.charms.placements` back out of IndexedDB — the placement that
+lands is the one the summary named, at the proposal's coordinates.
+
+**A layout that broke a sheet minimum could win the search.** A full evaluation
+whose constraints were violated threw, and a throw scores as nothing, but the
+cheap contribution evaluation the search leans on recorded a sheet-minimum
+violation as `feasible: false` beside a normal finite score, so an illegal layout
+with higher damage could be returned as the answer and presented as an
+improvement. The score callback now treats an infeasible evaluation exactly like a
+thrown one (`-Infinity`, counted under `unscorable`), so breaking a constraint can
+never outscore obeying it.
+Residual, stated plainly: that branch is unreachable from a test today, for the
+same reason 3.2 is open — with revision f47a440 the live search returns the board
+unchanged because the activation region is not verified. The rule is reviewed, not
+observed; the `constraints` → `feasible` path it reads is the one the constraint
+tests cover.
+
+**"The layout you arrange is still yours to apply" on a result that could not be
+improved** was not wrong — arranging charms is legal — but read as a promise that
+Apply would change something. Apply stays available for hand-arranged boards and
+no-op proposals, and the refusal above now names why a displayed proposal is no
+longer applicable.
+
 ## 4. Acceptance
 
 - [x] 4.1 Run npm run build, npm run typecheck, npm test, npm run test:browser and openspec validate --all --strict. Record the table revision, desktop and phone results, and any remaining gaps in OVERNIGHT_PROGRESS.md. Keep unverified scenarios open.

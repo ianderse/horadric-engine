@@ -9,15 +9,58 @@ import {
 const svc = new Service();
 const variants = mercenaryVariants(svc.data);
 
-test("variant registry covers hireling rows with extrapolated attributes", () => {
+/** The table's own rows for one variant, read back through the loader rather
+ *  than through the function under test, so the assertions below compare the
+ *  engine against the evidence instead of against itself. */
+const tableRows = (id: string, version: number) => svc.data.table("hireling")
+  .filter((r) => `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}` === id && Number(r.Version) === version)
+  .sort((a, b) => Number(a.Level) - Number(b.Level));
+
+test("variant registry covers hireling rows and one row family each", () => {
   assert.ok(variants.length >= 30);
   const rogue = variants.find((v) => v.id === "Rogue Scout|Fire - Normal|1|1")!;
   assert.ok(rogue);
-  assert.deepEqual(mercenaryAttributes(rogue, 3), { str: 35, dex: 45 });
-  assert.deepEqual(mercenaryAttributes(rogue, 13), { str: 135, dex: 205 });
   assert.equal(weaponFamily(rogue), "any");
   const barb2hs = variants.find((v) => v.subtype === "2hs-Normal")!;
   assert.equal(weaponFamily(barb2hs), "two-handed");
+
+  // This group really does hold two families (Version 0 sampled to 49, Version
+  // 100 to 67); interleaving them used to advertise five levels for a hireling
+  // that has three.
+  const both = svc.data.table("hireling")
+    .filter((r) => `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}` === rogue.id);
+  const families = [...new Set(both.map((r) => Number(r.Version)))].sort((a, b) => a - b);
+  assert.ok(families.length > 1, `expected both row families in the group, saw ${families.join("/")}`);
+  assert.deepEqual(rogue.levels, [...new Set(tableRows(rogue.id, rogue.version).map((r) => Number(r.Level)))].sort((a, b) => a - b),
+    "the advertised levels are one family's samples");
+  assert.ok(rogue.levels.length < new Set(both.map((r) => Number(r.Level))).size, "and fewer than a mixture would give");
+  const deepest = Math.max(...families.map((f) => Math.max(...both.filter((r) => Number(r.Version) === f).map((r) => Number(r.Level)))));
+  assert.equal(Math.max(...rogue.levels), deepest, "the family reaching the deeper level is the live one");
+});
+
+// The independent check: `hireling.txt` states each hireling's attributes at
+// sampled levels. `Str/Lvl` is not strength per level — reading it that way gave
+// 365/304 at L31 and 701/592 at L55 for this hireling, about five times the
+// table's 96/73 and 138/109, and every eligibility answer was unreliable.
+test("hireling attributes are the table's sampled rows, not a rate extrapolation", () => {
+  const def = variants.find((v) => v.id === "Desert Mercenary|Def-Normal|2|1")!;
+  const rows = tableRows(def.id, def.version);
+  assert.deepEqual(rows.map((r) => Number(r.Level)), [9, 31, 55], "this hireling is sampled at three levels");
+  for (const r of rows)
+    assert.deepEqual(mercenaryAttributes(svc.data, def, Number(r.Level)), { str: Number(r.Str), dex: Number(r.Dex) },
+      `level ${r.Level} is stated as ${r.Str}/${r.Dex}`);
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 31), { str: 96, dex: 73 });
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 55), { str: 138, dex: 109 });
+  // Between samples the two rows set the rate, and it is rounded down so nothing
+  // is claimed as wearable that the table has not shown.
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 20), {
+    str: Math.floor(57 + (20 - 9) * (96 - 57) / (31 - 9)),
+    dex: Math.floor(40 + (20 - 9) * (73 - 40) / (31 - 9)),
+  });
+  // Below the first sample nothing smaller is claimed; past the last, the last
+  // bracket's own rate continues.
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 1), { str: 57, dex: 40 });
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 56), { str: 139, dex: 110 });
 });
 
 test("hireling skills scale with level and mark auras", () => {
@@ -96,7 +139,7 @@ test("item types reserved to one hero class are withheld, ordinary gear is not",
   const bonnet = mercenaryEligibility(svc.data, svc.items, def, 43, "helm", { id: "unique:Biggin's Bonnet", base: "cap" });
   assert.equal(bonnet.ok, true, `ordinary helms must stay available: ${bonnet.reasons.join(" ")}`);
   assert.equal(bonnet.restricted, undefined);
-  const arreat = mercenaryEligibility(svc.data, svc.items, def, 99, "helm", { id: "unique:Arreat's Face", base: "baa" });
+  const arreat = mercenaryEligibility(svc.data, svc.items, def, 99, "weapon", { id: "unique:Arreat's Face", base: "baa" });
   assert.equal(arreat.ok, false);
   assert.equal(arreat.restricted?.heroClass, "Barbarian");
   assert.match(arreat.reasons.join(" "), /reserved to Barbarian[\s\S]*not verified/);
@@ -109,7 +152,9 @@ test("a bare base can be judged on its own, which is what the staged picker list
   const tri = mercenaryEligibility(svc.data, svc.items, def, 43, "weapon", { base: "tri" });
   assert.equal(tri.ok, true, tri.reasons.join(" "));
   assert.deepEqual(tri.requirements, { level: 0, str: 38, dex: 24 });
-  assert.deepEqual(tri.hireling, { level: 43, str: 533, dex: 448 });
+  // L43 sits between the sampled L31 (96/73) and L55 (138/109) rows of this
+  // hireling: the midpoint of that bracket, floored.
+  assert.deepEqual(tri.hireling, { level: 43, str: 117, dex: 91 });
   const later = mercenaryEligibility(svc.data, svc.items, def, 43, "weapon", { base: "6ws" });
   assert.equal(later.ok, false);
   assert.match(later.reasons.join(" "), /requires level 66, hireling is 43/);
@@ -188,4 +233,75 @@ test("hireling gear contributes no stats to the hero, only its auras", () => {
     exactGear: { helm: { id: "unique:Tarnhelm", base: "skp" } },
   });
   assert.ok(worn.averageDamagePerHit > bare.averageDamagePerHit, "the same helm does raise hero damage when the hero wears it");
+});
+
+// Magefist is gloves gear on a fixed `tgl` base (uniqueitems + armor tables), so
+// it is neither a helmet nor available on a Cap. Both the picker's helper and the
+// engine have to say so: a request could previously name any slot and any base and
+// get a feasible build back.
+test("hireling gear is refused when the slot or the fixed base is wrong", () => {
+  const def = variants.find((v) => v.id === "Desert Mercenary|Def-Normal|2|1")!;
+  const magefist = svc.items.byId("unique:Magefist")!;
+  assert.equal(magefist.slot, "gloves", "the tables make Magefist gloves gear");
+  assert.equal(magefist.base?.code, "tgl");
+
+  const inHelm = mercenaryEligibility(svc.data, svc.items, def, 43, "helm", { id: "unique:Magefist", base: "tgl" });
+  assert.equal(inHelm.ok, false);
+  assert.match(inHelm.reasons.join(" "), /Magefist is gloves gear, not helm gear/);
+  const onCap = mercenaryEligibility(svc.data, svc.items, def, 43, "helm", { id: "unique:Magefist", base: "cap" });
+  assert.match(onCap.reasons.join(" "), /is gloves gear, not helm gear/);
+  assert.match(onCap.reasons.join(" "), /fixed to the tgl base/);
+  const bareGloves = mercenaryEligibility(svc.data, svc.items, def, 43, "helm", { base: "tgl" });
+  assert.equal(bareGloves.ok, false, "a bare base is judged for its own slot too");
+  assert.match(bareGloves.reasons.join(" "), /tgl is gloves gear/);
+  const genuine = mercenaryEligibility(svc.data, svc.items, def, 55, "armor", { id: "unique:Spirit Forge", base: "xng" });
+  assert.equal(genuine.ok, true, `genuine hireling gear stays available: ${genuine.reasons.join(" ")}`);
+
+  // The engine refuses the same payloads with no helper, picker or stock in sight.
+  const request = (gear: unknown) => ({
+    class: "Sorceress", level: 90, skill: "Fire Ball", roll: "avg", spareStats: "vitality",
+    questsDone: true, constraints: {}, keep: {},
+    skillPoints: { Blaze: 1, "Fire Bolt": 20, "Fire Ball": 20, "Fire Wall": 20, Meteor: 20, Inferno: 19 },
+    mercenary: { variant: def.id, level: 55, gear },
+  });
+  assert.throws(() => svc.evaluate(request({ helm: { id: "unique:Magefist", base: "cap" } }) as never),
+    /Invalid mercenary gear for helm: Magefist is gloves gear/);
+  assert.throws(() => svc.evaluate(request({ helm: { id: "unique:Magefist", base: "tgl" } }) as never),
+    /Invalid mercenary gear for helm: tgl is gloves gear/);
+});
+
+// One Ort cannot be both socketed into the hireling's Spirit Forge and the first
+// rune of the hero's Lore. The hero path already refused this; the hireling path
+// resolved its named fillers nowhere, so the rune was never spent from stock.
+test("a rune socketed into hireling gear is spent from the shared stock", () => {
+  const def = variants.find((v) => v.id === "Desert Mercenary|Def-Normal|2|1")!;
+  const points = { Blaze: 1, "Fire Bolt": 20, "Fire Ball": 20, "Fire Wall": 20, Meteor: 20, Inferno: 19 };
+  const request = (runes: string[], mercGear: unknown, bases = [{ code: "cap", sockets: 2 }]) => ({
+    class: "Sorceress", level: 90, difficulty: "hell", skill: "Fire Ball", roll: "avg", spareStats: "vitality",
+    questsDone: true, constraints: {}, keep: {}, skillPoints: points,
+    inventory: { items: ["Spirit Forge"], runes, bases },
+    exactGear: { helm: { id: "runeword:Lore", base: "cap" } },
+    mercenary: { variant: def.id, level: 55, gear: mercGear },
+  });
+  const forge = (fillers?: (string | null)[]) => ({ armor: { id: "unique:Spirit Forge", base: "xng", ...(fillers ? { fillers } : {}) } });
+
+  // Control: one Ort and one Sol are exactly enough for the hero's Lore.
+  const alone: any = svc.evaluate(request(["Ort", "Sol"], {}) as never);
+  assert.equal(alone.feasible, true);
+  assert.deepEqual(alone.inventoryUsed?.map((u: any) => [u.name, u.source, u.runes]), [["Lore", "craft", ["r09", "r12"]]]);
+
+  // The hireling wears the Ort, so the same pair no longer makes the Lore.
+  assert.throws(() => svc.evaluate(request(["Ort", "Sol"], forge(["r09", null])) as never),
+    /Invalid item or base for helm|No legal gear combination|not available in the shared stock/);
+  // With a second Ort there is enough for both claims.
+  const both: any = svc.evaluate(request(["Ort", "Ort", "Sol"], forge(["r09", null])) as never);
+  assert.equal(both.feasible, true, "two Ort and a Sol cover the hireling and the hero");
+  assert.ok(both.inventoryUsed?.some((u: any) => u.name === "Lore"), "the hero still crafts its Lore");
+  // Nothing named claims nothing: the pair stays with the hero.
+  const unsocketed: any = svc.evaluate(request(["Ort", "Sol"], forge()) as never);
+  assert.equal(unsocketed.feasible, true);
+  // Two claims on one recipe, from two wearers: refused as well.
+  assert.throws(() => svc.evaluate({
+    ...request(["Ort", "Sol"], { helm: { id: "runeword:Lore", base: "cap" } }, [{ code: "cap", sockets: 2 }, { code: "cap", sockets: 2 }]),
+  } as never), /Invalid item or base for helm|No legal gear combination|not available in the shared stock/);
 });

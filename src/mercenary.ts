@@ -67,8 +67,17 @@ export function mercenaryEvidence(d: Data, revision: string): MercenaryEvidence 
 export interface MercenarySkill { name: string; level: number; aura: boolean; mode: string }
 export interface MercenaryVariant {
   id: string; hireling: string; subtype: string; act: number; difficulty: number;
+  /** Which lineage of hireling rows this variant answers from. The table holds
+   *  two families — `Version 0` (60 rows, sampled up to level 75) and
+   *  `Version 100` (84 rows, sampled up to level 80) — and 21 of the 51 groups
+   *  carry both. Mixing them advertised nonsense (Act 1 `Rogue Scout|Fire -
+   *  Normal` looked like levels 3/25/36/49/67, two progressions interleaved), so
+   *  one family is chosen and every row lookup is filtered by it. The lineage
+   *  reaching level 80 is the one D2R runs, so it wins when both exist. */
+  version: number;
   levels: number[]; maxLevelDifference: number;
-  base: { level: number; str: number; strPerLevel: number; dex: number; dexPerLevel: number };
+  /** The first sampled row of the chosen family, as the table states it. */
+  base: { level: number; str: number; dex: number };
   skills: (string | undefined)[];
 }
 export interface MercenaryGearEntry { id: string; base: string }
@@ -84,36 +93,84 @@ export function mercenaryVariants(d: Data): MercenaryVariant[] {
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   const out: MercenaryVariant[] = [];
-  for (const [id, rows] of groups) {
-    const base = [...rows].sort((a, b) => num(a.Level) - num(b.Level))[0];
+  for (const [id, all] of groups) {
+    const version = authoritativeVersion(all);
+    const rows = all.filter((r) => num(r.Version) === version).sort((a, b) => num(a.Level) - num(b.Level));
+    const base = rows[0];
     out.push({
       id, hireling: base.Hireling!, subtype: base["*SubType"]!, act: num(base.Act), difficulty: num(base.Difficulty),
+      version,
       levels: [...new Set(rows.map((r) => num(r.Level)))].sort((a, b) => a - b),
       maxLevelDifference: num(base.HiringMaxLevelDifference, 5),
-      base: {
-        level: num(base.Level), str: num(base.Str), strPerLevel: num(base["Str/Lvl"]),
-        dex: num(base.Dex), dexPerLevel: num(base["Dex/Lvl"]),
-      },
+      base: { level: num(base.Level), str: num(base.Str), dex: num(base.Dex) },
       skills: [1, 2, 3, 4].map((i) => base[`Skill${i}`]),
     });
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function mercenaryAttributes(v: MercenaryVariant, level: number) {
-  const span = Math.max(0, level - v.base.level);
-  return {
-    str: v.base.str + span * v.base.strPerLevel,
-    dex: v.base.dex + span * v.base.dexPerLevel,
+/** The row family with the highest sampled level, tie-broken by version number:
+ *  Version 100 samples to 80, Version 0 to 75, and D2R hires hirelings that
+ *  reach 80, so the deeper lineage is the live one. */
+function authoritativeVersion(rows: Row[]) {
+  const byVersion = new Map<number, number[]>();
+  for (const r of rows) byVersion.set(num(r.Version), [...(byVersion.get(num(r.Version)) ?? []), num(r.Level)]);
+  return [...byVersion].sort((a, b) => (Math.max(...b[1]) - Math.max(...a[1])) || (b[0] - a[0]))[0][0];
+}
+
+/** Every table row for one variant, from its chosen family, lowest level first. */
+export function hirelingRows(d: Data, v: Pick<MercenaryVariant, "id" | "version">): Row[] {
+  return d.table("hireling")
+    .filter((r) => `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}` === v.id && num(r.Version) === v.version)
+    .sort((a, b) => num(a.Level) - num(b.Level));
+}
+
+/**
+ * Hireling attributes are stated by the table, not derived from a rate. The
+ * `Str/Lvl` column is *not* strength per hireling level: the Act 2 defensive
+ * hireling is sampled at `L9 str 57 dex 40`, `L31 str 96 dex 73`,
+ * `L55 str 138 dex 109` — 1.77 strength per level across the first bracket while
+ * the column reads 14 — so treating it as a rate from the lowest row produced
+ * 365/304 at L31 and 701/592 at L55, about five times the real values, which made
+ * every equipment eligibility answer on the hireling side unreliable.
+ *
+ * The row at or below the requested level is the answer. Between two samples the
+ * two rows themselves give the rate, so that bracket is interpolated and rounded
+ * down (never claim a hireling can wear something the table has not shown); past
+ * the last sample the last bracket's rate continues, because the table has
+ * nothing further to say.
+ */
+export function mercenaryAttributes(d: Data, v: MercenaryVariant, level: number) {
+  const rows = hirelingRows(d, v);
+  const stated = (r: Row) => ({ str: num(r.Str), dex: num(r.Dex) });
+  const between = (from: Row, to: Row) => {
+    const span = num(to.Level) - num(from.Level);
+    if (span <= 0) return stated(from);
+    const step = (level - num(from.Level)) / span;
+    return {
+      str: Math.floor(num(from.Str) + step * (num(to.Str) - num(from.Str))),
+      dex: Math.floor(num(from.Dex) + step * (num(to.Dex) - num(from.Dex))),
+    };
   };
+  const index = rows.findIndex((r) => num(r.Level) > level);
+  const above = index < 0 ? undefined : rows[index];
+  const below = index < 0 ? rows[rows.length - 1] : rows[index - 1];
+  // Below the first sample the table states nothing smaller, so the first
+  // sample is the most that can honestly be claimed.
+  if (!below) return stated(rows[0]);
+  if (num(below.Level) === level || !above) {
+    // Past the last sample, continue the last bracket's own rate.
+    if (num(below.Level) === level) return stated(below);
+    const prior = rows[rows.indexOf(below) - 1];
+    return prior ? between(prior, below) : stated(below);
+  }
+  return between(below, above);
 }
 
 /** Skill levels from the hireling rows: take the highest row at or below the
  *  requested level, then extrapolate with LvlPerLvl (capped at the skill max). */
 export function mercenarySkills(d: Data, v: MercenaryVariant, level: number): MercenarySkill[] {
-  const rows = d.table("hireling")
-    .filter((r) => `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}` === v.id)
-    .sort((a, b) => num(a.Level) - num(b.Level));
+  const rows = hirelingRows(d, v);
   const row = [...rows].reverse().find((r) => num(r.Level) <= level) ?? rows[0];
   const out: MercenarySkill[] = [];
   for (let i = 1; i <= 4; i++) {
@@ -153,7 +210,7 @@ export function mercenaryEligibility(
   d: Data, items: Items, v: MercenaryVariant, level: number,
   slot: keyof MercenaryGear, entry: { id?: string; base: string },
 ): MercenaryEligibility {
-  const attrs = mercenaryAttributes(v, level);
+  const attrs = mercenaryAttributes(d, v, level);
   const out: MercenaryEligibility = { ok: true, reasons: [], requirements: { level: 0, str: 0, dex: 0 }, hireling: { level, ...attrs } };
   const item = entry.id ? items.byId(entry.id) : undefined;
   const base = d.bases.get(entry.base);
@@ -161,6 +218,26 @@ export function mercenaryEligibility(
     out.ok = false;
     out.reasons.push(`${slot}: unknown item or base (${entry.id ?? "(no item)"} on ${entry.base}).`);
     return out;
+  }
+  // Slot and base are decided from the tables, not from what the caller asked
+  // for: Magefist is `tgl` (Light Gauntlets, `glov`), so it is gloves gear and it
+  // is not available on a Cap. The hero side gets this for free by indexing
+  // candidates per slot; the hireling path receives a slot name and a base code
+  // from the request and has to check both.
+  const baseSlot = items.slotOf(base);
+  if (baseSlot !== slot)
+    out.reasons.push(`${slot}: ${entry.base} is ${baseSlot ?? "not equippable"} gear, not ${slot} gear.`);
+  if (item) {
+    if (item.slot && item.slot !== slot)
+      out.reasons.push(`${slot}: ${item.name} is ${item.slot} gear, not ${slot} gear.`);
+    if (item.runes?.length) {
+      if (!items.fits(item, base))
+        out.reasons.push(`${slot}: ${item.name} cannot be made on ${entry.base}; the runeword's item types do not allow it.`);
+      if (num(base.gemsockets) < item.runes.length)
+        out.reasons.push(`${slot}: ${item.name} needs ${item.runes.length} sockets, ${entry.base} has ${num(base.gemsockets)}.`);
+    } else if (item.base?.code && item.base.code !== entry.base) {
+      out.reasons.push(`${slot}: ${item.name} is fixed to the ${item.base.code} base (${d.baseName(item.base.code)}), not ${entry.base}.`);
+    }
   }
   out.requirements = {
     level: Math.max(num(base.levelreq), item?.levelReq ?? 0), str: num(base.reqstr), dex: num(base.reqdex),

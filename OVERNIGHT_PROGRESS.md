@@ -396,12 +396,117 @@ Remaining work includes charm management, mercenary equipment, sharing and remai
 - `npm run test:browser`: 3 passed.
 - `openspec validate --all --strict`: 19 passed.
 
+## Independent review, round 2 — remediation (data `f47a440`)
+
+An independent reviewer blocked *Mercenary equipment* and *Build exchange* and
+asked for corrections to *Charm management*, having caught a factual error I had
+introduced the previous night ("+5.6 damage per level" turned out to be a
+difference between two difficulty settings). Every one of the six new findings
+reproduced before I touched anything, and every one is fixed here.
+
+The lesson the reviewer drew is the one worth keeping: *"the local model sometimes
+writes tests that confirm its own incorrect assumptions instead of checking
+against independent evidence."* That is exactly what happened to the hireling
+numbers — `test/mercenary.test.ts` asserted `str: 533, dex: 448`, a pair no row of
+`hireling.txt` has ever printed.
+
+| Hireling (Act 2 defensive) | Table rows | Engine answered | Now |
+|---|---|---|---|
+| Level 31 | str 96, dex 73 | 365 / 304 | 96 / 73 |
+| Level 55 | str 138, dex 109 | 701 / 592 | 138 / 109 |
+| Level 43 (unsampled) | between those rows | 533 / 448 | 117 / 91 |
+
+1. **Hireling attributes** were extrapolated from the group's lowest row using the
+   table's `Str/Lvl` column as strength per level. That column is not per level
+   (39 str over 22 levels reads 14 in the column), so attributes, requirement
+   verdicts and offered levels were all unreliable. `mercenaryAttributes` now
+   returns the sampled row at or below the level, interpolating between the two
+   rows that bracket an unsampled level and flooring, so nothing is claimed as
+   wearable that the table has not shown. Tests derive their expectations from
+   rows read back through the loader, not from the function under test.
+2. **Two row families were interleaved**: `hireling.json` holds `Version 0`
+   (sampled to L75) and `Version 100` (to L80), and 21 of 51 groups carry both —
+   Act 1's `Rogue Scout|Fire - Normal` advertised levels 3/25/36/49/67 for what is
+   two three-level progressions, with 16 level collisions. A variant now carries
+   the family it answers from.
+3. **Illegal hireling equipment was accepted twice over**: Magefist named in the
+   *helm* slot, and Magefist on a *Cap* base, both came back `feasible: true`, and
+   `test/mercenary.test.ts` had a test named "…the engine will still reject the
+   illegal pairing" that never called the engine. `mercenaryEligibility` and the
+   engine now decide slot and base from the tables — the base's own slot, the
+   item's slot, the fixed base, runeword fit and socket count — and the engine
+   validates even when no shared stock was sent.
+   Evidence: `Magefist is gloves gear, not helm gear`, `fixed to the tgl base`,
+   `tgl is gloves gear`. One side effect: hireling gear is now validated like hero
+   gear, so the sharing browser fixture had to stop overriding a *fixed* property
+   on The Gnasher (always invalid, previously ignored).
+4. **Socketed runes were double-spent.** A hireling's Spirit Forge named
+   `fillers: ["r09", null]` and the fillers were resolved to nothing, so the Ort
+   stayed in the pool and the hero crafted Lore with the rune the hireling was
+   wearing. Hireling fillers now go through `resolveFillers` and are taken from
+   stock before the hero is searched:
+
+   | Stock | Hireling | Hero | Before | Now |
+   |---|---|---|---|---|
+   | 1×Ort, 1×Sol, Spirit Forge, 2-socket Cap | Spirit Forge socketed with Ort | craft Lore | feasible | **refused** |
+   | 2×Ort, 1×Sol | Spirit Forge socketed with Ort | craft Lore | feasible | feasible |
+   | 1×Ort, 1×Sol | Spirit Forge, nothing socketed | craft Lore | feasible | feasible |
+   | 1×Ort, 1×Sol, two Caps | craft Lore | craft Lore | feasible | **refused** |
+   | 1×Ort, 1×Sol | — | Spirit Forge socketed with Ort + Lore | refused | refused |
+5. **Sharing leaked what the disclosure said it withheld** — two `timing` profiles
+   (220 of 2 071 bytes, 24 breakpoint rows with `sourcePath` and `itemId`) plus a
+   `recovery` profile, all read back by the decoder — the decoder accepted private
+   fields it was told to refuse (`inventory`, `ownership`, `stashRevision`,
+   `exactGear`), a charm mod's `param` was dropped so `cm4`/`cm5` came back
+   unscoreable, `d.monster` was dropped, and both size limits were measured
+   differently from the bytes written (the link gate could pass a build that then
+   refused to encode). All fixed by one shared allowlist per artefact, named
+   refusals, one byte measurement per artefact with a named
+   `HOST_ALLOWANCE_BYTES = 64` reserve, and a disclosure panel that prints what
+   *that* build leaves behind (`Not sent from this build: …`).
+   Fixture link: 2 070 → 1 872 bytes, emitted keys exactly
+   `["class","difficulty","level","objective","questPoints","questsDone","ranks","roll","skill","spareStats"]`.
+   Version 1 decoding is now stricter than before, not looser.
+   See `openspec/changes/repair-build-exchange/tasks.md`.
+6. **The received-build comparison printed a damage delta for a target-only
+   difference** ("Fireproof test" vs the same build with no override came back
+   "+84 damage per hit" on that fixture) while the saved-build dialog refused the
+   same pair. `versusHtml` now decides with the same helper as that dialog — class,
+   skill, objective, normalized encounter assumptions, level, roll, quest points,
+   and both sides actually scored here — and the refusal names what differs. The
+   browser test proves both halves: an enemy-resistance-only difference prints no
+   delta, a gear-only difference still does.
+7. **Charm search reported one layout and Apply committed another** (`result.layout`
+   on screen, `working` in the payload, and `/charm-apply` replays the draft — so
+   either could become the build), a reserve toggle left a stale result live, and a
+   layout that broke a sheet minimum could win the search because the cheap
+   evaluation records `feasible: false` with a finite score instead of throwing.
+   Apply now commits the proposal it displayed, refuses if the board moved from the
+   `result.before` it was measured from, clears the result on a new search or a
+   reserve toggle, and an infeasible evaluation scores as nothing.
+   Verified with an intercepted `/charms` answer, because live charm optimisation
+   cannot legally run while the activation region is unverified; the scoring branch
+   itself is reviewed but not observable for the same reason.
+
+Counts after remediation: node **195/195** (was 186), browser **31/31** (was 29),
+typecheck 0 errors, `openspec validate --all --strict` 23/23, `dist/` rebuilt.
+Per-finding records: `openspec/changes/equip-mercenaries/tasks.md`,
+`openspec/changes/repair-build-exchange/tasks.md`,
+`openspec/changes/complete-charm-management/tasks.md`.
+
 ## Known limitations
 
 - Offline `.d2s` decoding disabled until a verified profile exists (change 2).
 - Charm activation region unverified; charm effects limited to explicit
-  owner-supplied mods whose stats Sim consumes.
-- Mercenary gear validation covers subtype weapon family, level, Str/Dex
-  only; hero aura coverage is limited to stats Sim already models.
+  owner-supplied mods whose stats Sim consumes. The layout-search scoring rule
+  that makes a constraint violation score as nothing is therefore reviewed, not
+  observed, and the search/apply pairing is proven against an intercepted answer.
+- Mercenary gear validation covers item and base slot, the item's fixed base,
+  runeword fit and socket count, subtype weapon family, level and Str/Dex read
+  from the table's own sampled rows; hero aura coverage is limited to stats Sim
+  already models.
+- Hireling attributes between the table's sampled levels are interpolated and
+  floored; the row family a variant answers from is the lineage sampled to the
+  deeper level, which is a choice forced by the table carrying two per group.
 - Changes are not archived/synced; tasks marked complete, main specs
   untouched pending independent review.

@@ -1558,6 +1558,32 @@ test("changing a search minimum invalidates the displayed proposal", async t => 
   assert.deepEqual(stored?.placements ?? [], [], "Apply committed the arranged board, not the superseded proposal");
 });
 
+test("changing minimums during Apply prevents committing the withdrawn proposal", async t => {
+  const p = await session(t);
+  await p.route("**/charms", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    const layout = { ...structuredClone(body.draft.charms), placements: [{ copyId: "charm-fake", code: "cm1", x: 3, y: 2 }] };
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout, before: body.draft.charms, improved: true, stalled: false, score: 12, beforeScore: 10, work: 2, visited: 2, truncated: false, added: ["charm-fake"], moved: [], removed: [], minimums: [], unscorable: 0, objective: "average damage per hit" }) });
+  });
+  let release;
+  const held = new Promise((r) => { release = r; });
+  await p.route("**/charm-apply", async (route) => {
+    await held;
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: body.layout, replay: { feasible: true }, charms: { counted: [], excluded: [] } }) });
+  });
+  await p.click("#charms");
+  await p.click("#charm-search");
+  await p.locator("#content").filter({ hasText: "Proposed layout" }).waitFor({ timeout: 20000 });
+  await p.click("#charm-apply");
+  await p.locator("#charm-msg").filter({ hasText: "Replaying the layout" }).waitFor();
+  // Withdraw the proposal mid-flight by changing the search constraints.
+  await p.fill("#charm-min-count", "2");
+  release();
+  await p.locator("#charm-msg").filter({ hasText: "changed while applying" }).waitFor();
+  assert.equal(await p.locator("#modal").evaluate(m => m.open), true, "the dialog stays open; nothing was committed");
+});
+
 test("an improved charm result applies the layout it displayed", async t => {
   const p = await session(t);
   // Opening the charm dialog synchronises the shared stash, which is what the

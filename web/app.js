@@ -1262,6 +1262,9 @@ async function showLibrary() {
     try {
       bytes = new Uint8Array(await file.arrayBuffer());
     } catch {
+      // A newer selection may have replaced this one while the read was
+      // in flight; its verdict must not be overwritten by this failure.
+      if (seq !== d2sSeq) return;
       return refuse("the file could not be read.");
     }
     if (seq !== d2sSeq) return; // a newer selection replaced this one
@@ -2361,7 +2364,7 @@ async function showCharms() {
     $("charm-search").onclick = () => { if (charmSearch) charmSearch.abort(); else void runSearch(); };
   };
   const applyLayout = async () => {
-    const started = signature(), revision = stashRevision;
+    const started = signature(), revision = stashRevision, minimums = minCount + "|" + minCode;
     const msg = $("charm-msg");
     msg.classList.remove("bad");
     // What gets applied is what the player read. A search result is a proposal
@@ -2380,6 +2383,17 @@ async function showCharms() {
       // copies against a build that owns none and capture nothing.
       const staged = { ...d, charms: structuredClone(applied) };
       const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(applied) });
+      // The proposal was measured against the search constraints in force
+      // when Apply started; if the player changed them while the replay
+      // was in flight, this answer belongs to a withdrawn proposal.
+      if (minimums !== minCount + "|" + minCode) {
+        // The minimum edit re-rendered the dialog, detaching the captured
+        // message node; write to the live one.
+        const fresh = $("charm-msg");
+        fresh.textContent = "The search minimums changed while applying. Nothing was applied; search again.";
+        fresh.classList.add("bad");
+        return;
+      }
       if (proposal && !a.replay?.feasible) throw new Error("The proposed layout failed the build requirements on replay. Nothing was applied.");
       if (revision !== stashRevision || (await lib.loadStash())?.revision !== stashRevision) {
         msg.textContent = "The shared stash changed. Nothing was applied; search again.";

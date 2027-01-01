@@ -658,6 +658,35 @@ acceptance).
    without it (slots accepted at ~200 ms vs ~0 ms).
 8. **Flaky picker test.** Waits on each selection's specific refusal text.
 
+### Round 5 — integration fix pass (6 findings)
+
+Each fix is verified through the real integration surface, not in
+isolation (the pattern that produced the earlier misses):
+
+1. **Inventory ownership.** Equipped gear (items, runewords, socket
+   fillers as runes) is now listed in `draft.inventory`, so the full
+   draft passes `Service.evaluate` with equipment and inventory together.
+   Personal-inventory runewords are categorized as `runewords`, not
+   ordinary items.
+2. **Possession identity.** The key binds the cell to its content (id,
+   base, rolls, sockets): a different item in the same cell is a new
+   possession, never a silent overwrite; identical content stays
+   deduped.
+3. **Stash rolls.** Transfers validate rolls with `applyRolls`, exactly
+   as equipped gear; a transferred copy then evaluates through
+   `stashToInventory`.
+4. **Cumulative quests.** Quest points sum across difficulties up to the
+   current one (Nightmare 8, Hell 12), matching the engine's 4-per-tier
+   budget.
+5. **In-flight Apply.** Apply captures the minimums at start and refuses
+   to commit if they changed while the replay was in flight.
+6. **Stale read error.** The `arrayBuffer` exception path now checks the
+   selection sequence before reporting.
+
+Gate: build, typecheck, `npm test` 227, `npm run test:browser` 39,
+`openspec validate --all --strict` 20, `git diff --check` clean.
+Tasks 2.1/2.2 stay reopened: no verified decoder feeds real records.
+
 **Still blocked (unchanged tasks 1.1, 1.2, 2.3, 3.1, 3.2):** enabling
 a real profile needs a consented Reimagined `.d2s` checked against
 independently recorded in-game values (class, level, hard ranks,

@@ -5,7 +5,7 @@ import { mapNormalizedCharacter, planImport, possessionKey, type NormalizedChara
 import { Library, MemoryBackend } from "../web/library.js";
 import { cancelImport, commitImport } from "../web/offline-import.js";
 import { parseDocument, serializeDocument } from "../web/builddoc.js";
-import { Stock } from "../src/inventory.ts";
+import { Stock, stashToInventory } from "../src/inventory.ts";
 
 const svc = new Service();
 const items = svc.items;
@@ -16,6 +16,10 @@ type DraftShape = {
   inventory: { items: string[]; runes: string[] };
 };
 const d = (draft: Record<string, unknown> | null) => draft as unknown as DraftShape;
+// Pool order: weapon set 0, weapon set 1, then inventory.
+const poolOf = (c: NormalizedCharacter) => [...c.weaponSets[0], ...c.weaponSets[1], ...c.inventory];
+const keyOf = (c: NormalizedCharacter, i: number) => possessionKey(poolOf(c), i);
+const select = (c: NormalizedCharacter, ...indexes: number[]) => indexes.map((i) => ({ key: keyOf(c, i) }));
 
 // A synthetic normalized record, clearly labelled: it exercises the mapping
 // only and proves nothing about binary save decoding.
@@ -81,7 +85,7 @@ test("partial quest rewards map to questsDone false with the discrepancy named",
   const partial = character({ questRewards: { normal: [{ id: "Countess", points: 1 }, { id: "Andariel", points: 1 }], nightmare: [], hell: [] } });
   const { draft, report } = mapNormalizedCharacter(items, partial);
   assert.equal(d(draft).questsDone, false);
-  assert.match(report.questDiscrepancy!, /2 of 4 quest skill points/);
+  assert.match(report.questDiscrepancy!, /2 of 4 cumulative quest skill points/);
   const full = mapNormalizedCharacter(items, character());
   assert.equal(d(full.draft).questsDone, true);
   assert.equal(full.report.questDiscrepancy, null);
@@ -131,24 +135,66 @@ test("unknown items and bad socket counts become omissions, never substitutes", 
   assert.equal(d(out.draft).equipment.gloves.fillers, undefined);
 });
 
-test("the mapped draft is accepted by the real engine", async () => {
-  // Level 50: the fixture's Nagelring requires 43.
+test("the complete mapped draft is accepted by the real engine", async () => {
+  // Level 50: the fixture's Nagelring requires 43. Equipment and inventory
+  // are evaluated together, exactly as /inspect receives them: the draft's
+  // inventory restricts evaluation to owned items, so equipped gear must
+  // be listed there.
   const { draft } = mapNormalizedCharacter(items, character({ level: 50 }));
   const shape = draft as unknown as {
     equipment: Record<string, { id: string; base: string; rolls?: Record<string, number>; fillers?: (string | null)[] }>;
-    inventory: { items: string[]; runes: string[] };
+    inventory: { items: string[]; runes: string[]; runewords?: { name: string; base: string }[] };
     ranks: Record<string, number>;
   };
-  // Equipment acceptance is checked without the inventory restriction:
-  // personal inventory holds unequipped items, and the engine rightly
-  // refuses exact gear that is not owned when an inventory is supplied.
+  assert.ok(shape.inventory.items.includes("Magefist"), "equipped gear is owned");
+  assert.ok(shape.inventory.items.includes("Nagelring"), "equipped gear is owned");
   assert.doesNotThrow(() => svc.evaluate({
     class: "Sorceress", level: 50, difficulty: "normal", questsDone: true, roll: "avg",
-    skill: "Fire Ball", exactGear: shape.equipment as never,
+    skill: "Fire Ball", exactGear: shape.equipment as never, inventory: shape.inventory,
     skillPoints: shape.ranks, restarts: 0,
   }));
-  // The inventory itself must resolve: rune names and item names are known.
   assert.doesNotThrow(() => new Stock(shape.inventory, items, (n: string) => svc.optimizer.runeNumber(n)));
+});
+
+test("quest credit is cumulative across difficulties", () => {
+  const rewards = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `quest-${i}`, points: 1 }));
+  const nightmare = character({ difficulty: "nightmare", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: [] } });
+  const nm = mapNormalizedCharacter(items, nightmare);
+  assert.equal(d(nm.draft).questsDone, true, "4 normal + 4 nightmare = 8 cumulative");
+  const hell = character({ difficulty: "hell", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: rewards(4) } });
+  assert.equal(d(mapNormalizedCharacter(items, hell).draft).questsDone, true, "12 cumulative through Hell");
+  const short = character({ difficulty: "hell", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: rewards(3) } });
+  const out = mapNormalizedCharacter(items, short);
+  assert.equal(d(out.draft).questsDone, false);
+  assert.match(out.report.questDiscrepancy!, /11 of 12 cumulative/);
+});
+
+test("stash transfers validate rolls and bind identity to content", async () => {
+  const bad = character({
+    inventory: [{ key: "cell-a", location: "inventory", id: "unique:Magefist", base: "tgl", rolls: { "1:mag%": 65, "6:ac%": 25 } }],
+  });
+  const planned = planImport(items, bad, { stashSelection: select(bad, 3) });
+  assert.equal(planned.stashAdditions.length, 1);
+  assert.deepEqual(planned.stashAdditions[0].rolls, { "6:ac%": 25 }, "invalid roll is dropped, valid roll survives");
+  assert.match(planned.report.omissions.join(" "), /roll override "1:mag%" was not transferred/);
+  // Same cell, different item: a different possession, never an overwrite.
+  const first = character({ inventory: [{ key: "cell-a", location: "inventory", id: "unique:Magefist", base: "tgl" }] });
+  const second = character({ digest: "synthetic-digest-11", inventory: [{ key: "cell-a", location: "inventory", id: "unique:Nagelring", base: "rin" }] });
+  const p1 = planImport(items, first, { stashSelection: select(first, 3) });
+  const p2 = planImport(items, second, { stashSelection: select(second, 3) });
+  assert.notEqual(p1.stashAdditions[0].id, p2.stashAdditions[0].id);
+  const { library } = await seededLibrary();
+  await commitImport(library, p1, { dataRevision: "f47a440" });
+  await commitImport(library, p2, { dataRevision: "f47a440" });
+  assert.deepEqual((await library.loadStash()).copies.map((c: { name: string }) => c.name).sort(), ["Magefist", "Nagelring"]);
+});
+
+test("transferred stash copies evaluate through stashToInventory", async () => {
+  const { library } = await seededLibrary();
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4) });
+  await commitImport(library, plan, { dataRevision: "f47a440" });
+  const stash = await library.loadStash();
+  assert.doesNotThrow(() => stashToInventory(stash, items, (n: string) => svc.optimizer.runeNumber(n)));
 });
 
 test("invalid rolls and rune codes are dropped, not passed to the engine", () => {
@@ -165,7 +211,7 @@ test("invalid rolls and rune codes are dropped, not passed to the engine", () =>
 });
 
 test("planning transfers each possession once, by key, with sockets intact", () => {
-  const a = planImport(items, character(), { stashSelection: [{ key: "inv-1" }, { key: "inv-1" }, { key: "inv-2" }] });
+  const a = planImport(items, character(), { stashSelection: [...select(character(), 4), ...select(character(), 4), ...select(character(), 5)] });
   assert.equal(a.stashAdditions.length, 2, "two identical copies in different cells transfer separately");
   assert.notEqual(a.stashAdditions[0].id, a.stashAdditions[1].id);
   const weapon = planImport(items, character(), { selectedWeaponSet: 1, stashSelection: [{ key: possessionKey([...character().weaponSets[0], ...character().weaponSets[1], ...character().inventory], 2) }] });
@@ -178,7 +224,7 @@ test("planning transfers each possession once, by key, with sockets intact", () 
 });
 
 test("planning dedupes selections and derives a stable operation id", () => {
-  const selection = [{ key: "inv-1" }];
+  const selection = select(character(), 4);
   const a = planImport(items, character(), { stashSelection: selection });
   const b = planImport(items, character(), { stashSelection: selection });
   assert.equal(a.operationId, b.operationId);
@@ -196,7 +242,7 @@ async function seededLibrary() {
 
 test("commit creates the build, stash additions and receipt atomically", async () => {
   const { library } = await seededLibrary();
-  const plan = planImport(items, character(), { stashSelection: [{ key: "inv-1" }] });
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4) });
   const result = await commitImport(library, plan, { dataRevision: "f47a440" });
   assert.equal(result.status, "created");
   const stored = await library.load(result.record.id);
@@ -214,7 +260,7 @@ test("commit creates the build, stash additions and receipt atomically", async (
 
 test("duplicate confirmation returns the prior result without duplicating", async () => {
   const { library } = await seededLibrary();
-  const plan = planImport(items, character(), { stashSelection: [{ key: "inv-1" }] });
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4) });
   const first = await commitImport(library, plan, { dataRevision: "f47a440" });
   const second = await commitImport(library, plan, { dataRevision: "f47a440" });
   assert.equal(first.status, "created");
@@ -225,7 +271,7 @@ test("duplicate confirmation returns the prior result without duplicating", asyn
 
 test("concurrent confirmations of one operation commit exactly once", async () => {
   const { library } = await seededLibrary();
-  const plan = planImport(items, character(), { stashSelection: [{ key: "inv-1" }, { key: "inv-2" }] });
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4, 5) });
   const [a, b] = await Promise.all([
     commitImport(library, plan, { dataRevision: "f47a440" }),
     commitImport(library, plan, { dataRevision: "f47a440" }),
@@ -242,7 +288,7 @@ test("cancel writes nothing, and a stale stash revision conflicts safely", async
   const { library } = await seededLibrary();
   assert.deepEqual(cancelImport(), { status: "cancelled" });
   assert.equal((await library.list()).length, 0);
-  const plan = planImport(items, character(), { stashSelection: [{ key: "inv-1" }] });
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4) });
   await assert.rejects(() => commitImport(library, plan, { dataRevision: "f47a440", stashRevision: 7 }), /Revision conflict/);
   assert.equal((await library.list()).length, 0, "a conflict leaves no partial build");
   assert.equal(await library.loadStash(), undefined);
@@ -250,7 +296,7 @@ test("cancel writes nothing, and a stale stash revision conflicts safely", async
 
 test("a failed write rolls back the whole import", async () => {
   const { backend, library } = await seededLibrary();
-  const plan = planImport(items, character(), { stashSelection: [{ key: "inv-1" }] });
+  const plan = planImport(items, character(), { stashSelection: select(character(), 4) });
   backend.failNext = true;
   await assert.rejects(() => commitImport(library, plan, { dataRevision: "f47a440" }), /Storage quota exceeded/);
   assert.equal((await library.list()).length, 0);
@@ -274,8 +320,8 @@ test("a changed record imports as a new build, and the result round-trips", asyn
 
 test("re-importing a changed save does not duplicate transferred possessions", async () => {
   const { library } = await seededLibrary();
-  await commitImport(library, planImport(items, character(), { stashSelection: [{ key: "inv-1" }] }), { dataRevision: "f47a440" });
-  const again = await commitImport(library, planImport(items, character({ digest: "synthetic-digest-10" }), { stashSelection: [{ key: "inv-1" }] }), { dataRevision: "f47a440" });
+  await commitImport(library, planImport(items, character(), { stashSelection: select(character(), 4) }), { dataRevision: "f47a440" });
+  const again = await commitImport(library, planImport(items, character({ digest: "synthetic-digest-10" }), { stashSelection: select(character({ digest: "synthetic-digest-10" }), 4) }), { dataRevision: "f47a440" });
   assert.equal(again.status, "created", "the changed save still creates its own build");
   assert.equal((await library.loadStash()).copies.length, 1, "the same possession is not duplicated in the stash");
 });

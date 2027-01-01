@@ -130,8 +130,11 @@ function checkedCopy(items: Items, entry: NormalizedItem, id: string, report: Of
   };
   try {
     const checked = inventoryFromCopies([copy], items).copies![0];
-    if (entry.sockets?.length) {
-      if (copy.kind === "runeword" || entry.sockets.length !== checked.fillers?.length) {
+    // Runeword sockets hold the recipe itself, not fillers: the
+    // mapper already verified the ordered runes against the recipe,
+    // so there is nothing to warn about here.
+    if (entry.sockets?.length && copy.kind !== "runeword") {
+      if (entry.sockets.length !== checked.fillers?.length) {
         report.omissions.push(`${item.id}: socket contents do not match the item's native sockets.`);
       } else if (entry.sockets.some(f => f !== null && !items.d.gems.has(f))) {
         report.omissions.push(`${item.id}: unknown socket filler. Sockets left empty.`);
@@ -380,6 +383,9 @@ export function planImport(
     const copy = checkedCopy(items, pool[index], stashIds[index], report);
     if (copy) stashAdditions.push(copy);
   }
-  const operationId = fnv1a(`${record.digest}|${[...seen].sort().join(",")}|${options.selectedWeaponSet ?? record.activeWeaponSet}`);
+  // The operation id names the exact draft the player reviewed:
+  // primary skill, weapon set, projection and selection all change
+  // the result, so all of them are part of the receipt identity.
+  const operationId = fnv1a(`${record.digest}|${options.primarySkill ?? ""}|${options.selectedWeaponSet ?? record.activeWeaponSet}|${options.level99Projection ? 1 : 0}|${[...seen].sort().join(",")}`);
   return { operationId, draft, report, stashAdditions, stashCandidates };
 }

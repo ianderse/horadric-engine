@@ -56,18 +56,29 @@ test("solved ISC corrections are in effect for the stats that diverge", () => {
   assert.deepEqual(overrides["432"], [8, 0], "hpregen_perlevel");
 });
 
-test("a zeroed JM count cannot swallow the following items as extras", () => {
-  const bytes = new Uint8Array(readFileSync(new URL("../test/fixtures/d2s/real/TC36-TestABC.d2s", import.meta.url)));
+function tamperCount(name: string, newCount: number): Uint8Array {
+  const bytes = new Uint8Array(readFileSync(new URL(`../test/fixtures/d2s/real/${name}`, import.meta.url)));
   const jm = scanSections(bytes).sections.find((s) => s.tag === "JM");
-  assert.ok(jm && (jm.count ?? 0) > 0, "fixture must declare hero items");
-  bytes[jm.offset + 2] = 0;
-  bytes[jm.offset + 3] = 0;
+  assert.ok(jm && (jm.count ?? 0) > newCount, "fixture must declare more hero items than the tampered count");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint16(jm.offset + 2, newCount, true);
   // Recompute the checksum so only the count is inconsistent.
   let sum = 0;
   for (let i = 0; i < bytes.length; i++) if (i < 12 || i >= 16) sum = (sum + bytes[i]) >>> 0;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   view.setUint32(12, sum, true);
-  assert.throws(() => decodeCharacter(bytes), /declares zero items/);
+  return bytes;
+}
+
+test("a zeroed JM count cannot swallow the following items as extras", () => {
+  assert.throws(() => decodeCharacter(tamperCount("TC36-TestABC.d2s", 0)), /declares zero items/);
+});
+
+test("a reduced JM count is rejected when the JM region has no socketed parent", () => {
+  // TC01 has six unsocketed items and no extras region; declaring
+  // fewer than six must not let the remaining items decode as extras.
+  for (const newCount of [1, 2, 5]) {
+    assert.throws(() => decodeCharacter(tamperCount("TC01-TestABC.d2s", newCount)), /inconsistent with the stream/, `count ${newCount}`);
+  }
 });
 
 test("unknown item codes are refused, never guessed", () => {

@@ -713,14 +713,19 @@ if (!isMainThread) {
           const primarySkill = typeof data?.primarySkill === "string" && data.primarySkill
             ? service.data.skill(data.primarySkill)?.skill ?? data.primarySkill
             : undefined;
+          const previousPool = Array.isArray(data?.previousPool) ? data.previousPool : undefined;
           const plan = planImport(service.items, record, {
             primarySkill,
             selectedWeaponSet: data?.selectedWeaponSet === 1 ? 1 : 0,
             level99Projection: data?.level99Projection === true,
             stashSelection: Array.isArray(data?.stashSelection) ? data.stashSelection : undefined,
+            previousPool,
           });
           plan.report.omissions.push(...omissions);
-          return send({ plan });
+          // Return the normalized pool so the browser can persist it
+          // as this character's previousPool for the next import.
+          const pool = [...(record.weaponSets[0] ?? []), ...(record.weaponSets[1] ?? []), ...record.inventory];
+          return send({ plan, pool });
         } catch (e) {
           return send({ error: e instanceof Error ? e.message : "The decoded save could not be mapped." }, 502);
         }

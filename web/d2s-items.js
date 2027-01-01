@@ -460,9 +460,24 @@ export function decodeItemList(reader, trace) {
     probePadding(reader, i === count - 1);
     item.padBits = reader.bit - item.endBit;
   }
+  // Fail-closed heuristic, corpus-verified on all 68 fixtures: an
+  // extras region exists only to hold children of socketed JM
+  // parents (and the misc items written after them). When the JM
+  // region has no filled-socket parent, anything after it must be
+  // the next section, so a tampered count cannot spill JM items
+  // into an extras region that should not exist. A save that
+  // legitimately has extras without a socketed parent would be
+  // refused here rather than decoded on a guess.
   if (count === 0) {
     if (reader.bitsRemaining >= 16 && !SECTION_MARKERS.has(reader.peekBytes(2))) {
       fail(`JM list declares zero items but the next bytes at ${reader.bytePos} are not a section marker.`);
+    }
+    return { items, count, endBit: reader.bit };
+  }
+  const hasFilledSocketParent = items.some((it) => it.flags.socketed && (it.extended?.filledSockets ?? 0) > 0);
+  if (!hasFilledSocketParent) {
+    if (reader.bitsRemaining >= 16 && !SECTION_MARKERS.has(reader.peekBytes(2))) {
+      fail(`JM list has no socketed parent but items follow at byte ${reader.bytePos}: the declared count ${count} is inconsistent with the stream.`);
     }
     return { items, count, endBit: reader.bit };
   }

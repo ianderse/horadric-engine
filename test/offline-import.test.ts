@@ -95,6 +95,17 @@ test("previousPool skips possessions already transferred from a prior save", () 
   assert.ok(plan.report.omissions.some((o) => o.includes("already imported")));
 });
 
+test("operation id distinguishes primary skill and projection choices", () => {
+  const base = character();
+  const strike = planImport(items, base, { primarySkill: "Critical Strike" });
+  const dodge = planImport(items, base, { primarySkill: "Dodge" });
+  assert.notEqual(strike.operationId, dodge.operationId, "different primary skills are different imports");
+  const projected = planImport(items, character({ level: 100 }), { level99Projection: true });
+  const unprojected = planImport(items, character({ level: 100 }), { level99Projection: false });
+  assert.notEqual(projected.operationId, unprojected.operationId);
+  assert.equal(planImport(items, base, { primarySkill: "Critical Strike" }).operationId, strike.operationId, "identical choices reuse the operation");
+});
+
 test("hard ranks are preserved verbatim, gear bonuses never enter the draft", () => {
   const { draft, report } = mapNormalizedCharacter(items, character());
   assert.equal(report.level, 30);

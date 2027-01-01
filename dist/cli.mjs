@@ -1474,20 +1474,44 @@ var Optimizer = class {
     const fillers = resolveFillers({ id: it.id, base: base.code, ...copy.fillers ? { fillers: copy.fillers } : {} }, candidate.sockets, p.b.level, this.d.gems, this.d.bases, !!it.runes);
     return { ...candidate, copyId: copy.id, ownedRolls: copy.rolls, fixedSockets: candidate.sockets, fixedFillers: fillers, sockets: 0 };
   }
-  /** Reserve fixed hireling gear from shared stock before hero candidates. */
-  reserveMercenary(p, req, stock) {
-    if (!stock || !req.mercenary?.gear) return;
+  /** Fixed hireling gear resolved into candidates. This runs whether or not a
+   *  shared stock exists: "no inventory" is not a licence to hand a hireling
+   *  Magefist as a helmet, and the evaluation must not describe a loadout the
+   *  tables forbid. */
+  mercenaryCandidates(p, req, stock) {
     const mercCands = [];
-    for (const [slot, entry] of Object.entries(req.mercenary.gear)) {
+    for (const [slot, entry] of Object.entries(req.mercenary?.gear ?? {})) {
       if (!entry) continue;
       const item = this.items.all.find((i) => i.id === entry.id);
       const base = this.d.bases.get(entry.base);
       if (!item || !base) throw new Error(`Invalid mercenary gear for ${slot}: ${entry.id} on ${entry.base}.`);
-      const ownedCopy = entry.copyId ? stock.copy(entry.copyId) : stock.copiesFor(item, base)[0];
-      const c = ownedCopy ? this.candForCopy(p, item, base, ownedCopy) : this.cand(p, item, base, entry.rolls);
+      const baseSlot = this.items.slotOf(base);
+      if (baseSlot !== slot)
+        throw new Error(`Invalid mercenary gear for ${slot}: ${entry.base} is ${baseSlot ?? "not equippable"} gear.`);
+      if (item.slot && item.slot !== slot)
+        throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} is ${item.slot} gear, not ${slot} gear.`);
+      if (item.runes?.length) {
+        if (!this.items.fits(item, base) || num(base.gemsockets) < item.runes.length)
+          throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} cannot be made on ${entry.base}.`);
+      } else if (item.base?.code && item.base.code !== entry.base) {
+        throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} is fixed to the ${item.base.code} base, not ${entry.base}.`);
+      }
+      const ownedCopy = stock ? entry.copyId ? stock.copy(entry.copyId) : stock.copiesFor(item, base)[0] : void 0;
+      let c = ownedCopy ? this.candForCopy(p, item, base, ownedCopy) : this.cand(p, item, base, entry.rolls);
       if (!c) throw new Error(`Mercenary gear for ${slot} cannot be equipped by this character context.`);
+      if (!ownedCopy && entry.fillers?.length) {
+        const fillers = resolveFillers(entry, c.sockets, p.b.level, this.d.gems, this.d.bases, !!item.runes);
+        c = { ...c, fixedSockets: c.sockets, fixedFillers: fillers, sockets: 0 };
+      }
       mercCands.push(c);
     }
+    return mercCands;
+  }
+  /** Reserve fixed hireling gear from shared stock before hero candidates, so
+   *  neither the hero nor a second slot can spend what the hireling is wearing. */
+  reserveMercenary(p, req, stock) {
+    const mercCands = this.mercenaryCandidates(p, req, stock);
+    if (!stock || !mercCands.length) return;
     if (!stock.take(mercCands, socketRunes(mercCands)))
       throw new Error("Mercenary gear is not available in the shared stock; hero gear cannot reuse it.");
   }

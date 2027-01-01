@@ -37666,19 +37666,40 @@ var Sim = class {
       let res2 = b.enemyRes[e] ?? 0;
       const resBefore = res2;
       const aura = e === "fire" || e === "cold" || e === "ltng" ? curse : 0;
+      const steps = [];
+      const push = (st) => {
+        if (trace) steps.push(st);
+      };
+      push({ kind: "base", supported: true, to: resBefore });
       if (res2 >= 100) {
-        if (!b.sundered) res2 = Math.max(res2 - aura / 5, 0);
-        else res2 = 95;
+        if (!b.sundered) {
+          if (aura > 0) {
+            const after = Math.max(res2 - aura / 5, 0);
+            push({ kind: "curse", supported: true, from: res2, to: after, amount: aura / 5 });
+            res2 = after;
+          }
+        } else {
+          push({ kind: "sunder", supported: true, from: res2, to: 95 });
+          res2 = 95;
+        }
         if (res2 >= 100) {
-          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce: 0, critFactor: 1, expected: 0, immune: true };
+          push({ kind: "immunity", supported: true, from: resBefore, to: res2 });
+          push({ kind: "pierce", supported: false, reason: "Immunity blocks gear pierce" });
+          push({ kind: "expected", supported: true, to: 0 });
+          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce: 0, critFactor: 1, expected: 0, immune: true, steps, aura, sundered: b.sundered, unsupported: steps.filter((st) => !st.supported).map((st) => ({ step: st.kind, reason: st.reason ?? "" })) };
           continue;
         }
       }
       const pierce = flock ? e === "phys" ? flock.pierce : 0 : get(PIERCE[e]);
+      const preReduction = res2;
       res2 = Math.max(-100, res2 - aura - pierce);
+      if (aura > 0) push({ kind: "curse", supported: true, from: preReduction, to: preReduction - aura, amount: aura });
+      if (pierce !== 0) push({ kind: "pierce", supported: true, from: aura > 0 ? preReduction - aura : preReduction, to: res2, amount: pierce });
       const critFactor = e === "phys" ? 1 + crit : 1;
+      if (critFactor !== 1) push({ kind: "crit", supported: true, amount: critFactor });
       const expected = (r[0] + r[1]) / 2 * (1 - res2 / 100) * critFactor;
-      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce, critFactor, expected };
+      push({ kind: "expected", supported: true, to: expected });
+      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res2, pierce, critFactor, expected, steps, aura, sundered: b.sundered, unsupported: steps.filter((st) => !st.supported).map((st) => ({ step: st.kind, reason: st.reason ?? "" })) };
       damage += expected;
     }
     if (flock) damage *= flock.count;
@@ -37767,6 +37788,49 @@ function socketRunes(gear) {
   }
   return demand;
 }
+var DIFF_SUFFIX = { normal: "", nightmare: "(N)", hell: "(H)" };
+var RESIST_COLS = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
+function resistsForRow(d, r, diff) {
+  const x = DIFF_SUFFIX[diff];
+  return Object.fromEntries(ELEMS.map((e) => [e, num(r[RESIST_COLS[e] + x])]));
+}
+function resolvedMonster(d, r) {
+  return {
+    id: r.Id,
+    name: d.text(r.NameStr),
+    resists: Object.fromEntries(Object.keys(DIFF_SUFFIX).map((diff) => [diff, resistsForRow(d, r, diff)]))
+  };
+}
+function resolveMonster(d, ref) {
+  if (typeof ref.monsterId === "string" && ref.monsterId.trim()) {
+    const hits = d.table("monstats").filter((r) => r.Id === ref.monsterId);
+    if (hits.length === 1) return { status: "resolved", monster: resolvedMonster(d, hits[0]) };
+    if (hits.length > 1) {
+      return { status: "ambiguous", query: ref.monsterId, matches: hits.map((r) => ({ id: r.Id, name: d.text(r.NameStr) })) };
+    }
+    return { status: "missing", monsterId: ref.monsterId, query: ref.monsterId };
+  }
+  if (typeof ref.monster !== "string" || !ref.monster.trim()) return { status: "missing" };
+  const q = ref.monster.trim().toLowerCase();
+  const byId = [], byIdFold = [], byName = [], bySubstring = [];
+  for (const r of d.table("monstats")) {
+    if (!r.Id) continue;
+    if (r.Id === ref.monster.trim()) byId.push(r);
+    else if (r.Id.toLowerCase() === q) byIdFold.push(r);
+    else {
+      const name = d.text(r.NameStr), folded = name.toLowerCase();
+      if (folded === q) byName.push(r);
+      else if (folded.includes(q)) bySubstring.push(r);
+    }
+  }
+  for (const hits of [byId, byIdFold, byName, bySubstring]) {
+    if (hits.length === 1) return { status: "resolved", monster: resolvedMonster(d, hits[0]) };
+    if (hits.length > 1) {
+      return { status: "ambiguous", query: ref.monster, matches: hits.map((r) => ({ id: r.Id, name: d.text(r.NameStr) })) };
+    }
+  }
+  return { status: "missing", query: ref.monster };
+}
 var Optimizer = class {
   d;
   items;
@@ -37815,18 +37879,30 @@ var Optimizer = class {
   }
   /** Resolve a monster by stable table Id. Missing IDs never fall back. */
   monsterResistsById(id, diff) {
-    const rows = this.d.table("monstats").filter((r) => r.Id);
-    const m = rows.find((r) => r.Id === id);
-    if (!m) throw new Error(`No monster with id "${id}" in the current tables.`);
-    const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
-    const c = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
-    return { id: m.Id, name: this.d.text(m.NameStr), resists: Object.fromEntries(ELEMS.map((e) => [e, num(m[c[e] + x])])) };
+    const r = resolveMonster(this.d, { monsterId: id });
+    if (r.status === "resolved") return { id: r.monster.id, name: r.monster.name, resists: r.monster.resists[diff] };
+    if (r.status === "ambiguous") {
+      throw new Error(`Ambiguous monster id "${id}": matches multiple rows (${r.matches.map((m) => `${m.id} (${m.name})`).join(", ")}). Choose a specific monster id.`);
+    }
+    throw new Error(`No monster with id "${id}" in the current tables.`);
   }
   monsterResists(name, diff) {
-    const q = name.toLowerCase(), rows = this.d.table("monstats").filter((r) => r.Id);
-    const m = rows.find((r) => r.Id.toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase().includes(q));
-    if (!m) throw new Error(`No monster matches "${name}".`);
-    return this.monsterResistsById(m.Id, diff);
+    const r = resolveMonster(this.d, { monster: name });
+    if (r.status === "resolved") return { id: r.monster.id, name: r.monster.name, resists: r.monster.resists[diff] };
+    if (r.status === "ambiguous") {
+      throw new Error(`Ambiguous monster "${name}": matches multiple rows (${r.matches.map((m) => `${m.id} (${m.name})`).join(", ")}). Choose a specific monster id.`);
+    }
+    throw new Error(`No monster matches "${name}".`);
+  }
+  /** Localized names shared by more than one picker-eligible row, in table order. */
+  duplicateMonsterNames() {
+    const counts = /* @__PURE__ */ new Map();
+    for (const r of this.d.table("monstats")) {
+      if (!r.Id || r.enabled !== "1" || r.killable !== "1" || r.npc === "1") continue;
+      const name = this.d.text(r.NameStr);
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts].filter(([, n]) => n > 1).map(([name]) => name);
   }
   /** Searchable monster projection for the planner picker. */
   monsterList(diff, query, limit = 50) {
@@ -38012,14 +38088,21 @@ var Optimizer = class {
           replace: exactGear2[slot]?.id ?? "(empty)",
           item: c.name,
           base: c.base.code,
+          // Both sides of the swap, spelled out: what is worn now with its copy,
+          // rolls and socket order, and what would replace it.
+          replaceExact: exactGear2[slot] ?? null,
+          replaceName: exactGear2[slot] ? this.items.all.find((i) => i.id === exactGear2[slot].id)?.name ?? exactGear2[slot].id : null,
           exact,
           after: round2(metric(after)),
           gain: round2(gain),
           rawGain: gain,
           percent: before > 0 ? round2(100 * gain / before) : null,
+          // A bought word still shows its recipe: that is the socket order it arrives in.
           cost: cost ?? null,
           source: used?.source ?? "catalog",
-          runes: used?.runes?.map((code) => this.d.gems.get(code)?.name ?? code),
+          runes: (used?.runes ?? c.item.runes ?? []).map((code) => this.d.gems.get(code)?.name ?? code),
+          fillers: exact.fillers ?? null,
+          framesBefore: baseline.throughput?.frames,
           frames: after.throughput?.frames,
           sheetChanges
         });
@@ -38027,7 +38110,29 @@ var Optimizer = class {
     }
     recommendations.sort((a, b) => b.rawGain - a.rawGain || (a.cost ?? Infinity) - (b.cost ?? Infinity) || String(a.item).localeCompare(String(b.item)) || String(a.slot).localeCompare(String(b.slot)));
     for (const rec of recommendations) delete rec.rawGain;
-    return { before: round2(before), baseline, recommendations: recommendations.slice(0, limit), rejected };
+    const shortages = [];
+    if (stock && catalog && source !== "catalog") {
+      for (const slot of SLOTS) {
+        if (onlySlots && !onlySlots.includes(slot)) continue;
+        let shown = 0;
+        for (const c of catalog[slot] ?? []) {
+          const word = c.item, runes = c.item?.runes;
+          if (!word || !runes || !c.base) continue;
+          if (owned?.[slot]?.some((o) => o.item?.id === word.id)) continue;
+          const short = stock.craftShortage(word, this.items);
+          if (short.base && short.missing.length === 0) continue;
+          shortages.push({
+            slot,
+            item: c.name,
+            missing: short.missing.map((m) => ({ rune: this.d.gems.get(m.code)?.name ?? m.code, count: m.count })),
+            ...short.base ? {} : { base: `${c.base.code} with ${runes.length} sockets` }
+          });
+          if (++shown >= 2) break;
+        }
+        if (shortages.length >= 12) break;
+      }
+    }
+    return { before: round2(before), baseline, recommendations: recommendations.slice(0, limit), rejected, shortages };
   }
   /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */
   bases(p, rw, all = false) {
@@ -39382,6 +39487,11 @@ var Service = class {
   monster(name, difficulty) {
     return this.optimizer.monsterResists(name, difficulty);
   }
+  /** Verdict for a legacy reference — `resolved`, `ambiguous` or `missing` — so
+   *  the editor can name the choices instead of scoring an arbitrary row. */
+  resolveMonster(ref) {
+    return resolveMonster(this.data, ref);
+  }
   monsterList(difficulty, query, limit = 50) {
     return this.optimizer.monsterList(difficulty, query, limit);
   }
@@ -39403,6 +39513,44 @@ var Service = class {
       if (v !== void 0) apply(e, v, "element override");
     }
     return { difficulty: diff, id: base.id, name: base.name, resists, steps, versus: target2.versus ?? null, sundered: target2.sundered ?? false };
+  }
+  /** Single merged diagnosis for one evaluation: difficulty base + override
+   *  steps from `targetPreview`, then the simulation's engine-order steps.
+   *  The evaluation runs against the same resolved target, so the two halves
+   *  cannot disagree. Elements without a damage component get an explicit
+   *  unsupported step instead of a fabricated number. */
+  resistanceBreakdown(req, target2) {
+    const difficulty = req.difficulty ?? "hell";
+    const effective = target2 ?? req.target ?? (req.monsterId || req.monster ? { kind: "monster", id: req.monsterId ?? this.optimizer.monsterResists(req.monster, difficulty).id, enemyResist: req.enemyResist, versus: req.versus, sundered: req.sundered } : { kind: "average", enemyResist: req.enemyResist, versus: req.versus, sundered: req.sundered });
+    const preview = this.targetPreview(effective, difficulty);
+    let trace;
+    try {
+      trace = this.evaluate({ ...req, target: effective, trace: true }).trace;
+    } catch (e) {
+      if (!/has no direct damage/.test(e.message)) throw e;
+      const p = this.optimizer.prepare({ ...req, target: effective });
+      if (req.skillPoints) for (const [name, count] of Object.entries(req.skillPoints)) p.b.points.set(this.data.findSkill(name, p.b.cls).skill, count);
+      p.sim.bindAuras();
+      const S = new Float64Array(4e3);
+      for (const [k, v] of p.base) S[k] += v;
+      trace = {};
+      p.sim.run(S, void 0, 0, 0, trace);
+    }
+    const baseOf = (e) => preview.steps.find((s) => s.element === e)?.from ?? preview.resists[e];
+    const elements = {};
+    for (const e of ELEMS) {
+      const steps = [{ kind: "base", supported: true, to: baseOf(e), source: preview.id ? `monster ${preview.id}` : "average enemy" }];
+      for (const s of preview.steps.filter((x) => x.element === e)) steps.push({ kind: "override", supported: true, from: s.from, to: s.to, source: s.source });
+      const te = trace?.elements[e];
+      if (!te) {
+        steps.push({ kind: "unsupported", supported: false, reason: `No ${e} damage component in this evaluation` });
+        elements[e] = { element: e, base: baseOf(e), resBefore: preview.resists[e], resAfter: void 0, immune: false, expected: void 0, steps, unsupported: [{ step: "unsupported", reason: `No ${e} damage component in this evaluation` }] };
+        continue;
+      }
+      for (const st of te.steps) if (st.kind !== "base") steps.push(st);
+      elements[e] = { element: e, base: baseOf(e), resBefore: te.resBefore, resAfter: te.resAfter, immune: te.immune ?? false, expected: te.expected, steps, unsupported: te.unsupported };
+    }
+    return { difficulty: preview.difficulty, id: preview.id, name: preview.name, sundered: preview.sundered, versus: preview.versus, total: trace?.total, elements };
   }
 };
 

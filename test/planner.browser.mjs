@@ -2032,6 +2032,85 @@ test("a delayed import response cannot overwrite a rejected file", async t => {
   await p.route("**/offline-import", (route) => route.continue());
 });
 
+test("transfer history survives a no-selection re-import", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const first = new URL("../test/fixtures/d2s/real/TC56-VikingBarbie.d2s", import.meta.url);
+  const second = new URL("../test/fixtures/d2s/real/TC72-VikingBarbie.d2s", import.meta.url);
+  if (!existsSync(first) || !existsSync(second)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  const importSave = async (fixture, pickFirstCandidate) => {
+    await p.click("#builds");
+    await p.locator("#d2s-file").waitFor();
+    await p.setInputFiles("#d2s-file", { name: fixture.pathname.split("/").pop(), mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+    await p.locator("#d2s-report").filter({ hasText: "VikingBarbie" }).waitFor({ timeout: 10000 });
+    await p.locator("#d2s-projection").check();
+    await p.locator("#d2s-plan").click();
+    await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+    if (pickFirstCandidate) await p.locator(".d2s-stash").nth(2).check(); // Nightwing's Veil: a candidate checkedCopy accepts
+    await p.locator("#d2s-confirm").click();
+    await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  };
+  await importSave(first, true);
+  await importSave(second, false);
+  // Third import: select the originally transferred possession again.
+  // The re-plan must report it as already imported, not transfer it.
+  let replan;
+  p.on("response", async (res) => {
+    if (res.url().endsWith("/offline-import") && res.request().postDataJSON()?.stashSelection?.length) {
+      replan = await res.json();
+    }
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC56-VikingBarbie.d2s", mimeType: "application/octet-stream", buffer: await readFile(first) });
+  await p.locator("#d2s-report").filter({ hasText: "VikingBarbie" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-projection").check();
+  await p.locator("#d2s-plan").click();
+  await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+  await p.locator(".d2s-stash").nth(2).check();
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  assert.ok(replan, "expected a re-plan with the transfer selection");
+  assert.ok(replan.plan.report.omissions.some((o) => o.includes("already imported")), "history must survive the no-selection import");
+  assert.equal(replan.plan.stashAdditions.length, 0, "no duplicate transfer");
+});
+
+test("a delayed HTTP error cannot overwrite a newer selection", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const laura = new URL("../test/fixtures/d2s/real/TC79-Laura.d2s", import.meta.url);
+  const stra = new URL("../test/fixtures/d2s/real/TC71-StraFoHdin.d2s", import.meta.url);
+  if (!existsSync(laura) || !existsSync(stra)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let held = false;
+  await p.route("**/offline-import", async (route) => {
+    if (!held) { held = true; await gate; await route.fulfill({ status: 500, body: JSON.stringify({ error: "stale failure" }) }); return; }
+    await route.continue();
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC79-Laura.d2s", mimeType: "application/octet-stream", buffer: await readFile(laura) });
+  await p.locator("#d2s-report").filter({ hasText: "Laura" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  await p.setInputFiles("#d2s-file", { name: "TC71-StraFoHdin.d2s", mimeType: "application/octet-stream", buffer: await readFile(stra) });
+  await p.locator("#d2s-report").filter({ hasText: "StraFoHdin" }).waitFor({ timeout: 10000 });
+  release();
+  await p.waitForTimeout(1500);
+  const text = await p.locator("#d2s-report").textContent();
+  assert.ok(text.includes("StraFoHdin"), "newer selection must win");
+  assert.ok(!text.includes("stale failure"), "delayed error must not replace the newer review");
+  await p.route("**/offline-import", (route) => route.continue());
+});
+
 test("a superseded read failure cannot replace the current save verdict", async t => {
   const p = await session(t);
   await p.click("#builds");

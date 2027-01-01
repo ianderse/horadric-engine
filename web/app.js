@@ -1313,8 +1313,25 @@ async function showLibrary() {
     try { const raw = localStorage.getItem(transferredKey(name)); return raw ? JSON.parse(raw) : undefined; }
     catch { return undefined; }
   };
+  // History accumulates: a later import that transfers nothing must
+  // not erase earlier transfers, or the same possession becomes
+  // transferable again. Merge by fingerprint so a possession moved
+  // between cells is still recognized as already transferred.
+  const transferredFingerprint = (entry) => JSON.stringify([
+    entry.id ?? null, entry.base ?? null,
+    Object.entries(entry.rolls ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
+    entry.sockets ?? null,
+  ]);
   const saveTransferred = (name, transferred) => {
-    try { localStorage.setItem(transferredKey(name), JSON.stringify(transferred)); } catch { /* storage is best-effort */ }
+    try {
+      const seen = new Set((loadTransferred(name) ?? []).map(transferredFingerprint));
+      const merged = [...(loadTransferred(name) ?? [])];
+      for (const entry of transferred) {
+        const fp = transferredFingerprint(entry);
+        if (!seen.has(fp)) { seen.add(fp); merged.push(entry); }
+      }
+      localStorage.setItem(transferredKey(name), JSON.stringify(merged));
+    } catch { /* storage is best-effort */ }
   };
   let d2sReviewSeq = 0;
   const showD2sReview = (preview) => {
@@ -1399,6 +1416,7 @@ async function showLibrary() {
           status(`Imported “${displayName(result.record)}”.`);
         };
       } catch (err) {
+        if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
         report.textContent = err.message;
         report.classList.add("bad");
       }

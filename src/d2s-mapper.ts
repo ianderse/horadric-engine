@@ -61,17 +61,30 @@ function fnv1a(text: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+/** Resolve a runeword from its ordered rune recipe. The decoded
+ *  runewordId is the game build's internal index, whose order differs
+ *  from the local runes table, so it is never trusted as an index:
+ *  the socketed runes themselves identify the word. Exactly one
+ *  recipe must match; otherwise the item is omitted with a reason. */
+function resolveRuneword(data: Data, item: DecodedItemRecord): { id?: string; reason?: string } {
+  const recipe = item.socketChildren.map((child) => child.code);
+  if (!recipe.length) return { reason: `runeword id ${item.runewordId} has no socketed runes to verify against` };
+  const matches = data.table("runes").filter((row) => {
+    const rowRecipe = ["Rune1", "Rune2", "Rune3", "Rune4", "Rune5", "Rune6"]
+      .map((key) => row[key]).filter((value) => typeof value === "string" && value);
+    return rowRecipe.length === recipe.length && rowRecipe.every((code, i) => code === recipe[i]);
+  });
+  if (matches.length === 1 && matches[0].Name) return { id: `runeword:${matches[0].Name}` };
+  return { reason: `rune recipe ${recipe.join(" ")} matches ${matches.length} runeword rows` };
+}
+
 /** Resolve a decoded item to a planner identity, or undefined with a
  *  reason when the catalog cannot model it. */
 function resolveIdentity(
   data: Data,
   item: DecodedItemRecord,
 ): { id?: string; reason?: string } {
-  if (item.flags.runeword && item.runewordId !== undefined) {
-    const row = data.table("runes")[item.runewordId];
-    if (row?.Name) return { id: `runeword:${row.Name}` };
-    return { reason: `runeword row ${item.runewordId} is not in the runes table` };
-  }
+  if (item.flags.runeword) return resolveRuneword(data, item);
   const quality = item.extended?.quality;
   if (quality === 7 && item.uniqueTypeId !== undefined) {
     const row = data.table("uniqueitems").find((r) => Number(r["*ID"]) === item.uniqueTypeId);
@@ -155,30 +168,26 @@ export function decodedCharacterToNormalized(
     if (flags.locationId === 1) {
       const mapped = toNormalizedItem(data, item);
       if ("omit" in mapped) { omitted.push(mapped.omit); continue; }
+      // Slots 11/12 are the alternate weapon set's weapon and
+      // offhand. They belong only to set 1; the primary set keeps
+      // its own weapon/offhand (slots 4/5). Non-weapon equipment is
+      // shared by both sets, as in the game.
+      if (flags.equippedSlot === 11 || flags.equippedSlot === 12) {
+        alternate.push({ ...mapped, location: flags.equippedSlot === 11 ? "weapon" : "offhand" });
+        continue;
+      }
       const slot = SLOT_NAMES[flags.equippedSlot];
       if (!slot) { omitted.push(`${item.code}: unknown equipped slot ${flags.equippedSlot}`); continue; }
       const entry = { ...mapped, location: slot };
-      if (flags.equippedSlot === 11 || flags.equippedSlot === 12) {
-        alternate.push({ ...entry, location: flags.equippedSlot === 11 ? "weapon" : "offhand" });
-        // The primary set keeps the item too, so both weapon sets
-        // carry the full paperdoll and differ only in weapon/offhand.
-        equipped.push(entry);
-      } else {
-        equipped.push(entry);
-        alternate.push(entry);
-      }
+      equipped.push(entry);
+      if (slot !== "weapon" && slot !== "offhand") alternate.push(entry);
       continue;
     }
     const mapped = toNormalizedItem(data, item);
     if ("omit" in mapped) omitted.push(mapped.omit);
     else inventory.push(mapped);
   }
-  const digest = fnv1a(JSON.stringify({
-    name: decoded.header.name, classId, level: decoded.header.level,
-    items: decoded.items.map((i) => i.code).join(","),
-  }));
-  const record: NormalizedCharacter = {
-    digest,
+  const recordWithoutDigest: Omit<NormalizedCharacter, "digest"> = {
     name: decoded.header.name || "Imported character",
     class: CLASS_NAMES[cls],
     level: decoded.header.level,
@@ -194,8 +203,17 @@ export function decodedCharacterToNormalized(
     unspentSkillPoints: decoded.stats[5] ?? 0,
     questRewards: { normal: [], nightmare: [], hell: [] },
     activeWeaponSet: 0,
-    weaponSets: { 0: equipped, 1: alternate },
+    weaponSets: { 0: equipped, 1: alternate } as Record<0 | 1, NormalizedItem[]>,
     inventory,
+  };
+  // The digest names the whole normalized character, not just its
+  // name and item codes: a revised save (new skill rank, attribute
+  // point, roll or moved item) must be a new import, never a
+  // duplicate of the previous one.
+  const digest = fnv1a(JSON.stringify(recordWithoutDigest));
+  const record: NormalizedCharacter = {
+    digest,
+    ...recordWithoutDigest,
   };
   return { record, omissions: omitted };
 }

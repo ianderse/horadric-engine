@@ -1,8 +1,10 @@
 # Offline `.d2s` import — compatibility status
 
 Local, read-only import of an offline D2R Reimagined character. The file is
-picked by the player, decoded in a same-origin browser worker, and never
-written, uploaded, logged or retained. The public URL importer is separate
+picked by the player and decoded in a same-origin browser worker; the
+original bytes are never written, uploaded, logged or retained. The
+decoded record (including the character name) is sent only to this local
+planner server for catalog mapping. The public URL importer is separate
 and unchanged.
 
 Version 105 is verified and registered (`SUPPORTED_PROFILES = { 105: "f47a440" }`)
@@ -59,7 +61,7 @@ marks it binary-verified or the editor corroborates it.
 
 | Header version | Reimagined table profile | Status |
 |---|---|---|
-| 105 | f47a440 | Structural validation only; **decoding disabled** |
+| 105 | f47a440 | **Decoding enabled** — structural, golden-parse and byte-exact round-trip verified; **not yet attested in-game** |
 | 96, 97, 98 | — | Not verified for Reimagined (classic / early D2R) |
 
 `web/d2s.js` checks signature, version, declared size, checksum, the

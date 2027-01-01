@@ -427,23 +427,44 @@ function probePadding(reader, checkMarker) {
 }
 
 /** Decode a JM-counted item list starting at the reader's current byte.
- *  Socket children and any other trailing items are stored after the
- *  JM-counted region, so the list keeps consuming items until the next
- *  section marker. */
+ *  The JM region holds exactly `count` raw items; socket children
+ *  (location_id 6) appear inline after their parent and attach to it.
+ *  An extras region follows until the next section marker, holding
+ *  further items and children. Fail-closed rules: a child must attach
+ *  to a socketed parent with a remaining filled-socket quota (the low
+ *  3 bits of the extended header), and a declared count of zero
+ *  forbids an extras region entirely, so a tampered count can never
+ *  make the decoder swallow the following sections as items. */
 export function decodeItemList(reader, trace) {
   if (reader.peekBytes(2) !== "JM") fail(`Expected the JM item list at byte ${reader.bytePos}, found "${reader.peekBytes(2)}".`);
   reader.bit += 16;
   const count = reader.read(16);
   const items = [];
+  const remainingQuota = new Map();
   const attach = (item) => {
-    if (item.flags.locationId === 6 && items.length) items[items.length - 1].socketChildren.push(item);
-    else items.push(item);
+    if (item.flags.locationId === 6) {
+      const parent = items[items.length - 1];
+      if (!parent || !parent.flags.socketed || (remainingQuota.get(parent) ?? 0) <= 0) {
+        fail(`Socket child ${item.code} at bit ${item.startBit} has no socketed parent with a remaining filled socket.`);
+      }
+      remainingQuota.set(parent, remainingQuota.get(parent) - 1);
+      parent.socketChildren.push(item);
+    } else {
+      items.push(item);
+      remainingQuota.set(item, item.extended?.filledSockets ?? 0);
+    }
   };
   for (let i = 0; i < count; i++) {
     const item = decodeItem(reader, trace);
     attach(item);
     probePadding(reader, i === count - 1);
     item.padBits = reader.bit - item.endBit;
+  }
+  if (count === 0) {
+    if (reader.bitsRemaining >= 16 && !SECTION_MARKERS.has(reader.peekBytes(2))) {
+      fail(`JM list declares zero items but the next bytes at ${reader.bytePos} are not a section marker.`);
+    }
+    return { items, count, endBit: reader.bit };
   }
   for (;;) {
     if (reader.bitsRemaining < 80 || SECTION_MARKERS.has(reader.peekBytes(2))) break;

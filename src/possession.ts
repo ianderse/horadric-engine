@@ -11,11 +11,16 @@
  *  - The cell (panel, location, equipped slot, grid position) is
  *    soft evidence only: it breaks ties between identical copies and
  *    grades confidence, never identity.
- *  - Ties are reported as "ambiguous" with the candidate set, never
+ *  - Every fingerprint group is assigned by one global optimum
+ *    (Hungarian assignment). A possession is confident only when
+ *    every optimal assignment agrees on its partner; otherwise it
+ *    is reported as "ambiguous" with the full candidate set, never
  *    resolved by coin flip. Downstream code must treat ambiguous as
  *    "one of these", not as one id.
  *  - A ledger of planner-authored moves (stashToInventory, charm
- *    apply, equip) is authoritative and always wins over inference.
+ *    apply, equip) is authoritative and always wins over inference,
+ *    but only when it links two entries with equal fingerprints;
+ *    a ledger entry that contradicts the fingerprint is ignored.
  *    Where both exist for the same transition, tests assert the
  *    matcher reproduces the ledger, which is how its accuracy is
  *    measured rather than asserted.
@@ -27,7 +32,7 @@ export type MatchConfidence = "exact" | "strong" | "ambiguous";
 export interface PossessionMatch {
   /** Index into the before pool. */
   before: number;
-  /** Index into the after pool. */
+  /** Index into the after pool. The first candidate when ambiguous. */
   after: number;
   confidence: MatchConfidence;
   /** For ambiguous matches: every after index that ties at min cost. */
@@ -80,36 +85,114 @@ function moveCost(a: NormalizedItem, b: NormalizedItem): number {
   return cost;
 }
 
-/** All minimum-cost bijections between two equal-size groups, capped
- *  at two results (the caller only needs "unique" vs "tied"). */
-function minCostAssignments(befores: number[], afters: number[], cost: (b: number, a: number) => number): number[][] {
-  const best: number[][] = [];
-  let bestCost = Infinity;
-  const used = new Array(afters.length).fill(false);
-  const current: number[] = [];
-  const search = (position: number, total: number) => {
-    if (total > bestCost) return;
-    if (position === befores.length) {
-      if (total < bestCost) { bestCost = total; best.length = 0; }
-      if (total === bestCost && best.length < 2) best.push([...current]);
-      return;
+const INF = 1e9;
+
+/** Kuhn-Munkres assignment on a square cost matrix (0-indexed rows
+ *  and columns). Returns the row->column assignment and total cost. */
+function hungarian(cost: number[][]): { assignment: number[]; total: number } {
+  const n = cost.length;
+  const u = new Array(n + 1).fill(0);
+  const v = new Array(n + 1).fill(0);
+  const p = new Array(n + 1).fill(0);
+  const way = new Array(n + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array(n + 1).fill(Infinity);
+    const used = new Array(n + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0];
+      let delta = Infinity;
+      let j1 = 0;
+      for (let j = 1; j <= n; j++) {
+        if (used[j]) continue;
+        const cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+        if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+        if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+      }
+      for (let j = 0; j <= n; j++) {
+        if (used[j]) { u[p[j]] += delta; v[j] -= delta; }
+        else minv[j] -= delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do {
+      const j1 = way[j0];
+      p[j0] = p[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+  const assignment = new Array(n).fill(-1);
+  let total = 0;
+  for (let j = 1; j <= n; j++) {
+    if (p[j] !== 0) {
+      assignment[p[j] - 1] = j - 1;
+      total += cost[p[j] - 1][j - 1];
     }
-    for (let j = 0; j < afters.length; j++) {
-      if (used[j]) continue;
-      used[j] = true;
-      current.push(afters[j]);
-      search(position + 1, total + cost(befores[position], afters[j]));
-      current.pop();
-      used[j] = false;
+  }
+  return { assignment, total };
+}
+
+/** Square assignment matrix for one fingerprint group: real befores
+ *  in rows 0..m-1, dummy befores (for additions) after them; real
+ *  afters in columns 0..n-1, dummy afters (for removals) after them.
+ *  Real-real is the move cost; either dummy costs addRemove. */
+function groupMatrix(befores: NormalizedItem[], afters: NormalizedItem[]): number[][] {
+  const m = befores.length;
+  const n = afters.length;
+  const size = m + n;
+  const matrix = Array.from({ length: size }, () => new Array(size).fill(0));
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < n; j++) matrix[i][j] = moveCost(befores[i], afters[j]);
+    for (let j = n; j < size; j++) matrix[i][j] = MATCH_COSTS.addRemove;
+  }
+  for (let i = m; i < size; i++) {
+    for (let j = 0; j < n; j++) matrix[i][j] = MATCH_COSTS.addRemove;
+  }
+  return matrix;
+}
+
+/** Match one fingerprint group. A before item is confident only when
+ *  every optimal assignment pairs it with the same after item and
+ *  never leaves it unmatched; otherwise it is ambiguous with the
+ *  candidate set, or removed when no optimal assignment pairs it. */
+function matchGroup(
+  befores: number[],
+  afters: number[],
+  before: NormalizedItem[],
+  after: NormalizedItem[],
+  matches: PossessionMatch[],
+  removed: number[],
+  coveredAfter: Set<number>,
+): void {
+  const matrix = groupMatrix(befores.map((b) => before[b]), afters.map((a) => after[a]));
+  const optimum = hungarian(matrix).total;
+  const n = afters.length;
+  for (let i = 0; i < befores.length; i++) {
+    const candidates: number[] = [];
+    for (let j = 0; j < n; j++) {
+      const forced = matrix.map((row, r) => row.map((value, c) => (r === i || c === j) && !(r === i && c === j) ? INF : value));
+      if (hungarian(forced).total === optimum) candidates.push(afters[j]);
     }
-  };
-  search(0, 0);
-  return best;
+    const removalMatrix = matrix.map((row, r) => (r === i ? row.map((value, c) => (c < n ? INF : value)) : row));
+    const removalPossible = hungarian(removalMatrix).total === optimum;
+    if (candidates.length === 1 && !removalPossible) {
+      const a = candidates[0];
+      matches.push({ before: befores[i], after: a, confidence: sameCell(before[befores[i]], after[a]) ? "exact" : "strong" });
+      coveredAfter.add(a);
+    } else if (candidates.length === 0) {
+      removed.push(befores[i]);
+    } else {
+      matches.push({ before: befores[i], after: candidates[0], confidence: "ambiguous", candidates });
+      for (const a of candidates) coveredAfter.add(a);
+    }
+  }
 }
 
 /** Match two possession pools. `ledger` maps a before-pool index to
  *  the after-pool index the planner itself moved it to; ledger entries
- *  always win and are reported as exact. */
+ *  with equal fingerprints always win and are reported as exact. */
 export function matchPossessions(
   before: NormalizedItem[],
   after: NormalizedItem[],
@@ -122,7 +205,8 @@ export function matchPossessions(
   const claimedAfter = new Set<number>();
 
   for (const [b, a] of ledger) {
-    if (before[b] && after[a] && !claimedBefore.has(b) && !claimedAfter.has(a)) {
+    if (before[b] && after[a] && !claimedBefore.has(b) && !claimedAfter.has(a)
+      && fingerprint(before[b]) === fingerprint(after[a])) {
       matches.push({ before: b, after: a, confidence: "exact" });
       claimedBefore.add(b);
       claimedAfter.add(a);
@@ -141,55 +225,17 @@ export function matchPossessions(
   const beforeGroups = byFingerprint(before);
   const afterGroups = byFingerprint(after);
 
+  const coveredAfter = new Set<number>(claimedAfter);
   for (const [key, befores] of beforeGroups) {
     const freeBefore = befores.filter((b) => !claimedBefore.has(b));
     const freeAfter = (afterGroups.get(key) ?? []).filter((a) => !claimedAfter.has(a));
-    if (!freeBefore.length || !freeAfter.length) {
-      removed.push(...freeBefore);
-      continue;
-    }
-    if (freeBefore.length === 1 && freeAfter.length === 1) {
-      const [b, a] = [freeBefore[0], freeAfter[0]];
-      matches.push({ before: b, after: a, confidence: sameCell(before[b], after[a]) ? "exact" : "strong" });
-      claimedBefore.add(b);
-      claimedAfter.add(a);
-      continue;
-    }
-    if (freeBefore.length === freeAfter.length && freeBefore.length <= 6) {
-      const assignments = minCostAssignments(freeBefore, freeAfter, (b, a) => moveCost(before[b], after[a]));
-      if (assignments.length === 1) {
-        assignments[0].forEach((a, k) => {
-          matches.push({ before: freeBefore[k], after: a, confidence: sameCell(before[freeBefore[k]], after[a]) ? "exact" : "strong" });
-          claimedBefore.add(freeBefore[k]);
-          claimedAfter.add(a);
-        });
-      } else {
-        // Tied: every before item is ambiguous among the after items
-        // that achieve the minimum cost in some optimal assignment.
-        const candidates = [...new Set(assignments.flat())];
-        for (const b of freeBefore) {
-          matches.push({ before: b, after: candidates[0], confidence: "ambiguous", candidates });
-          claimedBefore.add(b);
-        }
-        for (const a of candidates) claimedAfter.add(a);
-      }
-      continue;
-    }
-    // Unequal counts or a group too large for exact search: pair the
-    // closest remaining entries greedily and leave the surplus.
-    const pairs: [number, number, number][] = [];
-    for (const b of freeBefore) for (const a of freeAfter) pairs.push([b, a, moveCost(before[b], after[a])]);
-    pairs.sort((x, y) => x[2] - y[2] || x[0] - y[0] || x[1] - y[1]);
-    for (const [b, a] of pairs) {
-      if (claimedBefore.has(b) || claimedAfter.has(a)) continue;
-      matches.push({ before: b, after: a, confidence: sameCell(before[b], after[a]) ? "exact" : "strong" });
-      claimedBefore.add(b);
-      claimedAfter.add(a);
-    }
-    removed.push(...freeBefore.filter((b) => !claimedBefore.has(b)));
+    if (!freeBefore.length) continue;
+    if (!freeAfter.length) { removed.push(...freeBefore); continue; }
+    matchGroup(freeBefore, freeAfter, before, after, matches, removed, coveredAfter);
   }
   for (const afters of afterGroups.values()) {
-    for (const a of afters) if (!claimedAfter.has(a)) added.push(a);
+    for (const a of afters) if (!coveredAfter.has(a)) added.push(a);
   }
+  matches.sort((x, y) => x.before - y.before);
   return { matches, removed: removed.sort((a, b) => a - b), added: added.sort((a, b) => a - b) };
 }

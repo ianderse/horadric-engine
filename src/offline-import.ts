@@ -10,6 +10,7 @@
 import { parseClass } from "./data.ts";
 import { applyRolls } from "./exact.ts";
 import { inventoryFromCopies, type InventoryCopy } from "./inventory.ts";
+import { fingerprint, matchPossessions } from "./possession.ts";
 import type { Items } from "./items.ts";
 
 export type Difficulty = "normal" | "nightmare" | "hell";
@@ -282,6 +283,13 @@ function fnv1a(text: string): string {
 /** A selection names one possession by its unique key, never by location
  *  and item id alone: identical copies occupy different cells. */
 export interface StashSelection { key: string }
+export interface StashCandidate {
+  /** Possession key the player selects by, never by location alone. */
+  key: string;
+  /** Display name for the review screen. */
+  name: string;
+  id?: string;
+}
 export interface ImportPlan {
   /** Stable per (digest, selection): repeated confirmation reuses it. */
   operationId: string;
@@ -289,6 +297,8 @@ export interface ImportPlan {
   report: OfflineReport;
   /** Stash copies the player selected for transfer, one per possession. */
   stashAdditions: { id: string; kind: string; name: string; base?: string; rolls?: Record<string, number>; fillers?: (string | null)[] }[];
+  /** Stash possessions the player may select for transfer. */
+  stashCandidates: StashCandidate[];
 }
 
 /** Unique possession key for a pool entry. A decoder-supplied cell key alone
@@ -322,21 +332,54 @@ export function possessionKey(pool: NormalizedItem[], index: number): string {
 export function planImport(
   items: Items,
   record: NormalizedCharacter,
-  options: MapOptions & { stashSelection?: StashSelection[] } = {},
+  options: MapOptions & { stashSelection?: StashSelection[]; previousPool?: NormalizedItem[] } = {},
 ): ImportPlan {
   const { draft, report } = mapNormalizedCharacter(items, record, options);
   const pool = [...(record.weaponSets[0] ?? []), ...(record.weaponSets[1] ?? []), ...record.inventory];
-  const byKey = new Map(pool.map((entry, i) => [possessionKey(pool, i), entry]));
+  const byKey = new Map<string, number>();
+  pool.forEach((entry, i) => byKey.set(possessionKey(pool, i), i));
+  // Stash copy ids derive from the fingerprint plus the copy's rank
+  // among identical fingerprints, never from the cell: moving an
+  // item between saves keeps its stash id, so commitImport's held
+  // check dedupes a re-import instead of adding a second copy.
+  const fingerprintRank = new Map<string, number>();
+  const stashIdFor = (index: number): string => {
+    const key = fingerprint(pool[index]);
+    const rank = fingerprintRank.get(key) ?? 0;
+    fingerprintRank.set(key, rank + 1);
+    return `import-${fnv1a(key)}-${rank}`;
+  };
+  const stashIds = pool.map((_, i) => stashIdFor(i));
+  const stashCandidates: StashCandidate[] = pool
+    .map((entry, i) => ({ entry, i }))
+    .filter(({ entry }) => entry.panelId === 5 && entry.locationId === 0)
+    .map(({ entry, i }) => ({ key: possessionKey(pool, i), name: entry.id ?? entry.base ?? entry.code ?? "item", id: entry.id }));
+  // When re-importing a revised save, possessions already present in
+  // the previous import are not transferred again. The matcher
+  // decides by fingerprint, so a move between cells still counts as
+  // the same possession; ambiguous matches are skipped too, since
+  // adding a possible duplicate is worse than omitting one.
+  const alreadyOwned = new Set<number>();
+  if (options.previousPool?.length) {
+    for (const match of matchPossessions(options.previousPool, pool).matches) {
+      const prior = options.previousPool[match.before];
+      if (prior?.panelId === 5 && prior?.locationId === 0) alreadyOwned.add(match.after);
+    }
+  }
   const stashAdditions: ImportPlan["stashAdditions"] = [];
   const seen = new Set<string>();
   for (const s of options.stashSelection ?? []) {
     if (seen.has(s.key)) continue;
     seen.add(s.key);
-    const entry = byKey.get(s.key);
-    if (!entry) { report.omissions.push(`Selected transfer ${s.key} does not exist in the decoded character.`); continue; }
-    const copy = checkedCopy(items, entry, `import-${fnv1a(s.key)}`, report);
+    const index = byKey.get(s.key);
+    if (index === undefined) { report.omissions.push(`Selected transfer ${s.key} does not exist in the decoded character.`); continue; }
+    if (alreadyOwned.has(index)) {
+      report.omissions.push(`Selected transfer ${pool[index].id ?? pool[index].base ?? "item"} was already imported from the previous save.`);
+      continue;
+    }
+    const copy = checkedCopy(items, pool[index], stashIds[index], report);
     if (copy) stashAdditions.push(copy);
   }
   const operationId = fnv1a(`${record.digest}|${[...seen].sort().join(",")}|${options.selectedWeaponSet ?? record.activeWeaponSet}`);
-  return { operationId, draft, report, stashAdditions };
+  return { operationId, draft, report, stashAdditions, stashCandidates };
 }

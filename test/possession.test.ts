@@ -77,6 +77,40 @@ test("the ledger overrides inference", () => {
   ]);
 });
 
+test("one item moving to either of two equally plausible cells is ambiguous", () => {
+  const charm = (x: number) => item({ location: "inventory", id: "charm:small", base: "sc", panelId: 1, locationId: 0, positionX: x, positionY: 0, rolls: { life: 5 } });
+  const result = matchPossessions([charm(1)], [charm(0), charm(2)]);
+  assert.equal(result.matches.length, 1);
+  assert.equal(result.matches[0].confidence, "ambiguous", "both cells cost 1; the matcher must not pick one");
+  assert.deepEqual(result.matches[0].candidates, [0, 1]);
+  assert.deepEqual(result.removed, []);
+  assert.deepEqual(result.added, []);
+});
+
+test("a stationary item stays exact while a tied pair is ambiguous", () => {
+  const charm = (x: number, y: number) => item({ location: "inventory", id: "charm:small", base: "sc", panelId: 1, locationId: 0, positionX: x, positionY: y, rolls: { life: 5 } });
+  const result = matchPossessions(
+    [charm(5, 5), charm(0, 0), charm(2, 0)],
+    [charm(5, 5), charm(1, 0), charm(1, 2)],
+  );
+  assert.deepEqual(result.matches[0], { before: 0, after: 0, confidence: "exact" }, "stationary item is settled");
+  assert.equal(result.matches[1].confidence, "ambiguous");
+  assert.equal(result.matches[2].confidence, "ambiguous");
+  assert.deepEqual(result.matches[1].candidates, [1, 2]);
+  assert.deepEqual(result.matches[2].candidates, [1, 2]);
+  assert.deepEqual(result.removed, []);
+  assert.deepEqual(result.added, []);
+});
+
+test("a ledger entry linking different fingerprints is ignored", () => {
+  const before = [item({ location: "inventory", id: "charm:small", base: "sc", panelId: 1, locationId: 0, positionX: 1, positionY: 0, rolls: { life: 5 } })];
+  const after = [item({ location: "inventory", id: "charm:small", base: "sc", panelId: 1, locationId: 0, positionX: 1, positionY: 0, rolls: { life: 6 } })];
+  const result = matchPossessions(before, after, new Map([[0, 0]]));
+  assert.deepEqual(result.matches, [], "different rolls are never the same possession");
+  assert.deepEqual(result.removed, [0]);
+  assert.deepEqual(result.added, [0]);
+});
+
 test("one before item matches at most one after item", () => {
   const before = [item({ location: "inventory", id: "unique:x", base: "amethyst", panelId: 1, locationId: 0, positionX: 1, positionY: 1 })];
   const after = [

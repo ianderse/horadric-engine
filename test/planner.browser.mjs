@@ -1936,6 +1936,36 @@ test("a real save reviews, plans and imports a build at desktop and phone widths
   }
 });
 
+test("review selections reach the server: primary skill, weapon set, level-99 projection", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC55-FrozenOrbHydra.d2s", import.meta.url);
+  if (!existsSync(fixture)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  const posts = [];
+  p.on("request", (req) => {
+    if (req.url().endsWith("/offline-import")) posts.push(JSON.parse(req.postData()));
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC55-FrozenOrbHydra.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "FrozenOrbHydra" }).waitFor({ timeout: 10000 });
+  await p.selectOption("#d2s-skill", "36");
+  await p.selectOption("#d2s-weapon-set", "1");
+  await p.locator("#d2s-projection").check();
+  await p.locator("#d2s-plan").click();
+  await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+  assert.ok(posts.length >= 1, "expected an offline-import request");
+  assert.equal(posts[0].primarySkill, "36", "primary skill selection must reach the server");
+  assert.equal(posts[0].selectedWeaponSet, 1, "alternate weapon set must reach the server");
+  assert.equal(posts[0].level99Projection, true, "level-99 projection must reach the server");
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+});
+
 test("a superseded read failure cannot replace the current save verdict", async t => {
   const p = await session(t);
   await p.click("#builds");

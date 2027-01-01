@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { decodeCharacter, decodeItem, BitReader } from "../web/d2s-items.js";
+import { scanSections } from "../web/d2s.js";
 import { compareDecodedToGolden } from "../scripts/golden-compare.mjs";
 
 // The decoder is verified against the upstream golden parses: every
@@ -53,6 +54,20 @@ test("solved ISC corrections are in effect for the stats that diverge", () => {
   assert.deepEqual(overrides["78"], [7, 0], "item_attackertakesdamage");
   assert.deepEqual(overrides["366"], [6, 30], "passive_dmg_pierce");
   assert.deepEqual(overrides["432"], [8, 0], "hpregen_perlevel");
+});
+
+test("a zeroed JM count cannot swallow the following items as extras", () => {
+  const bytes = new Uint8Array(readFileSync(new URL("../test/fixtures/d2s/real/TC36-TestABC.d2s", import.meta.url)));
+  const jm = scanSections(bytes).sections.find((s) => s.tag === "JM");
+  assert.ok(jm && (jm.count ?? 0) > 0, "fixture must declare hero items");
+  bytes[jm.offset + 2] = 0;
+  bytes[jm.offset + 3] = 0;
+  // Recompute the checksum so only the count is inconsistent.
+  let sum = 0;
+  for (let i = 0; i < bytes.length; i++) if (i < 12 || i >= 16) sum = (sum + bytes[i]) >>> 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint32(12, sum, true);
+  assert.throws(() => decodeCharacter(bytes), /declares zero items/);
 });
 
 test("unknown item codes are refused, never guessed", () => {

@@ -1319,17 +1319,19 @@ async function showLibrary() {
       (preview.header.level > 99
         ? `<label><input type="checkbox" id="d2s-projection"> Project level ${esc(preview.header.level)} onto the level-99 planner (overspending stays visible)</label>`
         : "") +
-      `<p class="hint">Quest rewards are not decoded from the save, so the quest-budget discrepancy is reported rather than guessed. Per-copy rolls are not translated; roll mode stays avg. Nothing is written until you confirm.</p>` +
+      `<p class="hint">Quest rewards are not decoded from the save, so the quest-budget discrepancy is reported rather than guessed. Per-copy rolls are not translated; roll mode stays avg. Decoding happens in this browser; only the decoded record (including the character name) is sent to this local planner server, never uploaded anywhere. Profile ${esc(preview.profile)} is corroborated by upstream golden parses and byte-exact round-trip, not yet attested in-game. Nothing is written until you confirm.</p>` +
       `<div class="actions"><button class="gold" id="d2s-plan">Review import</button></div>`;
     $("d2s-plan").onclick = async () => {
+      // Read the player's choices before replacing the form's contents:
+      // once report.innerHTML is overwritten the controls are gone.
+      const choices = {
+        primarySkill: $("d2s-skill")?.value || undefined,
+        selectedWeaponSet: Number($("d2s-weapon-set")?.value ?? 0),
+        level99Projection: $("d2s-projection")?.checked ?? false,
+      };
       report.textContent = "Building import plan…";
       try {
-        const { plan } = await post("offline-import", {
-          decoded: preview,
-          primarySkill: $("d2s-skill")?.value || undefined,
-          selectedWeaponSet: Number($("d2s-weapon-set")?.value ?? 0),
-          level99Projection: $("d2s-projection")?.checked ?? false,
-        });
+        const { plan } = await post("offline-import", { decoded: preview, ...choices });
         const r = plan.report;
         report.innerHTML =
           `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
@@ -1340,7 +1342,10 @@ async function showLibrary() {
           (r.defaults.length ? `<p class="hint">Assumptions: ${esc(r.defaults.join(" · "))}</p>` : "") +
           (r.unresolved
             ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
-            : `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
+            : (plan.stashCandidates.length
+                ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c, i) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}"> ${esc(c.name)}</label>`).join("")}</fieldset>`
+                : "") +
+              `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
         if (r.unresolved) return;
         $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
         $("d2s-confirm").onclick = async () => {
@@ -1348,7 +1353,13 @@ async function showLibrary() {
             status("Your current edits could not be saved, so the import was not applied.", true);
             return;
           }
-          const result = await commitImport(lib, plan);
+          // The transfer selection is part of the plan, so re-plan with
+          // it before committing; the operation id covers the selection.
+          const stashSelection = [...document.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
+          const finalPlan = stashSelection.length
+            ? (await post("offline-import", { decoded: preview, ...choices, stashSelection })).plan
+            : plan;
+          const result = await commitImport(lib, finalPlan);
           if (result.status === "duplicate") {
             status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
             return;

@@ -59,6 +59,42 @@ function character(overrides: Partial<NormalizedCharacter> = {}): NormalizedChar
   };
 }
 
+test("stash copy ids are fingerprint-based: a moved item keeps its id", () => {
+  const inInventory = character({
+    weaponSets: { 0: [], 1: [] },
+    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 1, locationId: 0, positionX: 2, positionY: 1 }],
+  });
+  const inStash = character({
+    weaponSets: { 0: [], 1: [] },
+    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 2, positionY: 1 }],
+  });
+  const first = planImport(items, inInventory, { stashSelection: select(inInventory, 0) });
+  const second = planImport(items, inStash, { stashSelection: select(inStash, 0) });
+  assert.equal(first.stashAdditions.length, 1);
+  assert.equal(second.stashAdditions.length, 1);
+  assert.equal(first.stashAdditions[0].id, second.stashAdditions[0].id,
+    "moving inventory->stash must not mint a second stash copy");
+  assert.equal(second.stashCandidates.length, 1, "stash items are offered as transfer candidates");
+});
+
+test("previousPool skips possessions already transferred from a prior save", () => {
+  const previous = character({
+    weaponSets: { 0: [], 1: [] },
+    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 1, positionY: 1 }],
+  });
+  const revised = character({
+    digest: "synthetic-digest-2",
+    weaponSets: { 0: [], 1: [] },
+    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 4, positionY: 3 }],
+  });
+  const plan = planImport(items, revised, {
+    stashSelection: select(revised, 0),
+    previousPool: [...revised.weaponSets[0], ...revised.weaponSets[1], ...previous.inventory],
+  });
+  assert.equal(plan.stashAdditions.length, 0, "the moved possession was already transferred");
+  assert.ok(plan.report.omissions.some((o) => o.includes("already imported")));
+});
+
 test("hard ranks are preserved verbatim, gear bonuses never enter the draft", () => {
   const { draft, report } = mapNormalizedCharacter(items, character());
   assert.equal(report.level, 30);

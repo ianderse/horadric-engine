@@ -67,13 +67,7 @@ export function mercenaryEvidence(d: Data, revision: string): MercenaryEvidence 
 export interface MercenarySkill { name: string; level: number; aura: boolean; mode: string }
 export interface MercenaryVariant {
   id: string; hireling: string; subtype: string; act: number; difficulty: number;
-  /** Which lineage of hireling rows this variant answers from. The table holds
-   *  two families — `Version 0` (60 rows, sampled up to level 75) and
-   *  `Version 100` (84 rows, sampled up to level 80) — and 21 of the 51 groups
-   *  carry both. Mixing them advertised nonsense (Act 1 `Rogue Scout|Fire -
-   *  Normal` looked like levels 3/25/36/49/67, two progressions interleaved), so
-   *  one family is chosen and every row lookup is filtered by it. The lineage
-   *  reaching level 80 is the one D2R runs, so it wins when both exist. */
+  /** Prefer the Expansion family where the variant exists in both modes. */
   version: number;
   levels: number[]; maxLevelDifference: number;
   /** The first sampled row of the chosen family, as the table states it. */
@@ -94,7 +88,7 @@ export function mercenaryVariants(d: Data): MercenaryVariant[] {
   }
   const out: MercenaryVariant[] = [];
   for (const [id, all] of groups) {
-    const version = authoritativeVersion(all);
+    const version = Math.max(...all.map(r => num(r.Version)));
     const rows = all.filter((r) => num(r.Version) === version).sort((a, b) => num(a.Level) - num(b.Level));
     const base = rows[0];
     out.push({
@@ -109,15 +103,6 @@ export function mercenaryVariants(d: Data): MercenaryVariant[] {
   return out.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** The row family with the highest sampled level, tie-broken by version number:
- *  Version 100 samples to 80, Version 0 to 75, and D2R hires hirelings that
- *  reach 80, so the deeper lineage is the live one. */
-function authoritativeVersion(rows: Row[]) {
-  const byVersion = new Map<number, number[]>();
-  for (const r of rows) byVersion.set(num(r.Version), [...(byVersion.get(num(r.Version)) ?? []), num(r.Level)]);
-  return [...byVersion].sort((a, b) => (Math.max(...b[1]) - Math.max(...a[1])) || (b[0] - a[0]))[0][0];
-}
-
 /** Every table row for one variant, from its chosen family, lowest level first. */
 export function hirelingRows(d: Data, v: Pick<MercenaryVariant, "id" | "version">): Row[] {
   return d.table("hireling")
@@ -125,60 +110,31 @@ export function hirelingRows(d: Data, v: Pick<MercenaryVariant, "id" | "version"
     .sort((a, b) => num(a.Level) - num(b.Level));
 }
 
-/**
- * Hireling attributes are stated by the table, not derived from a rate. The
- * `Str/Lvl` column is *not* strength per hireling level: the Act 2 defensive
- * hireling is sampled at `L9 str 57 dex 40`, `L31 str 96 dex 73`,
- * `L55 str 138 dex 109` — 1.77 strength per level across the first bracket while
- * the column reads 14 — so treating it as a rate from the lowest row produced
- * 365/304 at L31 and 701/592 at L55, about five times the real values, which made
- * every equipment eligibility answer on the hireling side unreliable.
- *
- * The row at or below the requested level is the answer. Between two samples the
- * two rows themselves give the rate, so that bracket is interpolated and rounded
- * down (never claim a hireling can wear something the table has not shown); past
- * the last sample the last bracket's rate continues, because the table has
- * nothing further to say.
- */
-export function mercenaryAttributes(d: Data, v: MercenaryVariant, level: number) {
+// Hireling.txt uses eighths for attributes and thirty-seconds for skills.
+// https://d2r-gimli.github.io/diabloiidatafileguide/ (Hireling.txt)
+function progression(d: Data, v: MercenaryVariant, level: number) {
   const rows = hirelingRows(d, v);
-  const stated = (r: Row) => ({ str: num(r.Str), dex: num(r.Dex) });
-  const between = (from: Row, to: Row) => {
-    const span = num(to.Level) - num(from.Level);
-    if (span <= 0) return stated(from);
-    const step = (level - num(from.Level)) / span;
-    return {
-      str: Math.floor(num(from.Str) + step * (num(to.Str) - num(from.Str))),
-      dex: Math.floor(num(from.Dex) + step * (num(to.Dex) - num(from.Dex))),
-    };
-  };
-  const index = rows.findIndex((r) => num(r.Level) > level);
-  const above = index < 0 ? undefined : rows[index];
-  const below = index < 0 ? rows[rows.length - 1] : rows[index - 1];
-  // Below the first sample the table states nothing smaller, so the first
-  // sample is the most that can honestly be claimed.
-  if (!below) return stated(rows[0]);
-  if (num(below.Level) === level || !above) {
-    // Past the last sample, continue the last bracket's own rate.
-    if (num(below.Level) === level) return stated(below);
-    const prior = rows[rows.indexOf(below) - 1];
-    return prior ? between(prior, below) : stated(below);
-  }
-  return between(below, above);
+  const row = rows.findLast(r => num(r.Level) <= level) ?? rows[0];
+  return { row, gained: Math.max(0, level - num(row.Level)) };
 }
 
-/** Skill levels from the hireling rows: take the highest row at or below the
- *  requested level, then extrapolate with LvlPerLvl (capped at the skill max). */
+export function mercenaryAttributes(d: Data, v: MercenaryVariant, level: number) {
+  const { row, gained } = progression(d, v, level);
+  return {
+    str: num(row.Str) + Math.floor(gained * num(row["Str/Lvl"]) / 8),
+    dex: num(row.Dex) + Math.floor(gained * num(row["Dex/Lvl"]) / 8),
+  };
+}
+
 export function mercenarySkills(d: Data, v: MercenaryVariant, level: number): MercenarySkill[] {
-  const rows = hirelingRows(d, v);
-  const row = [...rows].reverse().find((r) => num(r.Level) <= level) ?? rows[0];
+  const { row, gained } = progression(d, v, level);
   const out: MercenarySkill[] = [];
   for (let i = 1; i <= 4; i++) {
     const name = row[`Skill${i}`];
     if (!name || name === "mercprop") continue;
     const skillRow = d.skill(name);
     const baseLevel = num(row[`Level${i}`], 1);
-    const extrapolated = baseLevel + Math.max(0, level - num(row.Level)) * num(row[`LvlPerLvl${i}`], 0);
+    const extrapolated = baseLevel + gained * num(row[`LvlPerLvl${i}`], 0) / 32;
     out.push({
       name, aura: skillRow?.aura === "1",
       level: Math.max(1, Math.min(num(skillRow?.maxlvl, 20), Math.floor(extrapolated))),

@@ -34,8 +34,7 @@ test("variant registry covers hireling rows and one row family each", () => {
   assert.deepEqual(rogue.levels, [...new Set(tableRows(rogue.id, rogue.version).map((r) => Number(r.Level)))].sort((a, b) => a - b),
     "the advertised levels are one family's samples");
   assert.ok(rogue.levels.length < new Set(both.map((r) => Number(r.Level))).size, "and fewer than a mixture would give");
-  const deepest = Math.max(...families.map((f) => Math.max(...both.filter((r) => Number(r.Version) === f).map((r) => Number(r.Level)))));
-  assert.equal(Math.max(...rogue.levels), deepest, "the family reaching the deeper level is the live one");
+  assert.equal(rogue.version, 100, "Expansion rows take precedence over Classic");
 });
 
 // The independent check: `hireling.txt` states each hireling's attributes at
@@ -51,14 +50,8 @@ test("hireling attributes are the table's sampled rows, not a rate extrapolation
       `level ${r.Level} is stated as ${r.Str}/${r.Dex}`);
   assert.deepEqual(mercenaryAttributes(svc.data, def, 31), { str: 96, dex: 73 });
   assert.deepEqual(mercenaryAttributes(svc.data, def, 55), { str: 138, dex: 109 });
-  // Between samples the two rows set the rate, and it is rounded down so nothing
-  // is claimed as wearable that the table has not shown.
-  assert.deepEqual(mercenaryAttributes(svc.data, def, 20), {
-    str: Math.floor(57 + (20 - 9) * (96 - 57) / (31 - 9)),
-    dex: Math.floor(40 + (20 - 9) * (73 - 40) / (31 - 9)),
-  });
-  // Below the first sample nothing smaller is claimed; past the last, the last
-  // bracket's own rate continues.
+  // At L26 interpolation would give 87, but 17 levels at 14/8 give 86.
+  assert.deepEqual(mercenaryAttributes(svc.data, def, 26), { str: 86, dex: 65 });
   assert.deepEqual(mercenaryAttributes(svc.data, def, 1), { str: 57, dex: 40 });
   assert.deepEqual(mercenaryAttributes(svc.data, def, 56), { str: 139, dex: 110 });
 });
@@ -111,7 +104,7 @@ test("shared stock reserves mercenary gear before hero search", () => {
     class: "Sorceress", level: 30, skill: "Fire Ball",
     skillPoints: { "Fire Bolt": 6, "Fire Ball": 12, Warmth: 3, Teleport: 1, Telekinesis: 1 },
     exactGear: { helm: { id: "unique:Tarnhelm", base: "skp" } },
-    mercenary: { variant: "Rogue Scout|Fire - Normal|1|1", level: 10, gear: { helm: { id: "unique:Tarnhelm", base: "skp" } } },
+    mercenary: { variant: "Rogue Scout|Fire - Normal|1|1", level: 15, gear: { helm: { id: "unique:Tarnhelm", base: "skp" } } },
   };
   // One Tarnhelm cannot serve both the hireling and the hero.
   assert.throws(() => svc.evaluate({ ...req, inventory: { items: ["Tarnhelm"] } }), /Invalid item or base|not available/);
@@ -304,4 +297,34 @@ test("a rune socketed into hireling gear is spent from the shared stock", () => 
   assert.throws(() => svc.evaluate({
     ...request(["Ort", "Sol"], { helm: { id: "runeword:Lore", base: "cap" } }, [{ code: "cap", sockets: 2 }, { code: "cap", sockets: 2 }]),
   } as never), /Invalid item or base for helm|No legal gear combination|not available in the shared stock/);
+});
+
+test("Might gains one rank every four levels across the level 75 breakpoint", () => {
+  const might = variants.find(v => v.id === "Desert Mercenary|Might-Nightmare|2|2")!;
+  assert.deepEqual([43, 44, 45, 47, 74, 75].map(level =>
+    mercenarySkills(svc.data, might, level).find(s => s.name === "Might")!.level), [7, 7, 7, 8, 14, 15]);
+});
+
+test("exact hireling copies preserve installed sockets and charge only new runes", () => {
+  const armor = { id: "unique:Spirit Forge", base: "xng", copyId: "a", fillers: ["r09", null] };
+  const check = (installed: string | null, count: number, edits = {}) =>
+    svc.optimizer.validateEquipment("Sorceress", 90, "avg", { helm: { id: "runeword:Lore", base: "cap" } },
+      { copies: [{ id: "a", name: "Spirit Forge", kind: "item", base: "xng", fillers: [installed, null] }],
+        runes: [...Array(count).fill("Ort"), "Sol"], bases: [{ code: "cap", sockets: 2 }] },
+      { variant: "Desert Mercenary|Def-Normal|2|1", level: 55, gear: { armor: { ...armor, ...edits } } });
+  assert.throws(() => check(null, 1), /Invalid item or base|inventory/);
+  check(null, 2);
+  check("r09", 1);
+  check("r12", 1, { fillers: undefined });
+  assert.throws(() => check("r12", 2), /Installed sockets/);
+  assert.throws(() => check(null, 2, { rolls: { fake: 999 } }), /rolls/);
+  assert.throws(() => check(null, 2, { copyId: "missing" }), /copy/);
+  assert.throws(() => check(null, 2, { fillers: undefined, filler: "r09" }), /Invalid item or base|inventory/);
+});
+
+test("hireling gear uses the hireling level independently of the hero", () => {
+  const check = (hero: number, level: number) => svc.optimizer.validateEquipment("Sorceress", hero, "avg", {}, undefined,
+    { variant: "Desert Mercenary|Def-Normal|2|1", level, gear: { armor: { id: "unique:Spirit Forge", base: "xng" } } });
+  check(30, 55);
+  assert.throws(() => check(90, 30), /requires level/);
 });

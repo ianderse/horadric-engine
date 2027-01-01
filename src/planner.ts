@@ -346,8 +346,18 @@ function mercenaryProfile(input: { draft: Draft; variant: string; level: number;
       } } : {}),
     };
   }
+  let equipmentError: string | undefined;
+  if (input.gear && Object.keys(input.gear).length) {
+    try {
+      const d = input.draft;
+      service.optimizer.validateEquipment(d.class, d.level, d.roll, d.equipment, resolveInventory(d),
+        { variant: variant.id, level, gear: input.gear });
+    } catch (err) {
+      equipmentError = err instanceof Error ? err.message : String(err);
+    }
+  }
   return {
-    revision: DATA_REVISION, evidence, variant, level, hireling,
+    revision: DATA_REVISION, evidence, variant, level, hireling, equipmentError,
     levels: { min: variant.levels[0] ?? 1, max: variant.levels[variant.levels.length - 1] ?? 99 },
     // Stones the engine would accept for this build, plus anything a copy already
     // carries, so an existing filler always has its name shown rather than a code.
@@ -359,7 +369,7 @@ function mercenaryProfile(input: { draft: Draft; variant: string; level: number;
       const byName = new Map([...service.data.gems].map(([code, row]) => [row.name, code]));
       const mentioned = new Set(keys.map((k) => byName.get(k) ?? k));
       return [...service.data.gems.values()]
-        .filter((g) => g.code && (num(service.data.bases.get(g.code)?.levelreq) <= input.draft.level || mentioned.has(g.code)))
+        .filter((g) => g.code && (num(service.data.bases.get(g.code)?.levelreq) <= level || mentioned.has(g.code)))
         .map((g) => ({ code: g.code, name: service.runeName(g.code!) }));
     })(),
     skills, effects: { applied, held, unmodeled, effectsEnabled: effectsOn }, slots,

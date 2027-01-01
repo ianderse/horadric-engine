@@ -592,6 +592,10 @@ for (const mobile of [false, true]) test(`hireling gear is staged, verified, und
     await p.selectOption("#add-item-sel", code);
     await click("#add-item button");
   }
+  await p.locator("#stash-copies .library-row").filter({ hasText: "Tarnhelm" }).locator("[data-edit-copy]").click();
+  await p.fill('[data-roll="2:mag%"]', "50");
+  await click("#detail-equip");
+  await p.locator("#stash-copies").filter({ hasText: '"2:mag%":50' }).waitFor();
   await p.click("#stash-save");
   await p.locator("#stash-msg").filter({ hasText: /Saved/ }).waitFor();
   await p.click("#close");
@@ -616,11 +620,19 @@ for (const mobile of [false, true]) test(`hireling gear is staged, verified, und
   await p.locator('#merc-body fieldset[data-slot="weapon"]').filter({ hasText: "The Gnasher" }).waitFor();
   await p.locator('#merc-body fieldset[data-slot="weapon"]').filter({ hasText: "copy 2" }).waitFor();
 
-  // Exact rolls are edited here, on the hireling's own item.
+  // A staged roll cannot silently change the owned copy.
   await click('[data-act="choose"][data-slot="helm"]');
   await p.fill("#merc-query", "Tarnhelm");
   await p.locator("#merc-matches [data-row]").first().locator('button[data-act="pick"]').click();
   await p.locator("#merc-props").waitFor();
+  assert.equal(await p.inputValue('input[data-roll="2:mag%"]'), "50");
+  await p.fill('input[data-roll="2:mag%"]', "49");
+  await click("#merc-keep");
+  await p.locator('#merc-body fieldset[data-slot="helm"]').filter({ hasText: "2:mag% 49" }).waitFor();
+  await click("#merc-hire");
+  await p.locator("#merc-msg").filter({ hasText: "copy or rolls" }).waitFor();
+  assert.equal(await p.locator("#modal").evaluate(m => m.open), true);
+  await click('[data-act="edit"][data-slot="helm"]');
   await p.fill('input[data-roll="2:mag%"]', "50");
   await click("#merc-keep");
   await p.locator('#merc-body fieldset[data-slot="helm"]').filter({ hasText: "2:mag% 50" }).waitFor();
@@ -1301,22 +1313,23 @@ test("rank steppers stay exactly where they are while damage crosses a width bou
       }
       const plus = p.locator('button[data-step="1"][data-field="rank"]');
       const minus = p.locator('button[data-step="-1"][data-field="rank"]');
+      const settled = (rank) => p.waitForFunction(
+        (want) => document.querySelector("#rank")?.value === String(want)
+          && !document.querySelector('#stats[aria-busy="true"]')
+          && document.querySelector("#savestate")?.textContent?.trim() === "Saved",
+        rank, { timeout: 20000 },
+      );
+      await p.fill("#rank", "8");
+      await settled(8);
       await plus.scrollIntoViewIfNeeded();
       const upRect = await plus.boundingBox();
       const downRect = await minus.boundingBox();
-      await p.fill("#rank", "8");
-      await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor({ timeout: 20000 });
       const scroll = await p.evaluate(() => window.scrollY);
       const upAt = [upRect.x + upRect.width / 2, upRect.y + upRect.height / 2];
       const downAt = [downRect.x + downRect.width / 2, downRect.y + downRect.height / 2];
       const shown = [];
       // Each click has to survive the whole round trip: rank changes, the autosave
       // settles, and only then is the sheet's final layout comparable.
-      const settled = (rank) => p.waitForFunction(
-        (want) => document.querySelector("#rank")?.value === String(want)
-          && document.querySelector("#savestate")?.textContent?.trim() === "Saved",
-        rank, { timeout: 20000 },
-      );
       for (let step = 9; step <= 13; step++) {
         await p.mouse.click(...upAt);
         await settled(step);
@@ -1529,15 +1542,20 @@ test("an improved charm result applies the layout it displayed", async t => {
   // The replay endpoint echoes back exactly what the page asked to apply, which is
   // what the build then stores: the assertion below can only pass if the proposal
   // was sent.
+  let feasible = false;
   await p.route("**/charm-apply", async (route) => {
     const body = JSON.parse(route.request().postData() ?? "{}");
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: body.layout, charms: { counted: [], excluded: [] } }) });
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: body.layout, replay: { feasible }, charms: { counted: [], excluded: [] } }) });
   });
   await p.click("#charms");
   await p.click("#charm-search");
   await p.locator("#content").filter({ hasText: "Proposed layout" }).waitFor({ timeout: 20000 })
     .catch(async () => { throw Error("no proposal was displayed: " + await p.textContent("#content") + " | " + await p.textContent("#charm-msg")); });
   assert.match(await p.textContent("#content"), /1 added/, "the summary names what the proposal changes");
+  await p.click("#charm-apply");
+  await p.locator("#charm-msg").filter({ hasText: "failed the build requirements" }).waitFor();
+  assert.equal(await p.locator("#modal").evaluate(m => m.open), true);
+  feasible = true;
   await p.click("#charm-apply");
   await p.locator("#modal").waitFor({ state: "hidden", timeout: 20000 });
   // The save is written after the dialog closes, so give it a moment to land.

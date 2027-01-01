@@ -34,10 +34,10 @@ const MERCENARY_KEYS = ["variant", "level", "difficulty", "gear", "effectsEnable
 const DRAFT_KEYS = ["class", "level", "difficulty", "questsDone", "spareStats", "roll", "objective",
   "constraints", "equipment", "locks", "ranks", "keep", "skill", "monsterId", "monster", "target",
   "enemyResist", "sundered", "versus", "extraStats", "timing", "recovery", "charms", "mercenary"];
-// Timing and recovery profiles carry only the curve itself: the stat, the
-// human-readable source, and per-row minimum/frames. Anything else (local
-// ids, file paths, notes, hit-chance bookkeeping) stays on the sender.
-const TIMING_KEYS = ["stat", "source", "breakpoints"];
+// Timing context and hit assumptions affect DPS. Breakpoint annotations and
+// machine-local identifiers are excluded from the public document.
+const TIMING_KEYS = ["stat", "source", "breakpoints", "hitsPerCycle", "hitChance", "context"];
+const CONTEXT_KEYS = ["class", "skill", "weapon", "offhand"];
 const RECOVERY_KEYS = ["source", "breakpoints"];
 const BREAKPOINT_KEYS = ["minimum", "frames"];
 const LEGACY_PLACEMENT_KEYS = ["code", "x", "y", "locked"];
@@ -97,7 +97,8 @@ function publicBreakpoints(rows, path) {
 
 function publicTiming(t, path) {
   const out = { stat: t.stat };
-  if (t.source !== undefined) out.source = t.source;
+  for (const key of ["source", "hitsPerCycle", "hitChance"]) if (t[key] !== undefined) out[key] = t[key];
+  if (t.context) out.context = Object.fromEntries(CONTEXT_KEYS.filter(k => t.context[k] !== undefined).map(k => [k, t.context[k]]));
   if (t.breakpoints !== undefined) out.breakpoints = publicBreakpoints(t.breakpoints, `${path}.breakpoints`);
   return out;
 }
@@ -110,13 +111,14 @@ function publicRecovery(r, path) {
 }
 
 /** Decoder-side mirror of the projection allowlists: a timing, recovery or
- *  breakpoint row carrying anything beyond the curve is refused by name. */
+ *  breakpoint row carrying an undisclosed field is refused by name. */
 function checkShareBreakpoints(rows, path) {
   if (!Array.isArray(rows)) fail(`${path} must be an array.`);
   rows.forEach((row, i) => onlyKeys(row, BREAKPOINT_KEYS, `${path}[${i}]`));
 }
 function checkShareTiming(t, path) {
   onlyKeys(t, TIMING_KEYS, path);
+  if (t.context !== undefined) onlyKeys(t.context, CONTEXT_KEYS, `${path}.context`);
   if (t.breakpoints !== undefined) checkShareBreakpoints(t.breakpoints, `${path}.breakpoints`);
 }
 function checkShareRecovery(r, path) {
@@ -163,7 +165,7 @@ function publicCharms(charms, path) {
     if (p.locked !== undefined) placement.locked = p.locked === true;
     placements.push(placement);
   });
-  const out = { grid: structuredClone(charms.grid), charms: list, placements };
+  const out = { grid: { width: charms.grid.width, height: charms.grid.height }, charms: list, placements };
   if (charms.reserved !== undefined) out.reserved = structuredClone(charms.reserved);
   // A sender's claim is carried as a disclosure only; the receiver's own
   // evidence decides whether any charm counts.
@@ -229,6 +231,7 @@ export function shareOmissions(draft) {
     ? rows.reduce((n, row) => n + (isObj(row) ? Object.keys(row).filter((k) => !BREAKPOINT_KEYS.includes(k)).length : 0), 0)
     : 0);
   const topExtras = (obj, allowed) => (isObj(obj) ? Object.keys(obj).filter((k) => !allowed.includes(k)) : []);
+  if (topExtras(draft.charms?.grid, ["width", "height"]).length) out.push("Private charm grid fields omitted");
   if (draft.timing !== undefined) {
     const n = rowExtras(draft.timing.breakpoints);
     if (n) out.push(`${n} private key${n === 1 ? "" : "s"} dropped from timing breakpoints`);

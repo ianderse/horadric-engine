@@ -241,11 +241,12 @@ test("timing and recovery breakpoints project to minimum/frames only", () => {
   } as unknown as Draft;
   const payload = projectForShare(draft);
   const text = JSON.stringify(payload);
-  for (const sentinel of ["secret.txt", "local-1", "do not share", "hitsPerCycle", "hitChance", "context"]) {
+  for (const sentinel of ["secret.txt", "local-1", "do not share"]) {
     assert.ok(!text.includes(sentinel), `payload must not contain ${sentinel}`);
   }
   assert.deepEqual(payload.draft.timing, {
-    stat: "fcr", source: "user-measured",
+    stat: "fcr", source: "user-measured", hitsPerCycle: 2, hitChance: 0.9,
+    context: { class: "Sorceress", skill: "Fire Ball" },
     breakpoints: [{ minimum: 0, frames: 10 }, { minimum: 20, frames: 5 }],
   });
   assert.deepEqual(payload.draft.recovery, {
@@ -254,7 +255,7 @@ test("timing and recovery breakpoints project to minimum/frames only", () => {
   const omissions = shareOmissions(draft);
   assert.ok(omissions.includes("3 private keys dropped from timing breakpoints"), omissions.join(" | "));
   assert.ok(omissions.includes("1 private key dropped from recovery breakpoints"), omissions.join(" | "));
-  assert.ok(omissions.some((o) => o.startsWith("timing fields not shared: hitsPerCycle, hitChance, context")), omissions.join(" | "));
+  assert.ok(!omissions.some((o) => o.startsWith("timing fields not shared:")), omissions.join(" | "));
 
   const decoded = decodeShare(encodeShare(payload));
   assert.deepEqual(decoded.draft.timing, payload.draft.timing);
@@ -265,9 +266,9 @@ test("timing and recovery breakpoints project to minimum/frames only", () => {
   assert.throws(() => decodeShare(JSON.stringify(withRowExtra)),
     /timing\.breakpoints\[0\] carries an undisclosed field "sourcePath"/);
   const withTopExtra = structuredClone(payload) as any;
-  withTopExtra.draft.timing.hitChance = 0.9;
+  withTopExtra.draft.timing.context.path = "private";
   assert.throws(() => decodeShare(JSON.stringify(withTopExtra)),
-    /timing carries an undisclosed field "hitChance"/);
+    /timing\.context carries an undisclosed field "path"/);
   const withRecoveryExtra = structuredClone(payload) as any;
   withRecoveryExtra.draft.recovery.breakpoints[1].id = "x";
   assert.throws(() => decodeShare(JSON.stringify(withRecoveryExtra)),
@@ -420,4 +421,17 @@ test("file sizes are measured from the emitted file text", () => {
   assert.equal(bigSizes.fileFits, false, "the emitted file, not the compact JSON, is what the decoder bounds");
   assert.ok(bigSizes.fileBytes > MAX_DECODED_BYTES);
   assert.throws(() => decodeShare(shareFileText(bigPayload)), /256 KiB/);
+});
+
+test("share projection keeps grid dimensions and IAS context without private grid fields", () => {
+  const draft = stagedDraft() as any;
+  draft.charms.grid.path = "PRIVATE_PATH";
+  draft.timing = { stat: "ias", source: "user-measured", hitsPerCycle: 2, hitChance: 0.9,
+    context: { class: draft.class, skill: draft.skill, weapon: "unique:The Gnasher|hax", offhand: "empty" },
+    breakpoints: [{ minimum: 0, frames: 10 }] };
+  const payload = projectForShare(draft);
+  assert.ok(!JSON.stringify(payload).includes("PRIVATE_PATH"));
+  const decoded = decodeShare(encodeShare(payload));
+  assert.deepEqual(decoded.draft.timing, draft.timing);
+  assert.deepEqual(decoded.draft.charms.grid, { width: 10, height: 8 });
 });

@@ -205,10 +205,7 @@ test("hireling routes report evidence, per-slot verdicts and copy conflicts", { 
   assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => r.verified && /strength/.test(r.rule)));
   assert.ok(prof.body.evidence.rules.some((r: { verified: boolean; rule: string }) => !r.verified && /aura stacking/.test(r.rule)));
   assert.ok(prof.body.evidence.classRestrictedTypes.some((r: { type: string; heroClass: string }) => r.type === "phlm" && r.heroClass === "Barbarian"));
-  // The hireling table samples this hireling at L31 (96/73) and L55 (138/109);
-  // L43 is the midpoint of that bracket, floored. The previous expectation
-  // (533/448) came from reading the table's `Str/Lvl` column as strength per
-  // level, which it is not.
+  // Twelve levels after L31 add 12 × 14/8 strength and 12 × 12/8 dexterity.
   assert.deepEqual(prof.body.hireling, { str: 117, dex: 91 });
 
   // Options are listed per base, and a reserved item type carries its reason.
@@ -275,6 +272,30 @@ test("hireling routes report evidence, per-slot verdicts and copy conflicts", { 
   // the decision is reported, and the figure only moves where the aura applies.
   assert.equal(on.body.result.averageDamagePerHit, off.body.result.averageDamagePerHit);
   assert.equal(off.body.mercenary.effectsEnabled, false);
+
+  // Profile checks and actual evaluations must reserve the same loose sockets.
+  const gear = { armor: { id: "unique:Spirit Forge", base: "xng", copyId: "forge", fillers: ["r09", null] } };
+  for (const Ort of [1, 2]) {
+    const wearing = {
+      ...draft, level: 90, equipment: { helm: { id: "runeword:Lore", base: "cap" } },
+      mercenary: { variant, level: 55, gear },
+      stash: { ...stash, copies: [{ id: "forge", kind: "item", name: "Spirit Forge", base: "xng", fillers: [null, null] }],
+        runes: { Ort, Sol: 1 }, bases: [{ code: "cap", sockets: 2, count: 1 }] },
+    };
+    const profile = await json("/mercenary-profile", { draft: wearing, ...wearing.mercenary });
+    const inspected = await json("/inspect", wearing);
+    assert.equal(profile.status, 200);
+    if (Ort === 1) {
+      assert.match(profile.body.equipmentError, /Invalid item or base for helm/);
+      assert.equal(inspected.body.error, profile.body.equipmentError);
+    } else {
+      assert.equal(profile.body.equipmentError, undefined);
+      assert.equal(inspected.body.result.feasible, true);
+    }
+  }
+  const youngerHero = await json("/inspect", { ...free, level: 30,
+    mercenary: { variant, level: 55, gear: { armor: { id: "unique:Spirit Forge", base: "xng" } } } });
+  assert.equal(youngerHero.body.result.feasible, true);
 
   // The same copy cannot be hired away from the hero; a second copy can.
   const conflict = await json("/inspect", {

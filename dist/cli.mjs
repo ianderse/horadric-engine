@@ -480,6 +480,106 @@ var Items = class {
 };
 var sumMod = (m, s2) => m.filter((x) => x.stat === s2).reduce((a2, x) => a2 + x.max, 0);
 
+// src/mercenary.ts
+function mercenaryVariants(d) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of d.table("hireling")) {
+    const key = `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}`;
+    groups.set(key, [...groups.get(key) ?? [], r]);
+  }
+  const out = [];
+  for (const [id, all] of groups) {
+    const version = Math.max(...all.map((r) => num(r.Version)));
+    const rows = all.filter((r) => num(r.Version) === version).sort((a2, b) => num(a2.Level) - num(b.Level));
+    const base = rows[0];
+    out.push({
+      id,
+      hireling: base.Hireling,
+      subtype: base["*SubType"],
+      act: num(base.Act),
+      difficulty: num(base.Difficulty),
+      version,
+      levels: [...new Set(rows.map((r) => num(r.Level)))].sort((a2, b) => a2 - b),
+      maxLevelDifference: num(base.HiringMaxLevelDifference, 5),
+      base: { level: num(base.Level), str: num(base.Str), dex: num(base.Dex) },
+      skills: [1, 2, 3, 4].map((i) => base[`Skill${i}`])
+    });
+  }
+  return out.sort((a2, b) => a2.id.localeCompare(b.id));
+}
+function hirelingRows(d, v) {
+  return d.table("hireling").filter((r) => `${r.Hireling}|${r["*SubType"]}|${r.Act}|${r.Difficulty}` === v.id && num(r.Version) === v.version).sort((a2, b) => num(a2.Level) - num(b.Level));
+}
+function progression(d, v, level) {
+  const rows = hirelingRows(d, v);
+  const row = rows.findLast((r) => num(r.Level) <= level) ?? rows[0];
+  return { row, gained: Math.max(0, level - num(row.Level)) };
+}
+function mercenaryAttributes(d, v, level) {
+  const { row, gained } = progression(d, v, level);
+  return {
+    str: num(row.Str) + Math.floor(gained * num(row["Str/Lvl"]) / 8),
+    dex: num(row.Dex) + Math.floor(gained * num(row["Dex/Lvl"]) / 8)
+  };
+}
+function weaponFamily(v) {
+  if (v.subtype.startsWith("2hs")) return "two-handed";
+  if (v.subtype.startsWith("1hs")) return "one-handed";
+  return "any";
+}
+function mercenaryEligibility(d, items, v, level, slot, entry) {
+  const attrs = mercenaryAttributes(d, v, level);
+  const out = { ok: true, reasons: [], requirements: { level: 0, str: 0, dex: 0 }, hireling: { level, ...attrs } };
+  const item = entry.id ? items.byId(entry.id) : void 0;
+  const base = d.bases.get(entry.base);
+  if (!base || entry.id && !item) {
+    out.ok = false;
+    out.reasons.push(`${slot}: unknown item or base (${entry.id ?? "(no item)"} on ${entry.base}).`);
+    return out;
+  }
+  const baseSlot = items.slotOf(base);
+  if (baseSlot !== slot)
+    out.reasons.push(`${slot}: ${entry.base} is ${baseSlot ?? "not equippable"} gear, not ${slot} gear.`);
+  if (item) {
+    if (item.slot && item.slot !== slot)
+      out.reasons.push(`${slot}: ${item.name} is ${item.slot} gear, not ${slot} gear.`);
+    if (item.runes?.length) {
+      if (!items.fits(item, base))
+        out.reasons.push(`${slot}: ${item.name} cannot be made on ${entry.base}; the runeword's item types do not allow it.`);
+      if (num(base.gemsockets) < item.runes.length)
+        out.reasons.push(`${slot}: ${item.name} needs ${item.runes.length} sockets, ${entry.base} has ${num(base.gemsockets)}.`);
+    } else if (item.base?.code && item.base.code !== entry.base) {
+      out.reasons.push(`${slot}: ${item.name} is fixed to the ${item.base.code} base (${d.baseName(item.base.code)}), not ${entry.base}.`);
+    }
+  }
+  out.requirements = {
+    level: Math.max(num(base.levelreq), item?.levelReq ?? 0),
+    str: num(base.reqstr),
+    dex: num(base.reqdex)
+  };
+  const restrictedType = [...d.baseTypes(base)].find((t) => d.itemTypes.get(t)?.Class && d.itemTypes.get(t)?.Class !== "0");
+  const heroClass = restrictedType ? d.itemTypes.get(restrictedType).Class : void 0;
+  if (heroClass) {
+    const name = CLASS_NAMES[heroClass] ?? heroClass;
+    out.restricted = { type: restrictedType, heroClass: name };
+    out.reasons.push(`${slot}: ${restrictedType} items are reserved to ${name} in the itemtypes table, and hireling use of them is not verified in Reimagined, so they are not offered.`);
+  }
+  if (out.requirements.level > level)
+    out.reasons.push(`${slot}: ${entry.base} requires level ${out.requirements.level}, hireling is ${level}.`);
+  if (out.requirements.str > attrs.str)
+    out.reasons.push(`${slot}: needs ${out.requirements.str} strength, hireling has ${attrs.str}.`);
+  if (out.requirements.dex > attrs.dex)
+    out.reasons.push(`${slot}: needs ${out.requirements.dex} dexterity, hireling has ${attrs.dex}.`);
+  if (slot === "weapon") {
+    const family = weaponFamily(v);
+    const twoHanded = num(base["2handed"]) === 1;
+    if (family === "two-handed" && !twoHanded) out.reasons.push(`weapon: ${v.subtype} variant requires a two-handed weapon.`);
+    if (family === "one-handed" && twoHanded) out.reasons.push(`weapon: ${v.subtype} variant requires a one-handed weapon.`);
+  }
+  out.ok = out.reasons.length === 0;
+  return out;
+}
+
 // src/allocation.ts
 var spent = (plan) => [...plan.values()].reduce((a2, b) => a2 + b, 0);
 function improveRanks(start, floors, budget, pool, cap, prerequisites, score) {
@@ -1263,6 +1363,9 @@ function checkSlots(gear) {
   }
 }
 var EMPTY = { name: "(empty)", vec: [], types: /* @__PURE__ */ new Set(), twoHanded: false, sockets: 0, apply: 1, reqStr: 0, reqDex: 0, ed: 0, maxEd: 0, eth: false, bonuses: [], levelReq: 0 };
+function matchesRolls(exact, rolls = {}) {
+  return !exact.rolls || Object.keys(rolls).length === Object.keys(exact.rolls).length && Object.entries(exact.rolls).every(([key, value]) => rolls[key] === value);
+}
 function socketRunes(gear) {
   const demand = /* @__PURE__ */ new Map();
   for (const c of gear) for (const code of c.looseFillers ?? (c.copyId ? [] : c.fixedFillers ?? [])) {
@@ -1474,36 +1577,48 @@ var Optimizer = class {
     const fillers = resolveFillers({ id: it.id, base: base.code, ...copy.fillers ? { fillers: copy.fillers } : {} }, candidate.sockets, p.b.level, this.d.gems, this.d.bases, !!it.runes);
     return { ...candidate, copyId: copy.id, ownedRolls: copy.rolls, fixedSockets: candidate.sockets, fixedFillers: fillers, sockets: 0 };
   }
-  /** Fixed hireling gear resolved into candidates. This runs whether or not a
-   *  shared stock exists: "no inventory" is not a licence to hand a hireling
-   *  Magefist as a helmet, and the evaluation must not describe a loadout the
-   *  tables forbid. */
+  exactSockets(match, row, exact, level, slot, stock) {
+    const installed = row.fixedFillers ?? [];
+    const fillers = row.copyId && exact.fillers === void 0 && exact.filler === void 0 ? installed : resolveFillers(exact, match.sockets, level, this.d.gems, this.d.bases, !!match.item?.runes);
+    if (installed.some((f, i) => f !== null && fillers[i] !== f))
+      throw new Error(`Installed sockets on owned copy ${row.copyId} cannot be changed in an equipment preview.`);
+    const looseFillers = fillers.map((f, i) => installed[i] ? null : f);
+    if (stock) {
+      for (const f of looseFillers) if (f && !/^r\d\d$/.test(f))
+        throw new Error(`Socket gem "${f}" in ${slot} is not tracked by inventory. Use runes or remove the inventory restriction.`);
+    }
+    return {
+      ...match,
+      copyId: row.copyId ?? exact.copyId,
+      ownedRolls: row.ownedRolls ?? exact.rolls,
+      fixedSockets: match.sockets,
+      fixedFillers: fillers,
+      looseFillers,
+      sockets: 0
+    };
+  }
   mercenaryCandidates(p, req, stock) {
+    const merc = req.mercenary;
+    if (!merc?.gear) return [];
+    const variant = mercenaryVariants(this.d).find((v) => v.id === merc.variant);
+    if (!variant) throw new Error(`Unknown hireling variant "${merc.variant}".`);
+    const wearer = { ...p, b: { ...p.b, level: merc.level } };
+    const heroCopies = new Set(Object.values(req.exactGear ?? {}).map((e) => e.copyId));
     const mercCands = [];
-    for (const [slot, entry] of Object.entries(req.mercenary?.gear ?? {})) {
+    for (const [slot, entry] of Object.entries(merc.gear)) {
       if (!entry) continue;
-      const item = this.items.all.find((i) => i.id === entry.id);
+      const verdict = mercenaryEligibility(this.d, this.items, variant, merc.level, slot, entry);
+      if (!verdict.ok) throw new Error(`Invalid mercenary gear for ${verdict.reasons.join(" ")}`);
+      const item = this.items.byId(entry.id);
       const base = this.d.bases.get(entry.base);
-      if (!item || !base) throw new Error(`Invalid mercenary gear for ${slot}: ${entry.id} on ${entry.base}.`);
-      const baseSlot = this.items.slotOf(base);
-      if (baseSlot !== slot)
-        throw new Error(`Invalid mercenary gear for ${slot}: ${entry.base} is ${baseSlot ?? "not equippable"} gear.`);
-      if (item.slot && item.slot !== slot)
-        throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} is ${item.slot} gear, not ${slot} gear.`);
-      if (item.runes?.length) {
-        if (!this.items.fits(item, base) || num(base.gemsockets) < item.runes.length)
-          throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} cannot be made on ${entry.base}.`);
-      } else if (item.base?.code && item.base.code !== entry.base) {
-        throw new Error(`Invalid mercenary gear for ${slot}: ${item.name} is fixed to the ${item.base.code} base, not ${entry.base}.`);
-      }
-      const ownedCopy = stock ? entry.copyId ? stock.copy(entry.copyId) : stock.copiesFor(item, base)[0] : void 0;
-      let c = ownedCopy ? this.candForCopy(p, item, base, ownedCopy) : this.cand(p, item, base, entry.rolls);
-      if (!c) throw new Error(`Mercenary gear for ${slot} cannot be equipped by this character context.`);
-      if (!ownedCopy && entry.fillers?.length) {
-        const fillers = resolveFillers(entry, c.sockets, p.b.level, this.d.gems, this.d.bases, !!item.runes);
-        c = { ...c, fixedSockets: c.sockets, fixedFillers: fillers, sockets: 0 };
-      }
-      mercCands.push(c);
+      const copies = stock?.copiesFor(item, base) ?? [];
+      const copy = entry.copyId ? copies.find((c) => c.id === entry.copyId) : copies.find((c) => !heroCopies.has(c.id) && matchesRolls(entry, c.rolls) && (entry.fillers === void 0 && entry.filler === void 0 || !c.fillers?.some((f, i) => f && f !== (entry.fillers ? entry.fillers[i] : entry.filler))));
+      if (stock?.exactCopies && entry.copyId && (!copy || !matchesRolls(entry, copy.rolls)))
+        throw new Error(`Invalid mercenary copy or rolls for ${slot}.`);
+      const match = this.cand(wearer, item, base, copy?.rolls ?? entry.rolls);
+      const row = copy ? this.candForCopy(wearer, item, base, copy) : match;
+      if (!match || !row) throw new Error(`Mercenary gear for ${slot} cannot be equipped at hireling level ${merc.level}.`);
+      mercCands.push(this.exactSockets(match, row, entry, merc.level, slot, stock));
     }
     return mercCands;
   }
@@ -1707,31 +1822,10 @@ var Optimizer = class {
       const exact = req.exactGear?.[s2];
       if (exact) {
         const matches = out[s2].filter((c) => c.item?.id === exact.id && c.base?.code === exact.base);
-        const sameRolls = (c) => {
-          const rolls = c.ownedRolls ?? {};
-          return !exact.rolls || Object.keys(rolls).length === Object.keys(exact.rolls).length && Object.entries(exact.rolls).every(([key, value]) => rolls[key] === value);
-        };
-        const row = stock?.exactCopies ? matches.find((c) => (!exact.copyId || c.copyId === exact.copyId) && (!c.copyId || sameRolls(c))) : matches[0];
+        const row = stock?.exactCopies ? matches.find((c) => (!exact.copyId || c.copyId === exact.copyId) && (!c.copyId || matchesRolls(exact, c.ownedRolls))) : matches[0];
         if (!row) throw new Error(`Invalid item or base for ${s2}. Check level, class, copy, rolls and inventory.`);
         const match = this.cand(p, row.item, row.base, exact.rolls ?? row.ownedRolls);
-        const installed = row.fixedFillers ?? [];
-        const fillers = row.copyId && exact.fillers === void 0 && exact.filler === void 0 ? installed : resolveFillers(exact, match.sockets, p.b.level, this.d.gems, this.d.bases, !!match.item?.runes);
-        if (installed.some((f, i) => f !== null && fillers[i] !== f))
-          throw new Error(`Installed sockets on owned copy ${row.copyId} cannot be changed in an equipment preview.`);
-        const looseFillers = fillers.map((f, i) => installed[i] ? null : f);
-        if (stock) {
-          for (const f of looseFillers) if (f && !/^r\d\d$/.test(f))
-            throw new Error(`Socket gem "${f}" in ${s2} is not tracked by inventory. Use runes or remove the inventory restriction.`);
-        }
-        out[s2] = [{
-          ...match,
-          copyId: row.copyId ?? exact.copyId,
-          ownedRolls: row.ownedRolls ?? exact.rolls,
-          fixedSockets: match.sockets,
-          fixedFillers: fillers,
-          looseFillers,
-          sockets: 0
-        }];
+        out[s2] = [this.exactSockets(match, row, exact, p.b.level, s2, stock)];
         continue;
       }
       const want = req.locked?.[s2];

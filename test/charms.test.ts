@@ -255,3 +255,19 @@ test("a tight work budget reports truncation and never an illegal layout", () =>
   assert.ok(out.work <= 4);
   assert.equal(validateLayout(out.layout, testGeometry, new Map(copies.map((c) => [c.id, c]))).ok, true);
 });
+
+test("meeting charm counts cannot promote an unscorable layout", () => {
+  const start = { grid: { width: 1, height: 1 }, placements: [] };
+  const copies = [{ id: "a", code: "cm1" }];
+  const minimums = [{ code: "cm1", count: 1 }];
+  for (const invalid of [-Infinity, NaN, Infinity]) {
+    const result = searchCharms(start, copies, evidence, l => l.placements.length ? invalid : 10, { minimums });
+    assert.equal(result.improved, false);
+    assert.equal(result.score, 10);
+    assert.equal(result.minimums[0].met, false);
+    assert.deepEqual(result.layout, start);
+  }
+  const recovered = searchCharms(start, copies, evidence, l => l.placements.length ? 5 : NaN);
+  assert.equal(recovered.improved, true);
+  assert.equal(recovered.score, 5);
+});

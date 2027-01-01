@@ -276,8 +276,9 @@ export function searchCharms(
   };
   const meetsMinimums = (placements: CharmPlacement[]) =>
     minimums.every((m) => placements.filter((p) => p.code === m.code).length >= m.count);
-  const startFeasible = meetsMinimums(start.placements);
-  let best = start, bestScore = score(start), beforeScore = bestScore, bestFeasible = startFeasible;
+  const beforeScore = score(start);
+  const startFeasible = Number.isFinite(beforeScore) && meetsMinimums(start.placements);
+  let best = start, bestScore = beforeScore, bestFeasible = startFeasible;
   let work = 0, visited = 0, truncated = false;
   const walk = (index: number, current: CharmLayout) => {
     if (outOfBudget()) { truncated = true; return; }
@@ -288,7 +289,7 @@ export function searchCharms(
       if (!meetsMinimums(current.placements)) return;
       visited++;
       const s = score(current);
-      if (!bestFeasible || s > bestScore) { bestScore = s; best = current; bestFeasible = true; }
+      if (Number.isFinite(s) && (!bestFeasible || s > bestScore)) { bestScore = s; best = current; bestFeasible = true; }
       return;
     }
     const c = candidates[index];
@@ -313,6 +314,6 @@ export function searchCharms(
     layout: best, score: bestScore, before: start, beforeScore,
     work, visited, truncated,
     minimums: minimums.map((m) => ({ ...m, placed: placedByCode.get(m.code) ?? 0, met: (placedByCode.get(m.code) ?? 0) >= m.count })),
-    improved: bestScore > beforeScore || (bestFeasible && !startFeasible),
+    improved: bestFeasible && (!startFeasible || bestScore > beforeScore),
   };
 }

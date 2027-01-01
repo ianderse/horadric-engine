@@ -1499,7 +1499,12 @@ async function showShare() {
     }
   };
   $("share-download").onclick = () => {
-    download("horadric-shared-build.json", shareFileText(projectForShare(d, { label: $("share-label")?.value.trim() || undefined, dataRevision: localRevision || undefined })));
+    const payload = projectForShare(d, { label: $("share-label")?.value.trim() || undefined, dataRevision: localRevision || undefined });
+    if (!shareSizes(payload).fileFits) {
+      $("share-out").textContent = "The labeled file exceeds the import limit. Shorten the label or reduce the build size.";
+      return;
+    }
+    download("horadric-shared-build.json", shareFileText(payload));
   };
   $("share-open").onclick = () => showSharedImport();
   await renderShared();
@@ -1730,7 +1735,7 @@ async function showMercenary() {
     gear: start.gear ?? {},
     effectsEnabled: start.effectsEnabled !== false,
   });
-  let prof = null, busy = false;
+  let prof = null, profileRequest = 0;
   let view = { kind: "main" };
   open("Mercenary", `<div id="merc-body"><p class="hint">Checking the hireling tables…</p></div><p id="merc-msg" role="status"></p>`);
   const say = (text = "", bad = false) => {
@@ -1752,16 +1757,17 @@ async function showMercenary() {
   ].filter(Boolean).join(" · ");
 
   async function reload(reset = false) {
-    if (busy) return;
-    busy = true;
+    const request = ++profileRequest;
+    if ($("merc-hire")) $("merc-hire").disabled = true;
     try {
-      prof = await post("mercenary-profile", { draft: draftOf(), variant: working.variant, level: working.level, gear: working.gear });
+      const next = await post("mercenary-profile", { draft: draftOf(), variant: working.variant, level: working.level, gear: working.gear });
+      if (request !== profileRequest || !$("merc-body")) return;
+      prof = next;
       if (reset) view = { kind: "main" };
+      say();
       render();
     } catch (e) {
-      say(e.message, true);
-    } finally {
-      busy = false;
+      if (request === profileRequest) say(e.message, true);
     }
   }
   /** One item choice goes back to the planner before it may be staged, so an
@@ -1921,6 +1927,7 @@ async function showMercenary() {
       $("merc-effects").onchange = () => { working.effectsEnabled = $("merc-effects").checked; void reload(); };
       $("merc-preview").onclick = () => void previewEffects();
       $("merc-hire").onclick = () => {
+        if (prof.equipmentError) return say(prof.equipmentError, true);
         const bad = Object.entries(prof.slots).find(([, s]) => s.staged && !s.staged.ok);
         if (bad) return say(`${bad[0]}: ${bad[1].staged.reasons.join(" ")}`, true);
         const next = structuredClone(d);
@@ -2298,6 +2305,7 @@ async function showCharms() {
       // copies against a build that owns none and capture nothing.
       const staged = { ...d, charms: structuredClone(applied) };
       const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(applied) });
+      if (proposal && !a.replay?.feasible) throw new Error("The proposed layout failed the build requirements on replay. Nothing was applied.");
       if (revision !== stashRevision || (await lib.loadStash())?.revision !== stashRevision) {
         msg.textContent = "The shared stash changed. Nothing was applied; search again.";
         msg.classList.add("bad");

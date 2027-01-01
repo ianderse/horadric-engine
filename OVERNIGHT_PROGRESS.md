@@ -494,19 +494,33 @@ Per-finding records: `openspec/changes/equip-mercenaries/tasks.md`,
 `openspec/changes/repair-build-exchange/tasks.md`,
 `openspec/changes/complete-charm-management/tasks.md`.
 
+## Follow-up fixes
+
+- Exact hireling gear uses the hireling level. The profile and engine check the
+  combined stock, preserving installed sockets and charging only newly added runes.
+- Shared builds retain timing context and hit assumptions. Only width and height
+  are exported from the charm grid.
+- Hireling progression uses the active row and the [Diablo II Data File Guide](https://d2r-gimli.github.io/diabloiidatafileguide/)
+  units for Hireling.txt. Attribute rates use eighths and skill rates use
+  thirty-seconds. Expansion rows take priority where both families exist.
+- Charm search rejects nonfinite scores even when a layout meets a missing count.
+  Apply checks the proposed layout again on replay.
+- The rank-stepper test waits for the current damage calculation before measuring.
+
+Follow-up verification passed all 200 Node tests, 31 browser tests and 23 strict
+OpenSpec checks. Type checking and bundle generation passed. The attribute
+comparison matched all 99 selected hireling rows across 51 variants.
+
 ## Known limitations
 
 - Offline `.d2s` decoding disabled until a verified profile exists (change 2).
-- Charm activation region unverified; charm effects limited to explicit
-  owner-supplied mods whose stats Sim consumes. The layout-search scoring rule
-  that makes a constraint violation score as nothing is therefore reviewed, not
-  observed, and the search/apply pairing is proven against an intercepted answer.
+- Charm activation remains unverified. Synthetic scoring tests cover search
+  and intercepted responses cover applying a proposal in the browser.
 - Mercenary gear validation covers item and base slot, the item's fixed base,
   runeword fit and socket count, subtype weapon family, level and Str/Dex read
   from the table's own sampled rows; hero aura coverage is limited to stats Sim
   already models.
-- Hireling attributes between the table's sampled levels are interpolated and
-  floored; the row family a variant answers from is the lineage sampled to the
-  deeper level, which is a choice forced by the table carrying two per group.
+- Below a variant's first row the planner uses the first listed values.
+  Variants with only Classic rows are still offered for compatibility.
 - Changes are not archived/synced; tasks marked complete, main specs
   untouched pending independent review.

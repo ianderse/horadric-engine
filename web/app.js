@@ -4,11 +4,11 @@ import {
   newRecord, serializeDocument, validateDraft,
 } from "./builddoc.js";
 import { ConflictError, Library, indexedDBBackend } from "./library.js";
-import { buildComparison, unroundedDps } from "./compare.js";
+import { buildComparison, tierAt, unroundedDps } from "./compare.js";
 import { validateEdits } from "./itemedit.js";
 import {
   MAX_STASH_BYTES, addCopy, emptyStash, importStash,
-  removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
+  removeCopy, serializeStash, setBaseCount, setRuneCount, stashDiff, updateCopy, validateStash,
 } from "./stash.js";
 import { decodeD2s } from "./d2s.js";
 import {
@@ -80,6 +80,9 @@ let localRevision = "",
   reservation,
   conflict,
   manualError,
+  // Set when the ranks no longer fit the available pool: the sheet stops showing
+  // numbers rather than showing numbers that assume an illegal build.
+  deficit = "",
   mercenaryInfo;
 let lib,
   activeRecord = null,
@@ -423,12 +426,6 @@ const labels = {
   mf: "Magic find",
   lightRes: "Lightning res",
 };
-const tierAt = (bps, value) => {
-  let i = 0;
-  while (i + 1 < bps.length && value >= bps[i + 1].minimum) i++;
-  const next = bps[i + 1];
-  return { index: i, minimum: bps[i].minimum, frames: bps[i].frames, nextMinimum: next?.minimum ?? null, gap: next ? next.minimum - value : null, last: !next };
-};
 function timingContext(stat) {
   const hand = slot => {
     const eq = d.equipment[slot];
@@ -436,6 +433,33 @@ function timingContext(stat) {
   };
   return { class: d.class, ...(d.skill ? { skill: d.skill } : {}),
     ...(stat === "ias" ? { weapon: hand("weapon"), offhand: hand("offhand") } : {}) };
+}
+const traceStepNames = {
+  base: "Start", override: "Override", sunder: "Sunder", curse: "Curse", pierce: "Pierced by",
+  immunity: "Immunity", crit: "Critical", expected: "Expected", unsupported: "Not modeled",
+};
+const elementNames = { phys: "Physical", fire: "Fire", cold: "Cold", ltng: "Lightning", pois: "Poison", mag: "Magic" };
+let traceSerial = 0;
+/** One ordered chain per element, in the order the engine applied it. A step the
+ *  engine could not take is shown as such: a missing step is information, not a
+ *  row to drop. */
+function traceChainHtml(answer) {
+  const lines = Object.values(answer.elements).map((t) => {
+    const steps = t.steps.map((s) => {
+      const label = traceStepNames[s.kind] ?? s.kind;
+      if (!s.supported) {
+        return `<li class="bad">${esc(s.kind === "unsupported" ? "Not modeled" : `Not applied — ${label}`)}: ${esc(s.reason ?? "no reason given")}</li>`;
+      }
+      const value = s.from !== undefined && s.to !== undefined ? `${fmt(s.from)} → ${fmt(s.to)}`
+        : s.amount !== undefined ? `×${fmt(s.amount)}` : fmt(s.to);
+      return `<li>${esc(label)} ${esc(value)}${s.source ? ` <small>(${esc(s.source)})</small>` : ""}</li>`;
+    }).join("");
+    return `<h4>${esc(elementNames[t.element] ?? t.element)}${t.immune ? ' <span class="bad">immune</span>' : ""}${t.expected !== undefined ? ` · expected ${fmt(t.expected)} per hit` : ""}</h4>`
+      + `<ol class="trace-chain">${steps}</ol>`
+      + (t.unsupported?.length && !t.steps.some((s) => !s.supported)
+        ? `<p class="bad">Unexplained for this element: ${esc(t.unsupported.map((u) => `${u.step} — ${u.reason}`).join(" · "))}</p>` : "");
+  }).join("");
+  return `<p>${esc(answer.name)} · ${esc(answer.difficulty)}${answer.sundered ? " · sundered" : ""}${answer.versus ? ` · versus ${esc(answer.versus)}` : ""} · chains reconcile to ${fmt(answer.total)} per hit.</p>` + lines;
 }
 function speedTiers() {
   const sections = [];
@@ -473,6 +497,7 @@ function pointSummary() {
   $("focus").textContent = showName(d.skill) || "Select a primary";
   $("budget").textContent = balance + " free · " + (reservation?.reserved ?? "—") + " reserved";
   $("spent").textContent = sum(d.ranks) + " / " + total() + " spent";
+  $("spent").classList.toggle("bad", sum(d.ranks) > total());
 }
 /** Owned copies are identified by uuid in the document; the player knows them
  *  by the number the stash editor gave them. */
@@ -484,6 +509,7 @@ function sheet() {
   pointSummary();
   $("damage").textContent = fmt(value(result)) + (d.objective === "hit" ? " per hit" : " DPS");
   $("stats").innerHTML =
+    (deficit ? `<p class="bad">${esc(deficit)}</p>` : "") +
     (mercenaryInfo ? `<h3>Mercenary · ${esc(mercenaryInfo.hireling)} ${esc(mercenaryInfo.subtype)} · level ${mercenaryInfo.level}</h3>
       <p>${esc(mercenaryInfo.skills.map((s) => `${s.name} ${s.level}${s.aura ? " (aura)" : ""}`).join(" · "))}</p>
       <p>${mercenaryInfo.gear?.length ? "Carrying: " + esc(mercenaryInfo.gear.map((g) => `${slotNames[g.slot] ?? g.slot} ${g.name}${g.copyId ? ` (owned ${copyLabel(g.copyId)})` : ""}`).join(" · ")) : "Carrying nothing."}</p>
@@ -498,6 +524,9 @@ function sheet() {
       <table><thead><tr><th>Element</th><th>Range</th><th>Resistance</th><th>Expected</th></tr></thead><tbody>
       ${Object.entries(result.trace.elements).map(([e, t]) => `<tr><th>${esc(e)}</th><td>${fmt(t.min)}–${fmt(t.max)}</td><td>${fmt(t.resBefore)} → ${fmt(t.resAfter)}${t.pierce ? ` (pierce ${fmt(t.pierce)})` : ""}${t.immune ? " · immune" : ""}</td><td>${fmt(t.expected)}</td></tr>`).join("")}
       </tbody></table>
+      <details id="trace-detail"><summary>How each resistance was reached</summary>
+        <div id="trace-out" role="status">Asked for on purpose: this re-runs the calculation to put the steps in engine order.</div>
+      </details>
       <p class="hint">${result.trace.synergyPhysical ? `Physical synergy ×${fmt(result.trace.synergyPhysical)} · ` : ""}${result.trace.synergyElemental ? `Elemental synergy ×${fmt(result.trace.synergyElemental)} · ` : ""}${result.trace.mastery.fire || result.trace.mastery.cold || result.trace.mastery.ltng ? `Mastery: ${Object.entries(result.trace.mastery).map(([e, v]) => `${esc(e)} ×${fmt(v)}`).join(", ")} · ` : ""}${result.trace.crit ? `Critical expectation +${Math.round(result.trace.crit * 100)}% on physical · ` : ""}${result.trace.flock ? `Raven flock ×${result.trace.flock.count} · ` : ""}Reconciles to ${fmt(result.trace.total)} per hit.</p>`
       : "") +
     groups
@@ -515,6 +544,24 @@ function sheet() {
       .join("") +
     `<p class="hint">${esc(result?.caveats.join(" ") || "Complete your draft to see the sheet.")}</p>`;
   $("optimize").disabled = !d.skill || !!conflict;
+  // The chain is a re-run, not a reformat: fetch it only when opened, and never
+  // let an answer for a previous build describe the one on screen.
+  const traceDetail = $("trace-detail");
+  if (traceDetail) traceDetail.addEventListener("toggle", async () => {
+    if (!traceDetail.open || traceDetail.dataset.loaded) return;
+    traceDetail.dataset.loaded = "1";
+    const id = ++traceSerial;
+    try {
+      const answer = await post("resistance-trace", withStash(d));
+      if (id !== traceSerial || !$("trace-out")) return;
+      if (answer.error) throw Error(answer.error);
+      $("trace-out").innerHTML = traceChainHtml(answer);
+    } catch (err) {
+      if (id !== traceSerial) return;
+      delete traceDetail.dataset.loaded;
+      if ($("trace-out")) $("trace-out").innerHTML = `<p class="bad">Could not trace the steps: ${esc(err.message)}</p>`;
+    }
+  });
   const attackProfile = d.timing ?? result?.throughput;
   for (const stat of ["fcr", "ias", "fhr"]) {
     const input = $(`whatif-${stat}`);
@@ -523,8 +570,11 @@ function sheet() {
     if (!bps) continue;
     input.oninput = () => {
       const tier = tierAt(bps, +input.value);
+      // The projection holds damage per hit equal: only the frame count moves.
+      const gain = 100 * (result?.throughput ? result.throughput.frames / tier.frames - 1 : 0);
       const effect = stat !== "fhr" && result?.throughput
-        ? " · " + fmt((result.damageExact ?? result.averageDamagePerHit) * 25 * result.throughput.hitsPerCycle * result.throughput.hitChance / tier.frames) + " projected DPS (" + fmt(100 * (result.throughput.frames / tier.frames - 1)) + "% change)"
+        ? " · " + fmt((result.damageExact ?? result.averageDamagePerHit) * 25 * result.throughput.hitsPerCycle * result.throughput.hitChance / tier.frames)
+          + ` projected DPS (${fmt(Math.abs(gain))}% ${gain >= 0 ? "more" : "less"} at equal damage)`
         : "";
       $(`whatif-${stat}-out`).textContent = `${+input.value}% → ${tier.frames} frames${tier.last ? " (last tier)" : ` · next ${tier.nextMinimum}%`}` + effect;
     };
@@ -552,7 +602,10 @@ function sheet() {
   $("edit-timing").onclick = showTiming;
 }
 async function showTiming() {
-  const rows = (bps) => (bps ?? []).map((b, i) => `<tr><td><input data-min="${i}" type="number" value="${b.minimum}"></td><td><input data-frames="${i}" type="number" value="${b.frames}"></td></tr>`).join("");
+  // One row per tier, and a row you no longer measure has to be removable: the
+  // alternative is clearing the whole profile to drop one threshold.
+  const rowHtml = (prefix, b, i) => `<tr><td><input data-min="${i}" type="number" value="${b.minimum}"></td><td><input data-frames="${i}" type="number" value="${b.frames}"></td><td><button type="button" data-drop="${prefix}" data-row="${i}">Remove</button></td></tr>`;
+  const rows = (prefix, bps) => (bps ?? []).map((b, i) => rowHtml(prefix, b, i)).join("");
   open("Timing profiles", `
     <p class="hint">Measured profiles only. Rows must start at zero with increasing integer minimums and decreasing positive integer frames. Recovery frames never change outgoing DPS. Saving an invalid profile keeps the current one.</p>
     <fieldset><legend>Attack / cast timing (${d.timing ? esc(d.timing.stat.toUpperCase()) : "none set"})</legend>
@@ -560,12 +613,12 @@ async function showTiming() {
       <label>Source<input id="tm-source" value="${esc(d.timing?.source ?? "user-measured")}"></label>
       <label>Cycle hits<input id="tm-hits" type="number" step="any" value="${d.timing?.hitsPerCycle ?? ""}"></label>
       <label>Hit chance<input id="tm-chance" type="number" step="any" min="0" max="1" value="${d.timing?.hitChance ?? ""}"></label>
-      <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="tm-rows">${rows(d.timing?.breakpoints)}</tbody></table>
+      <table><thead><tr><th>Minimum</th><th>Frames</th><th></th></tr></thead><tbody id="tm-rows">${rows("tm", d.timing?.breakpoints)}</tbody></table>
       <button id="tm-add">Add row</button><button id="tm-clear">Clear attack profile</button>
     </fieldset>
     <fieldset><legend>Recovery (FHR)</legend>
       <label>Source<input id="rc-source" value="${esc(d.recovery?.source ?? "user-measured")}"></label>
-      <table><thead><tr><th>Minimum</th><th>Frames</th></tr></thead><tbody id="rc-rows">${rows(d.recovery?.breakpoints)}</tbody></table>
+      <table><thead><tr><th>Minimum</th><th>Frames</th><th></th></tr></thead><tbody id="rc-rows">${rows("rc", d.recovery?.breakpoints)}</tbody></table>
       <button id="rc-add">Add row</button><button id="rc-clear">Clear recovery profile</button>
     </fieldset>
     <p id="tm-msg" role="status"></p>
@@ -573,15 +626,39 @@ async function showTiming() {
   const readRows = (prefix) => [...document.querySelectorAll(`#${prefix}-rows tr`)].map((tr) => ({
     minimum: tr.querySelector("[data-min]").valueAsNumber, frames: tr.querySelector("[data-frames]").valueAsNumber,
   }));
-  const validate = (bps, label) => {
+  // Values as typed, so removing a row cannot rewrite the others' empty cells.
+  const keptRows = (prefix, drop) => [...document.querySelectorAll(`#${prefix}-rows tr`)]
+    .map((tr) => ({ minimum: tr.querySelector("[data-min]").value, frames: tr.querySelector("[data-frames]").value }))
+    .filter((_, i) => i !== drop);
+  const bindRemove = () => {
+    document.querySelectorAll("[data-drop]").forEach((button) => {
+      button.onclick = () => {
+        const prefix = button.dataset.drop;
+        for (const tr of document.querySelectorAll(`#${prefix}-rows tr`)) tr.classList.remove("bad");
+        $(`${prefix}-rows`).innerHTML = rows(prefix, keptRows(prefix, +button.dataset.row));
+        bindRemove();
+        $("tm-msg").textContent = "Row removed. Save the profiles to keep the change; Cancel leaves the saved profile alone.";
+        $("tm-msg").classList.remove("bad");
+      };
+    });
+  };
+  bindRemove();
+  const validate = (bps, label, prefix) => {
     for (const [i, b] of bps.entries()) {
       if (!Number.isSafeInteger(b.minimum) || !Number.isSafeInteger(b.frames) || b.frames < 1 ||
-          (i === 0 ? b.minimum !== 0 : b.minimum <= bps[i - 1].minimum || b.frames >= bps[i - 1].frames))
+          (i === 0 ? b.minimum !== 0 : b.minimum <= bps[i - 1].minimum || b.frames >= bps[i - 1].frames)) {
+        document.querySelector(`#${prefix}-rows tr:nth-child(${i + 1})`)?.classList.add("bad");
         throw Error(`${label} row ${i + 1} needs a whole-number threshold ${i ? "above the previous one" : "of zero"} and a positive whole frame count${i ? " below the previous one" : ""}.`);
+      }
     }
   };
-  $("tm-add").onclick = () => { $("tm-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
-  $("rc-add").onclick = () => { $("rc-rows").insertAdjacentHTML("beforeend", `<tr><td><input data-min type="number" value=""></td><td><input data-frames type="number" value=""></td></tr>`); };
+  const addRow = (prefix) => {
+    const i = document.querySelectorAll(`#${prefix}-rows tr`).length;
+    $(prefix + "-rows").insertAdjacentHTML("beforeend", rowHtml(prefix, { minimum: "", frames: "" }, i));
+    bindRemove();
+  };
+  $("tm-add").onclick = () => addRow("tm");
+  $("rc-add").onclick = () => addRow("rc");
   for (const prefix of ["tm", "rc"]) {
     $(prefix + "-clear").onclick = () => $(prefix + "-rows").replaceChildren();
   }
@@ -591,12 +668,12 @@ async function showTiming() {
       const timingBps = readRows("tm");
       const recoveryBps = readRows("rc");
       if (timingBps.length) {
-        validate(timingBps, "Attack");
+        validate(timingBps, "Attack", "tm");
         const chance = $("tm-chance").value === "" ? 1 : $("tm-chance").valueAsNumber;
         const hits = $("tm-hits").value === "" ? 1 : $("tm-hits").valueAsNumber;
         if (!(chance > 0 && chance <= 1 && hits > 0)) throw Error("Use positive cycle hits and a hit chance above zero through one.");
       }
-      if (recoveryBps.length) validate(recoveryBps, "Recovery");
+      if (recoveryBps.length) validate(recoveryBps, "Recovery", "rc");
       const next = structuredClone(d);
       if (timingBps.length) next.timing = {
         stat: $("tm-stat").value, breakpoints: timingBps, source: $("tm-source").value || "user-measured",
@@ -676,6 +753,21 @@ async function refresh(reload = false, pointsOnly = false) {
     status("Choose a primary skill to calculate damage.");
     return;
   }
+  // A pool that cannot cover the ranks is a question for the player, not a number
+  // to recalculate. Ranks are left alone, the stale results are withdrawn, and
+  // only removing points or Undo brings calculations back.
+  const pool = total(), spent = sum(d.ranks);
+  if (spent > pool) {
+    deficit = `${title(d.difficulty)}${d.questsDone ? "" : " with quest points unclaimed"} provides ${pool} skill points, but ${spent} are spent: ${spent - pool} too many. `
+      + "Your ranks are kept exactly as they were and no result is shown until you remove points or press Undo.";
+    result = null;
+    reservation = null;
+    $("stats").removeAttribute("aria-busy");
+    status(deficit, true);
+    sheet();
+    return;
+  }
+  deficit = "";
   $("stats").setAttribute("aria-busy", "true");
   timer = setTimeout(async () => {
     try {
@@ -2259,6 +2351,7 @@ async function showTarget() {
       <div class="actions sticky"><button id="t-average" type="button">Use average enemy</button><button class="gold">Apply target</button></div>
     </form>
     <p id="t-preview" role="status"></p>
+    <div id="t-diagnose"></div>
     <fieldset><legend>Saved encounters</legend>
       <form id="t-save-preset"><label>Name<input id="t-preset-name" placeholder="e.g. Hell Baal"></label><button>Save preset</button></form>
       ${presets.map((p) => `<div class="library-row"><div><strong>${esc(p.name)}</strong> <small>${esc(p.target?.kind ?? "")}${p.target?.id ? " · " + esc(p.target.id) : ""} · ${esc(p.target?.difficulty ?? "")}</small></div>
@@ -2274,6 +2367,34 @@ async function showTarget() {
         targetPreview.classList.remove("bad");
         targetPreview.textContent = `${a.name} (${a.difficulty}) · ${Object.entries(a.resists).map(([k, v]) => `${k} ${v}`).join(", ")}${a.steps.length ? " · overrides: " + a.steps.map((s) => `${s.element} ${s.from}→${s.to}`).join(", ") : ""}`;
       } catch (e) { if (id === previewId) { targetPreview.textContent = e.message; targetPreview.classList.add("bad"); } }
+    };
+    // A build can arrive naming a monster from older tables. Say what that
+    // reference still means before anything is calculated against it: several
+    // rows is a question, a vanished id is a dead end, and both are repairable
+    // from here without losing the text the build carried.
+    const diagnose = async () => {
+      const legacy = { ...(current.id ? { monsterId: current.id } : {}), ...(d.monster ? { monster: d.monster } : {}) };
+      const box = $("t-diagnose");
+      if (!box) return;
+      if (!legacy.monsterId && !legacy.monster) { box.replaceChildren(); return; }
+      box.innerHTML = `<p class="hint">Checking the reference this build carries…</p>`;
+      try {
+        const verdict = await post("target-resolve", legacy);
+        const raw = verdict.query ?? legacy.monsterId ?? legacy.monster;
+        if (verdict.status === "ambiguous") {
+          box.innerHTML = `<p class="bad">"${esc(raw)}" matches ${verdict.matches.length} monsters in the current tables, so nothing is scored against a guess. Choose which one you meant:</p>`
+            + `<div class="actions">${verdict.matches.map((m) => `<button type="button" data-resolve-id="${esc(m.id)}">${esc(m.name)} <small>· ${esc(m.id)}</small></button>`).join("")}</div>`;
+          box.querySelectorAll("[data-resolve-id]").forEach((b) => {
+            b.onclick = () => { working = { ...working, kind: "monster", id: b.dataset.resolveId }; render(); };
+          });
+        } else if (verdict.status === "missing") {
+          box.innerHTML = `<p class="bad">"${esc(raw)}" is not a monster in the current tables, so nothing is scored against it. Search by name below and apply the encounter you meant.</p>`;
+        } else {
+          const m = verdict.monster;
+          box.innerHTML = `<p class="hint">"${esc(raw)}" is ${esc(m.name)} (${esc(m.id)}) · `
+            + Object.entries(m.resists).map(([diff, r]) => `${esc(title(diff))}: fire ${r.fire}, cold ${r.cold}, ltng ${r.ltng}, pois ${r.pois}`).join(" · ") + "</p>";
+        }
+      } catch (e) { box.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
     };
     const search = async () => {
       const id = ++searchId, q = $("t-q").value.trim();
@@ -2354,7 +2475,7 @@ async function showTarget() {
         render();
       };
     });
-    await Promise.all([search(), preview()]);
+    await Promise.all([search(), preview(), diagnose()]);
   };
   open("Target encounter", "");
   await render();
@@ -2362,10 +2483,27 @@ async function showTarget() {
 
 async function showUpgrades() {
   let serial = 0;
+  // One search at a time, and the player can stop it: an aborted request releases
+  // its server worker immediately instead of holding the slot until it finishes.
+  let search = null;
   const snapshot = () => JSON.stringify([activeRecord?.id, withStash(d)]);
+  const exactText = (eq, runes) => eq
+    ? `${eq.name ?? eq.id ?? "(none)"}${eq.base ? " · " + eq.base : ""}${eq.copyId ? " · copy " + eq.copyId : ""}${eq.rolls ? " · rolls " + JSON.stringify(eq.rolls) : ""}`
+      + `${(eq.fillers ?? []).length ? " · sockets " + eq.fillers.map((f) => f ?? "empty").join(", ") : ""}${runes?.length ? " · sockets " + runes.join(" + ") : ""}`
+    : "(empty slot)";
   const render = (a, signature, filters = {}) => {
     const rows = (a?.recommendations ?? []).map((r, i) => `<tr>
-      <th>${esc(slotNames[r.slot])}</th><td>${esc(r.item)} · ${esc(r.base)}</td>
+      <th>${esc(slotNames[r.slot])}</th><td><strong>${esc(r.item)} · ${esc(r.base)}</strong>
+        <details><summary>Both sides of this swap</summary>
+          <p>Wearing now: ${esc(exactText(r.replaceName ? { ...r.replaceExact, name: r.replaceName } : r.replaceExact))}</p>
+          <p>Would wear: ${esc(exactText({ ...r.exact, name: r.item }, r.runes))}</p>
+          ${r.setChanges?.length ? `<p class="bad">Set bonuses: ${esc(r.setChanges.join(" · "))}</p>` : "<p>Set bonuses: no threshold changes.</p>"}
+          <p>Score ${fmt(a?.before)} → ${fmt(r.after)} at objective ${esc(d.objective || "hit")}</p>
+          <p>${r.framesBefore && r.frames !== r.framesBefore && r.frames
+            ? `Timing ${r.framesBefore} → ${r.frames} frames per cast (${fmt(100 * (r.framesBefore / r.frames - 1))}% ${r.frames < r.framesBefore ? "faster" : "slower"} at equal damage)`
+            : r.framesBefore ? `Timing ${r.framesBefore} frames per cast, unchanged` : `Frames per cast ${r.frames ?? "unchanged"}`}</p>
+          <p>${esc(r.source)}${r.cost !== null ? " · costs " + esc(String(r.cost)) : " · no price given"}</p>
+        </details></td>
       <td>${r.gain >= 0 ? "+" : ""}${fmt(r.gain)}${r.percent !== null ? ` (${fmt(r.percent)}%)` : " (no baseline)"}</td>
       <td>${esc(r.source)}${r.cost !== null ? " · " + esc(String(r.cost)) : ""}${r.runes?.length ? " · " + esc(r.runes.join(" + ")) : ""}${r.frames ? " · " + r.frames + " frames" : ""}</td>
       <td>${esc(Object.entries(r.sheetChanges ?? {}).map(([k, v]) => `${k} ${v >= 0 ? "+" : ""}${fmt(v)}`).join(", "))}</td>
@@ -2378,10 +2516,11 @@ async function showUpgrades() {
       <label>Budget<input id="upg-budget" type="number" min="0" step="any" placeholder="none"></label>
       <label>Prices by item name (JSON)<input id="upg-prices" placeholder='{"Magefist": 5}'></label>
       <label>Limit<input id="upg-limit" type="number" min="1" max="50" value="10"></label>
-      <button>Search upgrades</button>
+      <button type="submit" id="upg-search">Search upgrades</button><button type="button" id="upg-cancel" hidden>Cancel search</button>
     </form>
     <p id="upg-msg" role="status">${a ? (a.recommendations.length ? "" : "No improvement found within the tested scope.") : "Choose filters and search."}</p>
     ${a?.rejected?.length ? `<p class="hint">Excluded as infeasible: ${esc(a.rejected.map((r) => `${r.item} (${r.reason})`).join(" · "))}</p>` : ""}
+    ${a?.shortages?.length ? `<p class="hint">Crafts this search could not run, with what is still missing after your other slots and hireling took their share: ${esc(a.shortages.map((s) => `${s.item} (${slotNames[s.slot]}): ${[...s.missing.map((m) => `${m.count}× ${m.rune}`), s.base ? `a ${s.base} base` : []].join(" + ") || "nothing"}`).join(" · "))}</p>` : ""}
     <table><thead><tr><th>Slot</th><th>Item</th><th>Gain</th><th>Source</th><th>Sheet changes</th><th></th></tr></thead><tbody>${rows || "<tr><td colspan='6'>No results yet.</td></tr>"}</tbody></table>`;
     const form = $("upg-filters"), msg = $("upg-msg");
     for (const [id, val] of Object.entries(filters)) $(id).value = val;
@@ -2391,15 +2530,32 @@ async function showUpgrades() {
       msg.classList.add("bad");
     };
     const stale = "Inputs changed. Search again before applying.";
+    const cancel = $("upg-cancel");
+    const stopSearching = () => {
+      serial++;                    // any answer still in flight is now superseded
+      search?.abort();
+      search = null;
+      if (cancel) cancel.hidden = true;
+    };
+    if (cancel) cancel.onclick = () => {
+      stopSearching();
+      msg.classList.remove("bad");
+      msg.textContent = "Search cancelled. Nothing was applied.";
+      document.querySelectorAll("[data-apply]").forEach(btn => btn.disabled = true);
+    };
     form.oninput = () => {
-      serial++;
+      stopSearching();             // changed filters free the server worker too
       if (a) fail(stale);
       else msg.textContent = "Choose filters and search.";
       document.querySelectorAll("[data-apply]").forEach(btn => btn.disabled = true);
     };
     form.onsubmit = async (e) => {
       e.preventDefault();
+      stopSearching(); // drop any in-flight search before claiming the next serial
       const id = ++serial, start = snapshot();
+      const controller = new AbortController();
+      search = controller;
+      if (cancel) cancel.hidden = false;
       msg.classList.remove("bad");
       msg.textContent = "Searching…";
       document.querySelectorAll("[data-apply]").forEach(btn => btn.disabled = true);
@@ -2408,12 +2564,18 @@ async function showUpgrades() {
         if ($("upg-slot").value) q.slots = [$("upg-slot").value];
         if ($("upg-budget").value !== "") q.budget = +$("upg-budget").value;
         if ($("upg-prices").value.trim()) q.prices = JSON.parse($("upg-prices").value);
-        const answer = await post("upgrades", q);
+        const answer = await post("upgrades", q, controller.signal);
+        if (search === controller) search = null;
+        if (cancel) cancel.hidden = true;
         if (!active(id)) return;
         if (answer.error) throw Error(answer.error);
         if (start !== snapshot()) return fail(stale);
         render(answer, start, Object.fromEntries(Array.from(form.elements).filter(el => el.id).map(el => [el.id, el.value])));
-      } catch (err) { if (active(id)) fail(err.message); }
+      } catch (err) {
+        if (search === controller) search = null;
+        if (cancel) cancel.hidden = true;
+        if (active(id)) fail(err.message);
+      }
     };
     document.querySelectorAll("[data-apply]").forEach((btn) => {
       btn.onclick = async () => {
@@ -2470,6 +2632,54 @@ async function showStash() {
   // Broadcast updates must not advance the revision of an already-open editor.
   let draftStash = structuredClone(stashDoc);
   let editorRevision = stashRevision;
+  // A backup is reviewed before it replaces anything. The difference is computed
+  // against what is stored *now*, not against what this editor loaded, because
+  // another tab may have saved in the meantime; the reviewed revision is what the
+  // confirmation is bound to.
+  let pendingRestore = null;
+  const bindingsFor = async (ids) => {
+    if (ids.length === 0) return [];
+    const hits = [];
+    for (const rec of await lib.list()) {
+      const draft = rec.document.draft;
+      const where = [];
+      for (const [slot, eq] of Object.entries(draft.equipment ?? {})) {
+        if (eq?.copyId && ids.includes(eq.copyId)) where.push(`${slotNames[slot] ?? slot}: ${eq.id}`);
+      }
+      for (const [slot, eq] of Object.entries(draft.mercenary?.gear ?? {})) {
+        if (eq?.copyId && ids.includes(eq.copyId)) where.push(`hireling ${slotNames[slot] ?? slot}: ${eq.id}`);
+      }
+      for (const p of draft.charms?.placements ?? []) {
+        if (ids.includes(p.copyId)) where.push(`charm board at ${p.x},${p.y}`);
+      }
+      if (where.length) hits.push({ name: displayName(rec), where });
+    }
+    return hits;
+  };
+  const shown = (v) => (v === undefined ? "none" : JSON.stringify(v));
+  const copyLabel = (c) => `${c.name} (${c.id})${c.base ? ` · ${c.base}` : ""}`;
+  const restoreHtml = () => {
+    if (!pendingRestore) return "";
+    const { diff } = pendingRestore;
+    const lines = [
+      `<li>Copies: ${diff.copyCount.from} → ${diff.copyCount.to}${diff.copyCount.from === diff.copyCount.to ? " — the same total, so read the names below: an equal count can still be a different item" : ""}</li>`,
+      ...diff.removed.map((c) => `<li>Removed: <strong>${esc(copyLabel(c))}</strong>${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</li>`),
+      ...diff.added.map((c) => `<li>Added: <strong>${esc(copyLabel(c))}</strong>${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</li>`),
+      ...diff.changed.map((c) => `<li>Changed: <strong>${esc(copyLabel(c))}</strong> — ${esc(c.fields.map((f) => `${f}: ${shown(c.from[f])} → ${shown(c.to[f])}`).join(", "))}</li>`),
+      ...diff.runes.map((r) => `<li>Loose ${esc(r.rune)}: ${r.from} → ${r.to}</li>`),
+      ...diff.bases.map((b) => `<li>${esc(b.code)} · ${b.sockets} sockets: ${b.from} → ${b.to}</li>`),
+    ];
+    return `<section id="restore-review">
+      <h3>${diff.identical ? "This backup matches the stash you have" : "What this backup would change"}</h3>
+      <p class="hint">Compared against revision ${pendingRestore.revision} of the stored stash. Nothing has been written.</p>
+      <ul>${lines.slice(0, 24).join("")}</ul>
+      ${lines.length > 24 ? `<p class="hint">${lines.length - 24} more change(s) not listed.</p>` : ""}
+      ${pendingRestore.bindings.length
+        ? `<p class="bad">Saved builds that point at a copy this backup removes or changes: ${esc(pendingRestore.bindings.map((b) => `${b.name} (${b.where.join("; ")})`).join(", "))}. They keep their ranks and stay otherwise untouched, but that copy will no longer be theirs to wear.</p>`
+        : `<p class="hint">No saved build points at a copy this backup removes or changes.</p>`}
+      <div class="actions"><button id="restore-cancel">Cancel, keep editing</button><button id="restore-confirm" class="gold">${diff.identical ? "Confirm the identical backup" : "Replace the stash with this backup"}</button></div>
+    </section>`;
+  };
   const gearItems = [];
   const seen = new Set();
   for (const slot of slots) for (const g of cat.gear[slot] ?? []) {
@@ -2483,6 +2693,7 @@ async function showStash() {
     $("content").innerHTML = `
     <p class="hint">One shared stash for this browser origin. Builds in <strong>Shared stash</strong> mode search only these copies and loose stock. A build's private inventory is separate. Installed fillers belong to their copy and never count as loose runes.</p>
     <p id="stash-msg" role="status"></p>
+    ${restoreHtml()}
     <label>Search copies<input id="stash-q" type="search" value="${esc(q)}" placeholder="Name or base"></label>
     <div id="stash-copies">${copies.map((c) => `<div class="library-row"><div><strong>${esc(c.name)}</strong> <small>${charmCatalog && c.kind === "charm" ? esc(charmCopyText(charmCatalog, c)) : esc(c.kind)}${c.base ? " · " + esc(c.base) : ""}${c.fillers?.length ? " · " + esc(c.fillers.map((f) => f ?? "empty").join(", ")) : ""}${c.rolls ? " · rolls " + esc(JSON.stringify(c.rolls)) : ""}</small></div>
       <div class="actions"><button data-edit-copy="${esc(c.id)}">Edit copy</button><button data-remove="${esc(c.id)}">Remove</button></div></div>`).join("") || "<p>No copies match.</p>"}</div>
@@ -2603,20 +2814,56 @@ async function showStash() {
     };
     $("stash-file").onchange = async (e) => {
       const file = e.target.files[0];
+      e.target.value = ""; // the same file has to be selectable again after a cancel
       if (!file) return;
       try {
-        const restored = importStash(await file.text());
-        if (!confirm(`Replace the shared stash with this backup (${restored.copies.length} copies)? Saved builds are unchanged.`)) return;
-        const saved = await persistStash(restored, editorRevision);
-        editorRevision = saved.revision;
-        draftStash = structuredClone(saved);
-        if (d.ownership === "stash" || d.charms) refresh();
+        const incoming = importStash(await file.text());
+        const base = (await syncStash()) ?? stashDoc;
+        const diff = stashDiff(base, incoming);
+        pendingRestore = {
+          incoming,
+          revision: stashRevision,
+          diff,
+          bindings: await bindingsFor([...diff.removed, ...diff.changed.map((c) => c.from)].map((c) => c.id)),
+        };
         render();
-        $("stash-msg").textContent = "Backup restored.";
       } catch (err) {
+        pendingRestore = null;
+        render();
         $("stash-msg").textContent = "Restore failed, stash unchanged: " + err.message;
       }
     };
+    if (pendingRestore) {
+      $("restore-cancel").onclick = () => {
+        pendingRestore = null;
+        render();
+        $("stash-msg").textContent = "Restore cancelled. Nothing was written and your unsaved edits are still here.";
+      };
+      $("restore-confirm").onclick = async () => {
+        $("restore-confirm").disabled = true;
+        try {
+          // Written against the revision this preview was computed from, so a
+          // stash that moved in another tab fails here instead of being replaced.
+          const saved = await persistStash(pendingRestore.incoming, pendingRestore.revision);
+          editorRevision = saved.revision;
+          draftStash = structuredClone(saved);
+          pendingRestore = null;
+          if (d.ownership === "stash" || d.charms) refresh();
+          render();
+          $("stash-msg").textContent = `Backup restored (revision ${saved.revision}). Saved builds were not rewritten.`;
+        } catch (err) {
+          pendingRestore = null;
+          await syncStash().catch(() => {});
+          draftStash = structuredClone(stashDoc);
+          editorRevision = stashRevision;
+          render();
+          $("stash-msg").textContent = "Restore failed, stash unchanged: " + err.message
+            + (err instanceof ConflictError
+              ? " The stored stash is not the one this preview compared against, so choose the backup again for fresh differences."
+              : "");
+        }
+      };
+    }
     $("stash-save").onclick = async () => {
       try {
         editorRevision = (await persistStash(draftStash, editorRevision)).revision;

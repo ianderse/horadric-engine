@@ -105,11 +105,29 @@ export interface Result {
   crit: number; statPoints: { strength: number; dexterity: number; spare: number; short: number };
   sheet: Record<string, number>;
 }
+/** One modelled step of the per-element resistance chain, in engine order.
+ *  `supported: false` marks a step the engine skips or cannot model; it is
+ *  reported, never silently dropped. `from`/`to` are resistances, `amount`
+ *  is the reduction applied (or the crit multiplier for `crit`). */
+export type TraceStepKind = "base" | "override" | "sunder" | "curse" | "pierce" | "immunity" | "crit" | "expected" | "unsupported";
+export interface TraceStep {
+  kind: TraceStepKind; supported: boolean;
+  reason?: string; source?: string;
+  from?: number; to?: number; amount?: number;
+}
 /** Final-evaluation explanation only; never used by search scoring. */
 export interface TraceElement {
   min: number; max: number; average: number;
   resBefore: number; resAfter: number; pierce: number; critFactor: number;
   expected: number; immune?: boolean;
+  /** Engine-ordered explanation of the resistance/damage chain. */
+  steps: TraceStep[];
+  /** Curse (Conviction) reduction applied to this element; 0 unless fire/cold/ltng. */
+  aura: number;
+  /** Whether sunder was active when this element was evaluated. */
+  sundered: boolean;
+  /** The `supported: false` steps in `steps`, flattened for callers. */
+  unsupported: { step: string; reason: string }[];
 }
 export interface DamageTrace {
   skillLevel: number; crit: number;
@@ -310,19 +328,33 @@ export class Sim {
       let res = b.enemyRes[e] ?? 0;
       const resBefore = res;
       const aura = e === "fire" || e === "cold" || e === "ltng" ? curse : 0;
+      // Trace-only recording of the steps below; the arithmetic is unchanged.
+      const steps: TraceStep[] = [];
+      const push = (st: TraceStep) => { if (trace) steps.push(st); };
+      push({ kind: "base", supported: true, to: resBefore });
       if (res >= 100) {
-        if (!b.sundered) res = Math.max(res - aura / 5, 0); else res = 95;
+        if (!b.sundered) {
+          if (aura > 0) { const after = Math.max(res - aura / 5, 0); push({ kind: "curse", supported: true, from: res, to: after, amount: aura / 5 }); res = after; }
+        } else { push({ kind: "sunder", supported: true, from: res, to: 95 }); res = 95; }
         if (res >= 100) { // immune: gear pierce does nothing
-          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce: 0, critFactor: 1, expected: 0, immune: true };
+          push({ kind: "immunity", supported: true, from: resBefore, to: res });
+          push({ kind: "pierce", supported: false, reason: "Immunity blocks gear pierce" });
+          push({ kind: "expected", supported: true, to: 0 });
+          if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce: 0, critFactor: 1, expected: 0, immune: true, steps, aura, sundered: b.sundered, unsupported: steps.filter((st) => !st.supported).map((st) => ({ step: st.kind, reason: st.reason ?? "" })) };
           continue;
         }
       }
       // Ravens carry their own pierce from the skill row, not the druid's gear.
       const pierce = flock ? (e === "phys" ? flock.pierce : 0) : get(PIERCE[e]);
+      const preReduction = res;
       res = Math.max(-100, res - aura - pierce);
+      if (aura > 0) push({ kind: "curse", supported: true, from: preReduction, to: preReduction - aura, amount: aura });
+      if (pierce !== 0) push({ kind: "pierce", supported: true, from: aura > 0 ? preReduction - aura : preReduction, to: res, amount: pierce });
       const critFactor = e === "phys" ? 1 + crit : 1;
+      if (critFactor !== 1) push({ kind: "crit", supported: true, amount: critFactor });
       const expected = ((r[0] + r[1]) / 2) * (1 - res / 100) * critFactor;
-      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce, critFactor, expected };
+      push({ kind: "expected", supported: true, to: expected });
+      if (trace) trace.elements[e] = { min: r[0], max: r[1], average: (r[0] + r[1]) / 2, resBefore, resAfter: res, pierce, critFactor, expected, steps, aura, sundered: b.sundered, unsupported: steps.filter((st) => !st.supported).map((st) => ({ step: st.kind, reason: st.reason ?? "" })) };
       damage += expected;
     }
 

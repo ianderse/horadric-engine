@@ -260,7 +260,101 @@ ran; every subsequent full run was 18/18, including two consecutive ones after
 the last edit. Not fixed here because the cause is not visible in the code and
 the failure did not reproduce on demand.
 
-### 4. complete-planner-controls — not started
+### 4. complete-planner-controls — implemented and verified
+
+Restore review (1.1): `stashDiff(before, after)` (`web/stash.js`, typed in
+`web/stash.d.ts`) compares runes, gems, base codes, runewords, charms and uniques
+by identity and count, so two one-socket bases swapping places reads as a removal
+and an addition instead of "no change", and it reports which installed copies and
+which saved builds touch a changed resource (named by slot). `showStash` no longer
+restores on selection: it re-reads the stored stash, shows the difference under
+`#restore-review` with Cancel/Confirm, and binds confirmation to the revision that
+was actually reviewed. Observed in the browser: cancelling left runes, gems and
+build gear unchanged; a backup with an illegal roll was rejected on confirm *as an
+engine rejection*, not misreported as "the stash changed elsewhere"; an identical
+backup was confirmable and inert ("This backup matches the stash you have"); a
+second tab saving in the meantime forced a fresh comparison instead of writing.
+Node: `test/stash.test.ts` is 16 tests, four new, including the
+malformed-final-entry refusal and the identity-versus-count separation.
+
+Cancellation and both sides of a swap (1.2, 1.3): each search owns an
+`AbortController`; Cancel and filter changes abort, retire the serial and clear the
+list, and `/upgrades` terminates its worker after answering (`src/planner.ts`) so
+capacity comes straight back. Cancellation was verified against a response held
+open by a page-side `fetch` wrapper — a deliberate lie about arrival order, which
+is the only way to prove a superseded answer cannot be applied: the held answer was
+released after Cancel and never appeared, an immediate re-search with a different
+filter won, and only the newer row was applicable. Recommendations now carry
+`replaceExact`, `replaceName`, `fillers`, `framesBefore`, and runes from the word's
+own recipe when bought; the route enriches each row with `setChanges` computed
+against the planner's own loaded tables. Each row expands to "Wearing now / Would
+wear / Set bonuses / Score at objective / Timing / price": observed on the 100 FCR
+Magefist swap, naming the lost `Iratha's Finery (2 pieces)` bonus and `Timing 9 → 8
+frames per cast (12.5% faster at equal damage)`. After applying it, the stored ranks
+were identical, the draft's own allocation was untouched (`spareStats` still
+vitality, no allocation field added, `keep` still empty) and the two points the set
+gloves had been holding back were released in front of the player in the budget
+readout (`2 reserved` → `— reserved`) instead of quietly. A new top-level
+`shortages` list is derived from `Stock.craftShortage` *after* other slots and the
+hireling have reserved their share, so it answers "what would this craft still
+need" rather than "does the recipe exist"; the node test cross-checks its
+arithmetic against the recipe and asserts the no-deficit case, and the browser
+shows the shortfall for an unowned craft that asks before changing ownership.
+
+Encounter controls (2.1, 2.2): `resolveMonster()` and
+`Optimizer#duplicateMonsterNames()` (`src/optimize.ts`) plus `resistanceBreakdown()`
+(`src/service.ts`) are exposed as `/target-resolve` and `/resistance-trace` over a
+shared `engineRequest()` helper. The Target dialog's `#t-diagnose` keeps the
+reference a build arrived with and refuses to score a guess: `"Skeleton" matches 3
+monsters … Choose which one you meant`, one button per distinct id, the Options
+field still holding the original text, `#damage` still `—`, and picking a row
+making the build calculable; `no_such_monster_id` is named as absent with no fake
+repair offered. A resolvable reference prints its per-difficulty base resistances.
+Point deficits are handled before any request: `refresh()` compares spent ranks
+against the difficulty's pool, withdraws the previous result and prints the deficit
+— Hell 100/101 became "Normal … provides 93 skill points, but 100 are spent: 7 too
+many", the stored ranks stayed identical, and Undo restored the calculation. The
+sheet's `#trace-detail` lays out each element's chain (start, override, sunder,
+expected, unmodelled sources) reconciled against the table total, and drops it when
+a changed override makes the trace stop being true, returning after Undo.
+
+Speed controls (3.1, 3.2): every timing row has its own Remove button; saving
+revalidates, names the offending row and leaves the stored profile in force
+(observed with the zero-threshold row deleted, then with the terminal row deleted so
+the removed tier stops being offered). `tierAt` moved to `web/compare.js` and is
+imported by the sheet so a comparison cannot disagree with the panel, and
+`buildComparison` adds cast and recovery tier threshold/frame rows — verified
+against two builds differing only by 63 % FHR: `Recovery frames 8 → 5`,
+`FHR tier threshold (%) 0 → 63`, `Expected DPS` identical. The built-in estimate
+(which labels itself "D2R Sorceress estimate, unverified in Reimagined") previews
+104 % as 9 frames and 105 % as 8 with `12.5% more at equal damage`, says
+"(last tier)" past the end of the table, saves nothing and enters no undo entry. For
+stability the rank `+`/`−` buttons are clicked five times each at coordinates
+captured once, in hit and DPS scoring, at 1440 × 900 and 390 × 844, with the button
+rectangles and `window.scrollY` required to be unchanged after every settled click
+and the damage string required to have changed width during the run — the layout
+needed no change, it passed as written.
+
+One pre-existing flake was fixed: `stale shared stash editor cannot overwrite
+another tab's saved resources` timed out on its 5 s save-message waits because
+top-level `test()` calls in one file run concurrently under `node:test` and the
+suite is larger now. Only the two waits were raised to 20 s, with a comment; no
+assertion was weakened.
+
+Verification at `f47a440`: `npm run build` ok — `dist/cli.mjs` and `dist/server.mjs`
+are rebuilt because the engine changes are reachable from `src/server.ts`
+(`src/planner.ts` itself is not bundled); `npm run typecheck` 0 errors;
+`node --experimental-strip-types --test test/*.test.ts` 186 passed (was 169);
+`npm run test:browser` 29 passed (1440 × 900 and 390 × 844, was 18);
+`openspec validate --all --strict` 23 passed; `git diff --check` clean.
+
+Open gaps: the residuals at the end of
+`openspec/changes/complete-planner-controls/tasks.md` — most notably that the
+upgrade search's shortage list is not tested against a rune that exists in stock but
+is consumed by a higher-scoring slot (that accounting is proven at the shared
+inventory layer instead), that a row forecasts set and timing changes but not the
+requirement reservation its item causes, and that Reimagined timing tables remain
+unverified, so no score here depends on one.
 
 ## Independent review and first repair pass
 

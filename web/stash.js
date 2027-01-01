@@ -159,6 +159,56 @@ export function setBaseCount(stash, code, sockets, count) {
   return { ...v, bases };
 }
 
+/** Stable JSON for the copy-shaped values this module accepts: two documents
+ *  that mean the same thing must produce the same string whatever order their
+ *  roll or mod keys happened to arrive in. */
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonical(value[k])]));
+  }
+  return value;
+}
+const content = JSON.stringify;
+
+/** Difference between two stash documents, both validated first, by copy id and
+ *  resource key. `revision` and `updatedAt` are bookkeeping, not content, so a
+ *  backup that differs only in those is reported identical: confirming it again
+ *  changes nothing. */
+export function stashDiff(before, after) {
+  const a = validateStash(before), b = validateStash(after);
+  const byId = new Map(a.copies.map((c) => [c.id, c]));
+  const added = [], changed = [];
+  for (const copy of b.copies) {
+    const previous = byId.get(copy.id);
+    if (!previous) { added.push(copy); continue; }
+    const fields = [...new Set([...Object.keys(previous), ...Object.keys(copy)])]
+      .filter((k) => k !== "id")
+      .filter((k) => content(canonical(previous[k])) !== content(canonical(copy[k])))
+      .sort();
+    if (fields.length) changed.push({ id: copy.id, name: copy.name, from: previous, to: copy, fields });
+  }
+  const nextIds = new Set(b.copies.map((c) => c.id));
+  const removed = a.copies.filter((c) => !nextIds.has(c.id));
+  const runes = [...new Set([...Object.keys(a.runes), ...Object.keys(b.runes)])].sort()
+    .map((rune) => ({ rune, from: a.runes[rune] ?? 0, to: b.runes[rune] ?? 0, delta: (b.runes[rune] ?? 0) - (a.runes[rune] ?? 0) }))
+    .filter((r) => r.delta !== 0);
+  const baseKey = (x) => `${x.code}|${x.sockets}`;
+  const baseFrom = new Map(a.bases.map((x) => [baseKey(x), x]));
+  const baseTo = new Map(b.bases.map((x) => [baseKey(x), x]));
+  const bases = [...new Set([...baseFrom.keys(), ...baseTo.keys()])].sort()
+    .map((k) => {
+      const from = baseFrom.get(k)?.count ?? 0, to = baseTo.get(k)?.count ?? 0;
+      return { code: baseFrom.get(k)?.code ?? baseTo.get(k).code, sockets: baseFrom.get(k)?.sockets ?? baseTo.get(k).sockets, from, to, delta: to - from };
+    })
+    .filter((x) => x.delta !== 0);
+  return {
+    identical: added.length === 0 && removed.length === 0 && changed.length === 0 && runes.length === 0 && bases.length === 0,
+    copyCount: { from: a.copies.length, to: b.copies.length },
+    added, removed, changed, runes, bases,
+  };
+}
+
 /** Project a stash onto the engine's Inventory shape. Installed fillers are
  *  not loose stock; only the counted `runes`/`bases` entries appear. */
 export function inventoryFromStash(stash) {

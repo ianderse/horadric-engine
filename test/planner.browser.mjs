@@ -159,10 +159,12 @@ test("stale shared stash editor cannot overwrite another tab's saved resources",
   await b.click("#stash");
   await a.fill('[data-rune="r09"]', "2");
   await a.click("#stash-save");
-  await a.locator("#stash-msg").filter({ hasText: /Saved/ }).waitFor();
+  // Top-level tests in one file share the process, so the tab that must lose the
+  // race still gets a fair budget: the assertion is the conflict, not the clock.
+  await a.locator("#stash-msg").filter({ hasText: /Saved/ }).waitFor({ timeout: 20000 });
   await b.fill('[data-rune="r12"]', "2");
   await b.click("#stash-save");
-  await b.locator("#stash-msg").filter({ hasText: /Save failed/ }).waitFor();
+  await b.locator("#stash-msg").filter({ hasText: /Save failed/ }).waitFor({ timeout: 20000 });
   await b.reload();
   await b.click("#stash");
   assert.equal(await b.inputValue('[data-rune="r09"]'), "2");
@@ -308,7 +310,7 @@ test("owned DPS upgrade UI searches, prices, applies and reloads exact equipment
   await p.selectOption("#upg-slot", "gloves");
   await p.fill("#upg-prices", '{"Magefist":5}');
   await p.fill("#upg-budget", "5");
-  await p.locator("#upg-filters button").click();
+  await p.locator("#upg-search").click();
   await p.locator("tr").filter({ hasText: "Magefist" }).waitFor({ state: "visible", timeout: 30000 });
   const row = p.locator("tr").filter({ hasText: "Magefist" });
   assert.match(await row.innerText(), /owned.*5/i);
@@ -999,4 +1001,473 @@ test("a received copy stays inert text, drops a superseded preview and survives 
   // The injected IndexedDB failures are thrown inside the transaction's own
   // event handler, so the page reports them once each; nothing else may throw.
   assert.ok(errors.every((e) => e.includes("simulated storage failure")), `unexpected page errors: ${JSON.stringify(errors)}`);
+});
+
+// A restore is the one action that can silently discard rolled copies, so it
+// has to say which identities it replaces, name the builds that point at them,
+// fail rather than guess when another tab moved, and be recognisably a no-op
+// when the backup is already what you have.
+test("a stash backup is reviewed by identity and revision before it replaces anything", async t => {
+  const p = await session(t);
+  await install(p, {
+    ownership: "stash",
+    equipment: {
+      weapon: { id: "runeword:Lore", base: "cap", copyId: "lore-1" },
+      ring1: { id: "unique:Ring of Engagement", base: "rin", copyId: "ring-1" },
+    },
+  });
+  const doc = (copies, runes = { Ort: 1 }) => ({
+    format: "horadric-stash", version: 1, revision: 1, updatedAt: Date.now(),
+    copies, runes, bases: [{ code: "crs", sockets: 4, count: 1 }],
+  });
+  const ring = (id, hp) => ({ id, kind: "item", name: "Ring of Engagement", base: "rin", rolls: { "2:hp": hp } });
+  const lore = [{ id: "lore-1", kind: "runeword", name: "Lore", base: "cap" }];
+  const seed = doc([ring("ring-1", 10), ...lore]);
+  const swapped = doc([ring("ring-3", 18), ...lore]);
+  // A roll outside what the local tables can roll is refused on the way in.
+  const illegal = doc([ring("ring-1", 33), ...lore]);
+  const stashState = () => p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const s = await new Library(indexedDBBackend()).loadStash();
+    const active = await new Library(indexedDBBackend()).loadActive();
+    return {
+      revision: s?.revision ?? 0,
+      copies: (s?.copies ?? []).map((c) => [c.id, c.rolls?.["2:hp"] ?? null]),
+      ranks: active?.document?.draft?.ranks ?? null,
+    };
+  });
+  await p.click("#stash");
+  await p.locator("#stash-copies").waitFor();
+
+  await p.setInputFiles("#stash-file", { name: "seed.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(seed)) });
+  let review = await p.textContent("#restore-review");
+  assert.match(review, /Copies: 0 → 2/);
+  assert.match(review, /Added: Ring of Engagement \(ring-1\) · rin/);
+  assert.match(review, /Added: Lore \(lore-1\) · cap/);
+  assert.match(review, /No saved build points at a copy/);
+  await p.click("#restore-confirm");
+  await p.locator("#stash-msg").filter({ hasText: /Backup restored \(revision \d+\)/ }).waitFor();
+  assert.equal((await stashState()).copies.length, 2);
+  const revisionAfterSeed = (await stashState()).revision;
+
+  // Same total, different copy: the count cannot tell this story, the names can.
+  await p.setInputFiles("#stash-file", { name: "swap.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(swapped)) });
+  review = await p.textContent("#restore-review");
+  assert.match(review, /Copies: 2 → 2 — the same total/);
+  assert.match(review, /Removed: Ring of Engagement \(ring-1\) · rin · rolls \{"2:hp":10\}/);
+  assert.match(review, /Added: Ring of Engagement \(ring-3\) · rin · rolls \{"2:hp":18\}/);
+  assert.match(review, /Saved builds that point at a copy[\s\S]*Fixture[\s\S]*Left ring: unique:Ring of Engagement/);
+  await p.click("#restore-cancel");
+  await p.locator("#restore-review").waitFor({ state: "detached" });
+  assert.match(await p.textContent("#stash-msg"), /Restore cancelled\. Nothing was written/);
+  assert.deepEqual((await stashState()).copies, [["ring-1", 10], ["lore-1", null]], "cancelling left the rolled copy alone");
+
+  await p.setInputFiles("#stash-file", { name: "swap.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(swapped)) });
+  // An out-of-range roll is refused on the way in, without replacing anything.
+  await p.setInputFiles("#stash-file", { name: "illegal.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(illegal)) });
+  await p.locator("#restore-review").waitFor();
+  await p.click("#restore-confirm");
+  await p.locator("#stash-msg").filter({ hasText: /Restore failed, stash unchanged/ }).waitFor();
+  assert.match(await p.textContent("#stash-msg"), /Roll override "2:hp" must be between 10 and 20/);
+  assert.ok(!(await p.textContent("#stash-msg")).includes("not the one this preview compared against"),
+    "a rejected backup is not reported as a revision conflict");
+  await p.setInputFiles("#stash-file", { name: "swap.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(swapped)) });
+  await p.click("#restore-confirm");
+  await p.locator("#stash-msg").filter({ hasText: /Saved builds were not rewritten/ }).waitFor();
+  const afterSwap = await stashState();
+  assert.deepEqual(afterSwap.copies, [["ring-3", 18], ["lore-1", null]], "the reviewed identities are what landed, in the backup's own order");
+  assert.notEqual(afterSwap.revision, revisionAfterSeed);
+
+  // Confirming an identical backup twice must be identifiable and inert.
+  const ranksBefore = afterSwap.ranks;
+  await p.setInputFiles("#stash-file", { name: "swap.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(swapped)) });
+  review = await p.textContent("#restore-review");
+  assert.match(review, /This backup matches the stash you have/);
+  assert.match(review, /Confirm the identical backup/);
+  await p.click("#restore-confirm");
+  await p.locator("#stash-msg").filter({ hasText: /Backup restored \(revision \d+\)/ }).waitFor();
+  const repeated = await stashState();
+  assert.deepEqual(repeated.copies, afterSwap.copies, "a repeated restore keeps every copy id and quantity");
+  assert.deepEqual(repeated.ranks, ranksBefore, "and rewrites no saved build");
+
+  // A stash that moved in another tab invalidates the preview it was compared
+  // against: the confirmation fails and a fresh comparison is demanded.
+  await p.setInputFiles("#stash-file", { name: "seed.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(seed)) });
+  const reviewedRevision = (await p.textContent("#restore-review")).match(/revision (\d+)/)[1];
+  const other = await p.context().newPage();
+  await other.goto(url);
+  // This profile's active build is the fixture, not the starter, so readiness is
+  // "the planner recalculated", not a particular damage number.
+  await other.locator("#columns:not([inert])").waitFor({ timeout: 20000 });
+  await other.click("#stash");
+  await other.locator("#stash-copies").waitFor();
+  await other.fill('[data-rune="r09"]', "4");
+  await other.click("#stash-save");
+  await other.locator("#stash-msg").filter({ hasText: /Saved \(revision/ }).waitFor();
+  await p.click("#restore-confirm");
+  await p.locator("#stash-msg").filter({ hasText: /Restore failed, stash unchanged/ }).waitFor();
+  assert.match(await p.textContent("#stash-msg"), /choose the backup again for fresh differences/);
+  await p.locator("#restore-review").waitFor({ state: "detached" });
+  assert.equal((await p.textContent("#restore-review").catch(() => "")), "");
+  assert.equal((await stashState()).revision, Number(reviewedRevision) + 1, "the other tab's save survived untouched");
+});
+
+const ranksOf = (p) => p.evaluate(async () => {
+  const { Library, indexedDBBackend } = await import("/library.js");
+  return (await new Library(indexedDBBackend()).loadActive())?.document?.draft?.ranks ?? null;
+});
+
+// A row that only says "+7.6%" hides the two things a player would regret after
+// Apply: the set bonus that goes away and the timing tier that changes.
+test("an upgrade row discloses both items, the set bonus it loses and the tier it crosses", async t => {
+  const p = await session(t);
+  await install(p, {
+    objective: "dps", keep: {},
+    ranks: { "Fire Ball": 12, "Fire Bolt": 6 },
+    extraStats: { item_fastercastrate: 100 },
+    timing: { stat: "fcr", source: "test tiers", breakpoints: [{ minimum: 0, frames: 9 }, { minimum: 105, frames: 8 }] },
+    equipment: { gloves: { id: "set:Iratha's Cuff", base: "tgl" }, amulet: { id: "set:Iratha's Collar", base: "amu" } },
+  });
+  await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+  const ranksBefore = await ranksOf(p);
+  // The profile's 100 sits one point under the 105 tier; Magefist adds 20 more.
+  await p.waitForFunction(() => /Current 100% → 9 frames/.test(document.querySelector("#stats")?.textContent ?? ""), null, { timeout: 20000 });
+  await p.click("#upgrades");
+  await p.selectOption("#upg-slot", "gloves");
+  await p.fill("#upg-prices", '{"Magefist":5}');
+  await p.fill("#upg-budget", "5");
+  await p.locator("#upg-search").click();
+  const row = p.locator("tr").filter({ hasText: "Magefist" });
+  await row.waitFor({ timeout: 40000 });
+  assert.ok(await p.locator("#upg-cancel").isHidden(), "a finished search hides its cancel control");
+  await row.locator("details summary").click();
+  const text = await row.innerText();
+  assert.match(text, /Wearing now: Iratha's Cuff · tgl/, "the item being replaced is named with its base");
+  assert.match(text, /Would wear: Magefist · tgl/, "the proposed item is named, not just its id");
+  assert.match(text, /Lost [^\n]*Iratha's Finery \(2 pieces\)/, "the 2-piece bonus this swap breaks is named");
+  assert.match(text, /Timing 9 → 8 frames per cast/, "and so is the tier it crosses");
+  assert.match(text, /Score \d[\d,.]* → \d[\d,.]* at objective dps/, "both scores are shown");
+  assert.match(text, /costs 5/, "with the price the player typed");
+  const budgetBefore = await p.textContent("#budget");
+  const spentBefore = await p.textContent("#spent");
+  await row.locator("[data-apply]").click();
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.match(await p.getAttribute('[data-slot="gloves"]', "aria-label"), /Magefist/);
+  assert.deepEqual(await ranksOf(p), ranksBefore, "an accepted swap rewrites no skill rank");
+  // The draft's own allocations are untouched; only the consequences for wearing
+  // the new item move, and they move where the player can see them.
+  assert.notEqual(await p.textContent("#budget"), budgetBefore, "the reserved-point readout reports the swap's consequence");
+  assert.match(budgetBefore, /2 reserved/, "the set gloves were holding two points back");
+  assert.match(await p.textContent("#budget"), /— reserved/, "Magefist asks for nothing, and the sheet says so");
+  assert.equal(await p.textContent("#spent"), spentBefore, "no skill point is spent");
+  const allocations = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    const draft = (await lib.loadActive())?.document?.draft;
+    return { spareStats: draft.spareStats, stats: draft.stats, keep: draft.keep };
+  });
+  assert.deepEqual(allocations, { spareStats: "vitality", stats: undefined, keep: {} },
+    "the hard point allocation in the draft is exactly what it was");
+  await p.waitForFunction(() => /Current 120% → 8 frames/.test(document.querySelector("#stats")?.textContent ?? ""), null, { timeout: 20000 });
+});
+
+// The search can take a minute; stopping it has to be immediate, and an answer
+// that arrives afterwards must be unable to touch the build. The response is held
+// inside the page, so its arrival is a fact the test controls rather than a race.
+test("a cancelled upgrade search cannot apply, and gives its capacity back", async t => {
+  const p = await session(t);
+  await install(p, { objective: "dps", keep: {}, extraStats: { item_fastercastrate: 100 } });
+  await p.addInitScript(() => {
+    const real = window.fetch.bind(window);
+    window.__holdNext = false;
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith("/upgrades") || !window.__holdNext) return real(input, init);
+      window.__holdNext = false;
+      return new Promise((resolve) => { window.__release = resolve; }).then(() => real(input, init));
+    };
+  });
+  await p.reload();
+  await p.locator("#columns:not([inert])").waitFor({ timeout: 20000 });
+  await p.click("#upgrades");
+  await p.selectOption("#upg-slot", "gloves");
+  await p.click("#upg-search");
+  await p.locator("tr").filter({ hasText: "Magefist" }).first().waitFor({ timeout: 40000 });
+  assert.ok(await p.locator("[data-apply]").first().isEnabled(), "a finished result is applicable");
+  const rows = await p.locator("[data-apply]").count();
+
+  await p.evaluate(() => { window.__holdNext = true; });
+  await p.click("#upg-search");
+  await p.locator("#upg-msg").filter({ hasText: "Searching…" }).waitFor();
+  await p.locator("#upg-cancel").waitFor();
+  assert.equal(await p.locator("[data-apply]:not([disabled])").count(), 0, "the old rows stop being applicable");
+  await p.click("#upg-cancel");
+  await p.locator("#upg-msg").filter({ hasText: /Search cancelled\. Nothing was applied/ }).waitFor();
+  assert.match(await p.textContent("#savestate"), /Saved/, "no build edit was recorded");
+  assert.ok(await p.locator("#undo").isDisabled(), "and nothing entered the undo history");
+
+  await p.evaluate(() => window.__release()); // the superseded answer lands now
+  await p.waitForFunction(() => !document.querySelector("#upg-msg")?.textContent?.includes("Searching"), null, { timeout: 20000 });
+  assert.match(await p.textContent("#upg-msg"), /Search cancelled/, "it did not speak over the cancellation");
+  assert.equal(await p.locator("[data-apply]:not([disabled])").count(), 0, "nor made the old rows applicable again");
+  assert.equal(await p.locator("[data-apply]").count(), rows, "and it rendered no rows of its own");
+
+  // The aborted search handed its capacity back: a retry runs and is applicable.
+  await p.click("#upg-search");
+  // Wait for the retry's own rows, not the still-visible superseded ones.
+  await p.waitForFunction(() => [...document.querySelectorAll("[data-apply]")].some((b) => !b.disabled), null, { timeout: 40000 });
+  assert.ok(!/Search busy/.test(await p.textContent("#upg-msg")), "a retry gets results, not a busy answer");
+});
+
+// Buying is a different promise from wearing: the row has to say what a craft of
+// the same word would still need, and switching ownership must be a choice.
+test("a catalog swap states the craft shortfall and asks before changing ownership", async t => {
+  const p = await session(t);
+  await install(p, { objective: "dps", keep: {}, ownership: "stash" });
+  await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+  await p.click("#upgrades");
+  await p.selectOption("#upg-slot", "helm");
+  await p.click("#upg-search");
+  const row = p.locator("tr").filter({ has: p.locator("[data-apply]") }).first();
+  await row.waitFor({ timeout: 60000 });
+  const note = await p.textContent("#content");
+  assert.match(note, /Crafts this search could not run[\s\S]*?\d+× [A-Za-z ]+Rune/, "the shortfall names runes and counts");
+  assert.match(note, /with \d+ sockets/, "and the socketed base a craft would need");
+
+  await row.locator("details summary").click();
+  assert.match(await row.innerText(), /Would wear: [^·]+ · \w{3}/, "the proposed exact item is named");
+  const before = await p.getAttribute('[data-slot="helm"]', "aria-label");
+  let asked = "";
+  const questioned = p.waitForEvent("dialog").then(async (dialog) => { asked = dialog.message(); await dialog.dismiss(); });
+  await row.locator("[data-apply]").click();
+  await questioned;
+  assert.match(asked, /Unrestricted ownership/, "buying requires an explicit ownership change");
+  assert.equal(await p.getAttribute('[data-slot="helm"]', "aria-label"), before, "declining it applies nothing");
+  assert.match(await p.textContent("#savestate"), /Saved/);
+});
+
+// The sheet's totals are a summary; the chain is the argument behind them. Every
+// step the engine took has to appear in the order it took it, and every step it
+// could not take has to appear too.
+test("the sheet lays out each element's resistance chain and drops it when it stops being true", async t => {
+  const p = await session(t);
+  await install(p, { keep: {}, target: { kind: "average", enemyResist: { fire: 100 }, sundered: true } });
+  await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+  await p.click("#trace-detail > summary");
+  await p.locator("#trace-out h4").first().waitFor({ timeout: 20000 });
+  const chain = await p.textContent("#trace-out");
+  assert.match(chain, /Average enemy · normal · sundered/, "the chain says which encounter it describes");
+  assert.match(chain, /Fire[^]*Start 10/, "the difficulty base is named");
+  assert.match(chain, /Override 10 → 100/, "then the override the player typed");
+  assert.match(chain, /Sunder 100 → 95/, "then sunder taking the immunity down to 95");
+  assert.match(chain, /Fire[^]*expected [\d,.]+ per hit/, "and the component damage that results");
+  assert.match(chain, /Not modeled: No pois damage component/, "an element with no component says so");
+  const sheetTotal = (await p.textContent("#stats")).match(/Reconciles to ([\d,.]+)/)[1];
+  assert.match(chain, new RegExp(`chains reconcile to ${sheetTotal.replace(/[.,]/g, (c) => "\\" + c)} per hit`),
+    "the chains reconcile to the same total the table shows");
+
+  // Remove the sunder and the fire component is immune: the planner states that
+  // instead of scoring it, and must not keep the old chain on screen.
+  await p.click("#target");
+  await p.locator("#t-sundered").setChecked(false);
+  await p.locator("#target-form button.gold").click();
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.waitForFunction(() => /no direct damage/i.test(document.querySelector("#status")?.textContent ?? ""), null, { timeout: 20000 });
+  assert.equal(await p.locator("#trace-detail").count(), 0, "no chain is offered for a build with nothing to trace");
+  assert.match(await p.textContent("#status"), /no direct damage/i, "the immunity is stated where the planner reports problems");
+
+  // Undo brings the traceable state, and a fresh chain, back.
+  await p.click("#undo");
+  await p.locator("#trace-detail").waitFor({ timeout: 20000 });
+  await p.click("#trace-detail > summary");
+  await p.locator("#trace-out h4").first().waitFor({ timeout: 20000 });
+  assert.match(await p.textContent("#trace-out"), /Sunder 100 → 95/);
+});
+
+// The summary line changes width as damage grows — "69.7" then "100.6" — and a
+// re-render that reflows it moves the button under the player's thumb. Five up,
+// five down, same screen point every time, at both widths and both scorings.
+test("rank steppers stay exactly where they are while damage crosses a width boundary", async t => {
+  for (const mobile of [false, true]) {
+    const p = await session(t, mobile);
+    if (!mobile) await p.setViewportSize({ width: 1440, height: 900 });
+    await p.evaluate(() => window.scrollTo(0, 140));
+    for (const objective of ["hit", "dps"]) {
+      if (objective === "dps") {
+        await p.selectOption("#objective", "dps");
+        await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+      }
+      const plus = p.locator('button[data-step="1"][data-field="rank"]');
+      const minus = p.locator('button[data-step="-1"][data-field="rank"]');
+      await plus.scrollIntoViewIfNeeded();
+      const upRect = await plus.boundingBox();
+      const downRect = await minus.boundingBox();
+      await p.fill("#rank", "8");
+      await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor({ timeout: 20000 });
+      const scroll = await p.evaluate(() => window.scrollY);
+      const upAt = [upRect.x + upRect.width / 2, upRect.y + upRect.height / 2];
+      const downAt = [downRect.x + downRect.width / 2, downRect.y + downRect.height / 2];
+      const shown = [];
+      // Each click has to survive the whole round trip: rank changes, the autosave
+      // settles, and only then is the sheet's final layout comparable.
+      const settled = (rank) => p.waitForFunction(
+        (want) => document.querySelector("#rank")?.value === String(want)
+          && document.querySelector("#savestate")?.textContent?.trim() === "Saved",
+        rank, { timeout: 20000 },
+      );
+      for (let step = 9; step <= 13; step++) {
+        await p.mouse.click(...upAt);
+        await settled(step);
+        shown.push((await p.textContent("#damage")).trim());
+        assert.deepEqual(await plus.boundingBox(), upRect, `+ stayed put at ${step} (${objective}, ${mobile ? "phone" : "desktop"})`);
+        assert.deepEqual(await minus.boundingBox(), downRect, `− stayed put at ${step} (${objective})`);
+        assert.equal(await p.evaluate(() => window.scrollY), scroll, "and the page did not shift under the controls");
+      }
+      for (let step = 12; step >= 8; step--) {
+        await p.mouse.click(...downAt);
+        await settled(step);
+        shown.push((await p.textContent("#damage")).trim());
+        assert.deepEqual(await plus.boundingBox(), upRect, `+ stayed put coming back to ${step} (${objective})`);
+      }
+      assert.equal(await p.inputValue("#rank"), "8", "five up and five down lands where it started");
+      assert.ok(new Set(shown.map((s) => s.length)).size > 1,
+        `the readout really changed width during the run: ${shown.join(" · ")}`);
+    }
+  }
+});
+
+// A what-if preview is allowed to lie about nothing: it must say which tier the
+// built-in estimate puts a value in, how much that is worth at equal damage, and
+// when there is nowhere further to go — without touching the build.
+test("the built-in estimate previews 104 then 105 FCR as nine then eight frames, worth 12.5%", async t => {
+  const p = await session(t);
+  // Frame counts belong to the DPS scoring, so the preview appears there.
+  await p.selectOption("#objective", "dps");
+  await p.locator("#whatif-fcr").waitFor({ timeout: 20000 });
+  const undoBefore = await p.locator("#undo").isDisabled();
+  await p.fill("#whatif-fcr", "104");
+  assert.match(await p.textContent("#whatif-fcr-out"), /^104% → 9 frames · next 105%/);
+  await p.fill("#whatif-fcr", "105");
+  const crossed = await p.textContent("#whatif-fcr-out");
+  assert.match(crossed, /^105% → 8 frames/, "the tier change itself");
+  assert.match(crossed, /12\.5% more at equal damage/, "and what it is worth, stated as equal-damage");
+  assert.match(await p.textContent("#stats"), /unverified/i, "the estimate's own provenance stays on screen");
+  await p.fill("#whatif-fcr", "999");
+  assert.match(await p.textContent("#whatif-fcr-out"), /→ 7 frames \(last tier\)/, "and the terminal tier says so");
+  assert.match(await p.textContent("#savestate"), /Saved/, "nothing was saved by previewing");
+  assert.equal(await p.locator("#undo").isDisabled(), undoBefore, "and nothing entered the undo history");
+});
+
+// A threshold the player no longer measures has to be removable on its own, and a
+// profile that stops making sense must name the row and leave the saved one alone.
+test("a timing row is removable, and an invalid first row is refused by number", async t => {
+  const p = await session(t);
+  await install(p, {
+    keep: {},
+    timing: { stat: "fcr", source: "test tiers", breakpoints: [{ minimum: 0, frames: 10 }, { minimum: 105, frames: 9 }, { minimum: 120, frames: 8 }] },
+  });
+  await p.waitForFunction(() => /Current 0% → 10 frames · next 105%/.test(document.querySelector("#stats")?.textContent ?? ""), null, { timeout: 20000 });
+  await p.click("#edit-timing");
+  await p.locator("#tm-rows tr").first().locator("[data-drop]").click();
+  assert.equal(await p.locator("#tm-rows tr").count(), 2, "one row is gone, the others stay");
+  assert.match(await p.textContent("#tm-msg"), /Row removed/, "and the dialog says the saved profile is still intact");
+  await p.click("#tm-save");
+  await p.locator("#tm-msg").filter({ hasText: /Attack row 1 needs a whole-number threshold of zero/ }).waitFor();
+  assert.ok(await p.locator("#tm-rows tr").first().evaluate((tr) => tr.classList.contains("bad")), "the offending row is marked");
+  assert.ok(await p.locator("#modal").evaluate((m) => m.open), "the dialog keeps the edit instead of swallowing it");
+  await p.click("#tm-cancel");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.match(await p.textContent("#stats"), /Current 0% → 10 frames/, "the saved profile still says three tiers");
+
+  await p.click("#edit-timing");
+  await p.locator("#tm-rows tr").nth(2).locator("[data-drop]").click();
+  await p.click("#tm-save");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.fill("#whatif-fcr", "999");
+  assert.match(await p.textContent("#whatif-fcr-out"), /→ 9 frames \(last tier\)/, "the removed terminal tier is no longer offered");
+});
+
+// A table change can leave a build naming a monster that now matches several
+// rows, or none. The planner must stop and ask, in the editor, without quietly
+// scoring whichever row it happened to find first.
+test("a stored monster reference that no longer means one thing offers the choices", async t => {
+  const p = await session(t);
+  await install(p, { keep: {}, monster: "Skeleton" });
+  await p.waitForFunction(() => /ambigu/i.test(document.querySelector("#status")?.textContent ?? ""), null, { timeout: 20000 });
+  await p.click("#options");
+  assert.equal(await p.inputValue("#monster"), "Skeleton", "the build keeps the text it carried");
+  await p.click("#close");
+  assert.match(await p.textContent("#damage"), /^—/, "and is not scored against a guess");
+  await p.click("#target");
+  await p.locator("#t-diagnose").filter({ hasText: /"Skeleton" matches \d+ monsters/ }).waitFor({ timeout: 20000 });
+  const choices = p.locator("#t-diagnose [data-resolve-id]");
+  assert.ok(await choices.count() >= 2, "the duplicated name offers distinct choices");
+  const ids = await choices.evaluateAll((bs) => bs.map((b) => b.dataset.resolveId));
+  assert.equal(new Set(ids).size, ids.length, "no choice is a duplicate row");
+  const picked = (await choices.first().innerText()).split("·")[0].trim();
+  await choices.first().click();
+  await p.locator("#t-preview").filter({ hasText: picked }).waitFor({ timeout: 20000 });
+  await p.locator("#target-form button.gold").click();
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+
+
+  // An id the tables no longer contain is named as dead, not replaced.
+  await install(p, { keep: {}, monsterId: "no_such_monster_id" });
+  await p.click("#target");
+  await p.locator("#t-diagnose").filter({ hasText: /"no_such_monster_id" is not a monster in the current tables/ }).waitFor({ timeout: 20000 });
+  assert.equal(await p.locator("#t-diagnose [data-resolve-id]").count(), 0, "a dead id offers no fake repair");
+  assert.match(await p.textContent("#damage"), /^—/, "and scores nothing against a vanished id");
+});
+
+// Quest points move with difficulty. A build that fit at Hell can overshoot the
+// pool at Normal: the ranks are the player's work, so they stay, and the numbers
+// that would imply an illegal build go away until it is fixed or undone.
+test("a difficulty change that outspends the pool reports the deficit and keeps the ranks", async t => {
+  const p = await session(t);
+  await install(p, {
+    keep: {}, level: 90, difficulty: "hell",
+    ranks: { Blaze: 1, "Fire Bolt": 20, "Fire Ball": 20, "Fire Wall": 20, Meteor: 20, Inferno: 19 },
+  });
+  const ready = await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 }).catch(() => null);
+  assert.ok(ready, "the build calculates while the points fit: " + (await p.textContent("#status")) + " | " + (await p.textContent("#stats")).slice(0, 220));
+  assert.match(await p.textContent("#spent"), /100 \/ 101 spent/, "the ranks fit the Hell pool");
+  await p.click("#target");
+  await p.selectOption("#t-difficulty", "normal");
+  await p.locator("#target-form button.gold").click();
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#stats p.bad").filter({ hasText: /93 skill points, but 100 are spent: 7 too many/ }).waitFor({ timeout: 20000 });
+  assert.match(await p.textContent("#stats"), /ranks are kept exactly as they were/);
+  assert.match(await p.textContent("#damage"), /^—/, "no stale result is left on screen");
+  assert.match(await p.textContent("#status"), /7 too many/, "and the banner is where the planner reports problems");
+  assert.deepEqual(await ranksOf(p), { Blaze: 1, "Fire Bolt": 20, "Fire Ball": 20, "Fire Wall": 20, Meteor: 20, Inferno: 19 }, "nothing trimmed the ranks to fit");
+  await p.click("#undo");
+  await p.waitForFunction(() => !document.querySelector("#damage")?.textContent?.includes("—"), null, { timeout: 20000 });
+  assert.equal(await p.locator("#stats p.bad").count(), 0, "Undo clears the deficit");
+  assert.match(await p.textContent("#spent"), /100 \/ 101 spent/);
+});
+
+// Recovery frames cost the player nothing in damage, so a comparison has to show
+// the tier difference on its own terms instead of hiding it behind equal DPS.
+test("a recovery-only difference names its tier change while damage stays equal", async t => {
+  const p = await session(t);
+  const recovery = { breakpoints: [{ minimum: 0, frames: 8 }, { minimum: 63, frames: 5 }], source: "measured" };
+  await p.click("#builds");
+  await upload(p, buildDoc("Slow recovery", { keep: {}, recovery }));
+  await p.click("#builds");
+  await upload(p, buildDoc("Fast recovery", { keep: {}, recovery, extraStats: { item_fastergethitrate: 63 } }));
+  await p.click("#compare");
+  await p.locator("#cmp-body").filter({ hasText: "Recovery frames" }).waitFor({ timeout: 40000 });
+  // A and B default to the newest pairs; name the sides so the tiers mean something.
+  const options = await p.locator("#cmp-a option").evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
+  await p.selectOption("#cmp-a", options.find(([, t]) => /Slow recovery/.test(t))[0]);
+  await p.selectOption("#cmp-b", options.find(([, t]) => /Fast recovery/.test(t))[0]);
+  await p.locator("#cmp-body").filter({ hasText: "Recovery frames" }).waitFor({ timeout: 40000 });
+  const cells = (label) => p.locator("#cmp-body tr").filter({ hasText: label }).first()
+    .evaluate((tr) => [...tr.children].map((c) => c.textContent.trim()));
+  const frames = await cells("Recovery frames");
+  assert.deepEqual([frames[1], frames[2]], ["8", "5"], "the measured FHR tiers are identified: " + frames.join(" | "));
+  const threshold = await cells("FHR tier threshold (%)");
+  assert.deepEqual([threshold[1], threshold[2]], ["0", "63"], "and the threshold each side sits above");
+  const dps = await cells("Expected DPS");
+  assert.equal(dps[1], dps[2], "outgoing DPS is the same on both sides: " + dps.join(" | "));
 });

@@ -2,9 +2,36 @@ import type { UpgradeOptions } from "./upgrades.ts";
 import { compile } from "./calc.ts";
 import { CLASS_NAMES, Data, findDataDir, num, parseClass, type Cls } from "./data.ts";
 import { Items, type Item, type Slot } from "./items.ts";
-import { checkSlots, Optimizer, rollRestriction, SLOTS, type Equipment, type Request, type SlotName } from "./optimize.ts";
+import { checkSlots, Optimizer, resolveMonster, rollRestriction, SLOTS, type Equipment, type Request, type SlotName } from "./optimize.ts";
 import { Recipes } from "./recipes.ts";
-import { Keys, Sim, type Build, type Difficulty } from "./sim.ts";
+import { ELEMS, Keys, Sim, type Build, type DamageTrace, type Difficulty, type Elem, type TraceStep } from "./sim.ts";
+
+export type TargetSpec = { kind: "average" | "monster"; id?: string; difficulty?: Difficulty; enemyResist?: Partial<Record<string, number>>; versus?: "demon" | "undead"; sundered?: boolean };
+/** One element's full chain: difficulty base, applied overrides, then the
+ *  simulation's engine-order steps through effective resistance and damage. */
+export interface ResistanceChain {
+  element: Elem;
+  /** Difficulty-specific base resistance, before overrides. */
+  base: number;
+  /** Starting resistance entering the simulation (post-override). */
+  resBefore: number;
+  /** Effective resistance after sunder/curse/pierce; undefined when the
+   *  evaluation has no damage component for this element. */
+  resAfter: number | undefined;
+  immune: boolean;
+  /** Expected damage contribution; undefined when there is no component. */
+  expected: number | undefined;
+  steps: TraceStep[];
+  /** The `supported: false` steps in `steps`, flattened for callers. */
+  unsupported: { step: string; reason: string }[];
+}
+export interface ResistanceBreakdown {
+  difficulty: Difficulty; id?: string; name: string;
+  sundered: boolean; versus: "demon" | "undead" | null;
+  /** Trace total across all components; undefined if the evaluation had none. */
+  total: number | undefined;
+  elements: Record<Elem, ResistanceChain>;
+}
 
 export class Service {
   readonly data: Data; readonly items: Items; readonly optimizer: Optimizer; readonly recipes: Recipes;
@@ -192,6 +219,11 @@ export class Service {
     return out;
   }
   monster(name: string, difficulty: Difficulty) { return this.optimizer.monsterResists(name, difficulty); }
+  /** Verdict for a legacy reference — `resolved`, `ambiguous` or `missing` — so
+   *  the editor can name the choices instead of scoring an arbitrary row. */
+  resolveMonster(ref: { monsterId?: string; monster?: string }) {
+    return resolveMonster(this.data, ref);
+  }
   monsterList(difficulty: Difficulty, query?: string, limit = 50) {
     return this.optimizer.monsterList(difficulty, query, limit);
   }
@@ -215,5 +247,49 @@ export class Service {
       if (v !== undefined) apply(e, v, "element override");
     }
     return { difficulty: diff, id: base.id, name: base.name, resists, steps, versus: target.versus ?? null, sundered: target.sundered ?? false };
+  }
+  /** Single merged diagnosis for one evaluation: difficulty base + override
+   *  steps from `targetPreview`, then the simulation's engine-order steps.
+   *  The evaluation runs against the same resolved target, so the two halves
+   *  cannot disagree. Elements without a damage component get an explicit
+   *  unsupported step instead of a fabricated number. */
+  resistanceBreakdown(req: Request & { gear?: Partial<Record<SlotName, string>> }, target?: TargetSpec): ResistanceBreakdown {
+    const difficulty = req.difficulty ?? "hell";
+    const effective: TargetSpec = target ?? req.target ?? (req.monsterId || req.monster
+      ? { kind: "monster", id: req.monsterId ?? this.optimizer.monsterResists(req.monster!, difficulty).id, enemyResist: req.enemyResist, versus: req.versus, sundered: req.sundered }
+      : { kind: "average", enemyResist: req.enemyResist, versus: req.versus, sundered: req.sundered });
+    const preview = this.targetPreview(effective, difficulty);
+    let trace: DamageTrace | undefined;
+    try {
+      trace = this.evaluate({ ...req, target: effective, trace: true }).trace;
+    } catch (e) {
+      // Optimize refuses to return when every component is zeroed (e.g. fully
+      // immune), so diagnose the blocked calculation directly: same prepared
+      // build and skill points, no gear search.
+      if (!/has no direct damage/.test((e as Error).message)) throw e;
+      const p = this.optimizer.prepare({ ...req, target: effective });
+      if (req.skillPoints) for (const [name, count] of Object.entries(req.skillPoints)) p.b.points.set(this.data.findSkill(name, p.b.cls).skill!, count);
+      p.sim.bindAuras();
+      const S = new Float64Array(4000); // oversized, as in Optimizer.optimize
+      for (const [k, v] of p.base) S[k] += v;
+      trace = {} as DamageTrace;
+      p.sim.run(S, undefined, 0, 0, trace);
+    }
+    const baseOf = (e: Elem) => preview.steps.find((s) => s.element === e)?.from ?? preview.resists[e];
+    const elements = {} as Record<Elem, ResistanceChain>;
+    for (const e of ELEMS) {
+      const steps: TraceStep[] = [{ kind: "base", supported: true, to: baseOf(e), source: preview.id ? `monster ${preview.id}` : "average enemy" }];
+      for (const s of preview.steps.filter((x) => x.element === e)) steps.push({ kind: "override", supported: true, from: s.from, to: s.to, source: s.source });
+      const te = trace?.elements[e];
+      if (!te) {
+        steps.push({ kind: "unsupported", supported: false, reason: `No ${e} damage component in this evaluation` });
+        elements[e] = { element: e, base: baseOf(e), resBefore: preview.resists[e], resAfter: undefined, immune: false, expected: undefined, steps, unsupported: [{ step: "unsupported", reason: `No ${e} damage component in this evaluation` }] };
+        continue;
+      }
+      // The sim's own base step duplicates the preview base + overrides above.
+      for (const st of te.steps) if (st.kind !== "base") steps.push(st);
+      elements[e] = { element: e, base: baseOf(e), resBefore: te.resBefore, resAfter: te.resAfter, immune: te.immune ?? false, expected: te.expected, steps, unsupported: te.unsupported };
+    }
+    return { difficulty: preview.difficulty, id: preview.id, name: preview.name, sundered: preview.sundered, versus: preview.versus, total: trace?.total, elements };
   }
 }

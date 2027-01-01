@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addCopy, craftShortage, emptyStash, hasFinishedWord, importStash, inventoryFromStash,
-  parseStash, removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
+  parseStash, removeCopy, serializeStash, setBaseCount, setRuneCount, stashDiff, updateCopy, validateStash,
 } from "../web/stash.js";
 import { Library, MemoryBackend } from "../web/library.js";
 import { validateDraft } from "../web/builddoc.js";
@@ -180,4 +180,53 @@ test("charm copies never become gear, socketed bases or loose runes", () => {
   // The client-side legacy view agrees: charms are not stock.
   const view = inventoryFromStash(stash);
   assert.deepEqual([view.items, view.runewords], [[], []]);
+});
+
+// A restore has to say what it replaces before it is confirmed, and the only
+// honest summary is one computed from the two validated documents.
+test("a restore preview names both copies when one rolled copy replaces another", () => {
+  const before = twoRings();
+  // Same three copies, but ring-1 is gone and a differently rolled copy is in
+  // its place: the count alone would say "nothing changed".
+  let after = removeCopy(before, "ring-1");
+  after = addCopy(after, { id: "ring-3", kind: "item", name: "Ring of Engagement", base: "rin", rolls: { "2:hp": 33 } });
+  const diff = stashDiff(before, after);
+  assert.equal(diff.identical, false);
+  assert.deepEqual(diff.removed.map((c) => [c.id, c.rolls]), [["ring-1", { "2:hp": 10 }]]);
+  assert.deepEqual(diff.added.map((c) => [c.id, c.rolls]), [["ring-3", { "2:hp": 33 }]]);
+  assert.deepEqual(diff.changed, []);
+  assert.deepEqual(diff.copyCount, { from: 3, to: 3 }, "equal totals are still a replacement");
+});
+
+test("a restore preview separates rolls, runes and base counts from copy identity", () => {
+  const before = twoRings();
+  let after = updateCopy(before, "ring-2", { rolls: { "2:hp": 21 } });
+  after = setRuneCount(after, "Ort", 3);
+  after = setRuneCount(after, "Sol", 1);
+  after = setBaseCount(after, "crs", 4, 0);
+  const diff = stashDiff(before, after);
+  assert.deepEqual(diff.changed.map((c) => [c.id, c.name, c.fields]), [["ring-2", "Ring of Engagement", ["rolls"]]]);
+  assert.deepEqual(diff.runes, [{ rune: "Ort", from: 1, to: 3, delta: 2 }, { rune: "Sol", from: 0, to: 1, delta: 1 }]);
+  assert.deepEqual(diff.bases, [{ code: "crs", sockets: 4, from: 1, to: 0, delta: -1 }]);
+  assert.deepEqual(diff.added, []);
+  assert.deepEqual(diff.removed, []);
+});
+
+test("an unchanged backup is identical even when its revision and timestamp moved", () => {
+  const s = twoRings();
+  const untouched = { ...structuredClone(s), revision: s.revision + 4, updatedAt: s.updatedAt + 10_000 };
+  // Confirming the same backup twice must be recognisable as a no-op.
+  assert.equal(stashDiff(s, untouched).identical, true);
+  const restored = parseStash(JSON.stringify(serializeStash(s)));
+  assert.equal(stashDiff(s, restored).identical, true);
+  assert.deepEqual(stashDiff(restored, restored).copyCount, { from: 3, to: 3 });
+});
+
+test("a restore preview refuses a backup whose last entry is malformed", () => {
+  const bad = { format: "horadric-stash", version: 1, revision: 2, copies: [
+    { id: "a", kind: "item", name: "Magefist", base: "tgl" },
+    { id: "b", kind: "item", name: "Vox", base: "lgl" },
+    { id: "c", kind: "gem", name: "Skull", base: "suw" },
+  ], runes: {}, bases: [] };
+  assert.throws(() => stashDiff(twoRings(), bad), /copies\[2\]\.kind must be item, runeword or charm/);
 });

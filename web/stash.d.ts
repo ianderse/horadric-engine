@@ -30,6 +30,16 @@ export function updateCopy(stash: Stash, id: string, patch: StashCopyPatch): Sta
 export function removeCopy(stash: Stash, id: string): Stash;
 export function setRuneCount(stash: Stash, rune: string, count: number): Stash;
 export function setBaseCount(stash: Stash, code: string, sockets: number, count: number): Stash;
+export interface StashDiff {
+  identical: boolean;
+  copyCount: { from: number; to: number };
+  added: StashCopy[];
+  removed: StashCopy[];
+  changed: { id: string; name: string; from: StashCopy; to: StashCopy; fields: string[] }[];
+  runes: { rune: string; from: number; to: number; delta: number }[];
+  bases: { code: string; sockets: number; from: number; to: number; delta: number }[];
+}
 export function inventoryFromStash(stash: Stash): Record<string, unknown>;
+export function stashDiff(before: unknown, after: unknown): StashDiff;
 export function craftShortage(stash: Stash, recipeRunes: string[], reserved?: Record<string, number>): { rune: string; missing: number }[];
 export function hasFinishedWord(stash: Stash, name: string, base?: string): boolean;

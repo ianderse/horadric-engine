@@ -74,6 +74,79 @@ function socketRunes(gear: Cand[]) {
   return demand;
 }
 
+export interface MonsterRef {
+  /** Stable table Id from a picker/draft; takes precedence over `monster`. */
+  monsterId?: string;
+  /** Legacy free-text name; matched case-insensitively, exact before substring. */
+  monster?: string;
+}
+
+export interface ResolvedMonster {
+  id: string;
+  name: string;
+  /** Resists for every difficulty, keyed by difficulty. */
+  resists: Record<Difficulty, Record<Elem, number>>;
+}
+
+export type MonsterResolution =
+  | { status: "resolved"; monster: ResolvedMonster }
+  | { status: "ambiguous"; query: string; matches: { id: string; name: string }[] }
+  | { status: "missing"; monsterId?: string; query?: string };
+
+const DIFF_SUFFIX: Record<Difficulty, string> = { normal: "", nightmare: "(N)", hell: "(H)" };
+const RESIST_COLS: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
+
+function resistsForRow(d: Data, r: Row, diff: Difficulty): Record<Elem, number> {
+  const x = DIFF_SUFFIX[diff];
+  return Object.fromEntries(ELEMS.map((e) => [e, num(r[RESIST_COLS[e] + x])])) as Record<Elem, number>;
+}
+
+function resolvedMonster(d: Data, r: Row): ResolvedMonster {
+  return {
+    id: r.Id!,
+    name: d.text(r.NameStr),
+    resists: Object.fromEntries((Object.keys(DIFF_SUFFIX) as Difficulty[]).map((diff) => [diff, resistsForRow(d, r, diff)])) as Record<Difficulty, Record<Elem, number>>,
+  };
+}
+
+/**
+ * Resolve a legacy monster reference without guessing. `monsterId` is matched
+ * exactly (as the picker stores it); `monster` keeps the historic loose
+ * matching — id, then exact localized name, then substring, all
+ * case-insensitive. A stage matching more than one row is `ambiguous` even
+ * when an earlier silent pick would have chosen the first row; an unmatched
+ * id or name is `missing`. The raw query text is retained in the verdict.
+ */
+export function resolveMonster(d: Data, ref: MonsterRef): MonsterResolution {
+  if (typeof ref.monsterId === "string" && ref.monsterId.trim()) {
+    const hits = d.table("monstats").filter((r) => r.Id === ref.monsterId);
+    if (hits.length === 1) return { status: "resolved", monster: resolvedMonster(d, hits[0]!) };
+    if (hits.length > 1) {
+      return { status: "ambiguous", query: ref.monsterId, matches: hits.map((r) => ({ id: r.Id!, name: d.text(r.NameStr) })) };
+    }
+    return { status: "missing", monsterId: ref.monsterId, query: ref.monsterId };
+  }
+  if (typeof ref.monster !== "string" || !ref.monster.trim()) return { status: "missing" };
+  const q = ref.monster.trim().toLowerCase();
+  const byId: Row[] = [], byIdFold: Row[] = [], byName: Row[] = [], bySubstring: Row[] = [];
+  for (const r of d.table("monstats")) {
+    if (!r.Id) continue;
+    if (r.Id === ref.monster.trim()) byId.push(r);
+    else if (r.Id.toLowerCase() === q) byIdFold.push(r);
+    else {
+      const name = d.text(r.NameStr), folded = name.toLowerCase();
+      if (folded === q) byName.push(r);
+      else if (folded.includes(q)) bySubstring.push(r);
+    }
+  }
+  for (const hits of [byId, byIdFold, byName, bySubstring]) {
+    if (hits.length === 1) return { status: "resolved", monster: resolvedMonster(d, hits[0]!) };
+    if (hits.length > 1) {
+      return { status: "ambiguous", query: ref.monster, matches: hits.map((r) => ({ id: r.Id!, name: d.text(r.NameStr) })) };
+    }
+  }
+  return { status: "missing", query: ref.monster };
+}
 export class Optimizer {
   readonly d: Data; readonly items: Items;
   constructor(d: Data, items: Items) { this.d = d; this.items = items; }
@@ -113,18 +186,30 @@ export class Optimizer {
   }
   /** Resolve a monster by stable table Id. Missing IDs never fall back. */
   monsterResistsById(id: string, diff: Difficulty) {
-    const rows = this.d.table("monstats").filter((r) => r.Id);
-    const m = rows.find((r) => r.Id === id);
-    if (!m) throw new Error(`No monster with id "${id}" in the current tables.`);
-    const x = { normal: "", nightmare: "(N)", hell: "(H)" }[diff];
-    const c: Record<Elem, string> = { phys: "ResDm", fire: "ResFi", cold: "ResCo", ltng: "ResLi", pois: "ResPo", mag: "ResMa" };
-    return { id: m.Id!, name: this.d.text(m.NameStr), resists: Object.fromEntries(ELEMS.map((e) => [e, num(m[c[e] + x])])) as Record<Elem, number> };
+    const r = resolveMonster(this.d, { monsterId: id });
+    if (r.status === "resolved") return { id: r.monster.id, name: r.monster.name, resists: r.monster.resists[diff] };
+    if (r.status === "ambiguous") {
+      throw new Error(`Ambiguous monster id "${id}": matches multiple rows (${r.matches.map((m) => `${m.id} (${m.name})`).join(", ")}). Choose a specific monster id.`);
+    }
+    throw new Error(`No monster with id "${id}" in the current tables.`);
   }
   monsterResists(name: string, diff: Difficulty) {
-    const q = name.toLowerCase(), rows = this.d.table("monstats").filter((r) => r.Id);
-    const m = rows.find((r) => r.Id!.toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase() === q) ?? rows.find((r) => this.d.text(r.NameStr).toLowerCase().includes(q));
-    if (!m) throw new Error(`No monster matches "${name}".`);
-    return this.monsterResistsById(m.Id!, diff);
+    const r = resolveMonster(this.d, { monster: name });
+    if (r.status === "resolved") return { id: r.monster.id, name: r.monster.name, resists: r.monster.resists[diff] };
+    if (r.status === "ambiguous") {
+      throw new Error(`Ambiguous monster "${name}": matches multiple rows (${r.matches.map((m) => `${m.id} (${m.name})`).join(", ")}). Choose a specific monster id.`);
+    }
+    throw new Error(`No monster matches "${name}".`);
+  }
+  /** Localized names shared by more than one picker-eligible row, in table order. */
+  duplicateMonsterNames(): string[] {
+    const counts = new Map<string, number>();
+    for (const r of this.d.table("monstats")) {
+      if (!r.Id || r.enabled !== "1" || r.killable !== "1" || r.npc === "1") continue;
+      const name = this.d.text(r.NameStr);
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts].filter(([, n]) => n > 1).map(([name]) => name);
   }
   /** Searchable monster projection for the planner picker. */
   monsterList(diff: Difficulty, query?: string, limit = 50) {
@@ -293,10 +378,17 @@ export class Optimizer {
         );
         recommendations.push({
           slot, replace: exactGear[slot]?.id ?? "(empty)", item: c.name, base: c.base.code,
+          // Both sides of the swap, spelled out: what is worn now with its copy,
+          // rolls and socket order, and what would replace it.
+          replaceExact: exactGear[slot] ?? null,
+          replaceName: exactGear[slot] ? this.items.all.find(i => i.id === exactGear[slot]!.id)?.name ?? exactGear[slot]!.id : null,
           exact, after: round(metric(after)), gain: round(gain), rawGain: gain,
           percent: before > 0 ? round(100 * gain / before) : null,
-          cost: cost ?? null, source: used?.source ?? "catalog", runes: used?.runes?.map(code => this.d.gems.get(code)?.name ?? code),
-          frames: after.throughput?.frames,
+          // A bought word still shows its recipe: that is the socket order it arrives in.
+          cost: cost ?? null, source: used?.source ?? "catalog",
+          runes: (used?.runes ?? c.item.runes ?? []).map(code => this.d.gems.get(code)?.name ?? code),
+          fillers: exact.fillers ?? null,
+          framesBefore: baseline.throughput?.frames, frames: after.throughput?.frames,
           sheetChanges,
         });
       }
@@ -305,7 +397,31 @@ export class Optimizer {
       (b.rawGain as number) - (a.rawGain as number) || (a.cost as number ?? Infinity) - (b.cost as number ?? Infinity)
       || String(a.item).localeCompare(String(b.item)) || String(a.slot).localeCompare(String(b.slot)));
     for (const rec of recommendations) delete rec.rawGain;
-    return { before: round(before), baseline, recommendations: recommendations.slice(0, limit), rejected };
+    // What a craft that this search could not run would still need, measured
+    // against the stock left after the other slots and the hireling took their
+    // share: a rune that exists but is contested shows its true shortfall here.
+    const shortages: { slot: SlotName; item: string; missing: { rune: string; count: number }[]; base?: string }[] = [];
+    if (stock && catalog && source !== "catalog") {
+      for (const slot of SLOTS) {
+        if (onlySlots && !onlySlots.includes(slot)) continue;
+        let shown = 0;
+        for (const c of catalog[slot] ?? []) {
+          const word = c.item, runes = c.item?.runes;
+          if (!word || !runes || !c.base) continue;
+          if (owned?.[slot]?.some(o => o.item?.id === word.id)) continue;
+          const short = stock.craftShortage(word, this.items);
+          if (short.base && short.missing.length === 0) continue; // craftable, just not better
+          shortages.push({
+            slot, item: c.name,
+            missing: short.missing.map(m => ({ rune: this.d.gems.get(m.code)?.name ?? m.code, count: m.count })),
+            ...(short.base ? {} : { base: `${c.base.code} with ${runes.length} sockets` }),
+          });
+          if (++shown >= 2) break;
+        }
+        if (shortages.length >= 12) break;
+      }
+    }
+    return { before: round(before), baseline, recommendations: recommendations.slice(0, limit), rejected, shortages };
   }
 
   /** Sensible bases for a runeword: hardest-hitting for weapon skills, otherwise lightest and best defense. */

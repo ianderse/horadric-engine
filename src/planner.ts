@@ -180,12 +180,16 @@ function charmLayout(input: Draft): CharmLayout {
     ...(charms.verified !== undefined ? { verified: charms.verified } : {}),
   };
 }
-function inspect(input: Draft) {
+/** The engine request a draft implies: exact gear as worn copies, ranks as skill
+ *  points, charms and hireling resolved against the current stash. Shared by the
+ *  inspection route and the on-demand resistance trace so the two can never
+ *  describe different builds. */
+function engineRequest(input: Draft): { request: Request; mercenaryInfo?: Record<string, unknown>; charmReport?: unknown } | { error: string } {
   const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, ...settings } = input;
   const charms = resolveCharms(input);
   if (charms.error) return { error: charms.error };
   const resolved = resolveMercenary(input);
-  if ("error" in resolved) return { error: resolved.error };
+  if ("error" in resolved) return resolved;
   const { info: mercenaryInfo, auras: mercenaryAuras } = resolved;
   const request: Request = {
     ...settings, timing: scoringTiming(input), inventory: resolveInventory(input), exactGear: equipment, skillPoints: ranks, trace: true,
@@ -193,11 +197,21 @@ function inspect(input: Draft) {
     ...(input.mercenary ? { mercenary: input.mercenary } : {}),
     ...(mercenaryAuras ? { mercenaryAuras } : {}),
   };
+  return {
+    request,
+    ...(mercenaryInfo ? { mercenaryInfo } : {}),
+    ...(charms.report ? { charmReport: charms.report } : {}),
+  };
+}
+function inspect(input: Draft) {
+  const built = engineRequest(input);
+  if ("error" in built) return built;
+  const { request, mercenaryInfo, charmReport } = built;
   try {
     return {
       result: service.evaluate(request),
       ...(mercenaryInfo ? { mercenary: mercenaryInfo } : {}),
-      ...(charms.report ? { charms: charms.report } : {}),
+      ...(charmReport ? { charms: charmReport } : {}),
     };
   } catch (e) {
     return { error: (e as Error).message };
@@ -718,6 +732,12 @@ if (!isMainThread) {
         const q = z.object({ draft: draft, layout: draftFields.shape.charms.unwrap() }).parse(data);
         return send(charmApply(q));
       }
+      if (path === "/target-resolve") {
+        // A legacy build's monster reference: say whether it still means one
+        // thing, several, or nothing, without scoring a guess.
+        const q = z.object({ monsterId: name.optional(), monster: z.string().max(120).optional() }).parse(data);
+        return send(service.resolveMonster(q));
+      }
       if (path === "/validate-stash") {
         const stash = draftFields.shape.stash.unwrap().parse(data);
         stashToInventory(stash, service.items, n => service.optimizer.runeNumber(n));
@@ -790,10 +810,33 @@ if (!isMainThread) {
         res.once("close", () => { void worker.terminate(); });
         worker.once("exit", () => { active--; clearTimeout(timer); });
         worker.once("error", (e) => send({ error: String(e) }, 500));
-        worker.once("message", (body) => send(body));
+        worker.once("message", (body) => {
+          // Set thresholds are named here, from the tables this planner actually
+          // loaded, so a row can say which bonus a swap breaks rather than only
+          // that a number moved.
+          if (Array.isArray(body?.recommendations)) {
+            const worn = Object.fromEntries(Object.entries(q.draft.equipment ?? {}).map(([s, e]) => [s, (e as { id?: string })?.id]));
+            for (const rec of body.recommendations as Record<string, any>[]) {
+              const after = SLOTS.map((s) => (s === rec.slot ? rec.exact?.id : worn[s])).filter(Boolean) as string[];
+              const before = SLOTS.map((s) => worn[s]).filter(Boolean) as string[];
+              const changes = service.setChanges(before, after);
+              if (changes.length) rec.setChanges = changes;
+            }
+          }
+          send(body);
+          void worker.terminate(); // the reply is out: hand the capacity back at once
+        });
         return;
       }
       const input = draft.parse(data);
+      if (path === "/resistance-trace") {
+        // Only asked for when the player opens the breakdown: it re-runs the
+        // simulation to order the steps the sheet's totals came from.
+        const built = engineRequest(input);
+        if ("error" in built) return send(built, 400);
+        const chain = safe(() => service.resistanceBreakdown(built.request));
+        return "error" in chain ? send(chain, 400) : send(chain);
+      }
       if (path === "/inspect") {
         const manual = inspect(input);
         const target = input.target;

@@ -94,3 +94,84 @@ test("craftable upgrades distinguish loose recipe stock from owned gear", () => 
   assert.ok(crafts.recommendations.some(r => r.item === "Lore" && r.source === "craft"));
   assert.deepEqual(svc.upgradesExact({ ...request, upgradeOptions: { source: "owned", slots } }).recommendations, []);
 });
+
+// The row is the disclosure: both exact items, their rolls and socket order, and
+// which way timing moved. A name plus a percentage cannot show that a swap loses
+// a set bonus or re-rolls a ring you already own.
+test("an upgrade row carries both sides of the swap, with rolls, sockets and timing", () => {
+  const svc = new Service();
+  const out = svc.upgradesExact({
+    ...base, exactGear: {}, objective: "dps" as const, extraStats: { item_fastercastrate: 100 },
+    upgradeOptions: { slots: ["gloves" as const], prices: { Magefist: 5 }, budget: 5, source: "catalog" as const, limit: 5 },
+  });
+  const rec = out.recommendations.find((r) => r.item === "Magefist") as Record<string, any>;
+  assert.ok(rec, "Magefist is a DPS upgrade at 100 cast rating");
+  assert.equal(rec.replaceExact, null, "an empty slot is named as empty, not guessed");
+  assert.equal(rec.replaceName, null);
+  assert.equal(rec.framesBefore, out.baseline.throughput?.frames, "timing before the swap rides along");
+  assert.ok(typeof rec.frames === "number" && typeof rec.framesBefore === "number" && rec.frames <= rec.framesBefore,
+    "and the row can show which way it moved");
+  assert.equal(rec.fillers, null, "nothing is socketed into it");
+
+  // A worn copy keeps its identity and rolled values through the disclosure.
+  const worn = svc.upgradesExact({
+    ...base,
+    exactGear: { gloves: { id: "set:Iratha's Cuff", base: "tgl" }, amulet: { id: "set:Iratha's Collar", base: "amu" } },
+    upgradeOptions: { slots: ["amulet" as const], limit: 10 },
+  });
+  const swapped = worn.recommendations.find((r) => r.replace === "set:Iratha's Collar") as Record<string, any>;
+  assert.ok(swapped, "the amulet slot offers a replacement for the worn set piece");
+  assert.equal(swapped.replaceName, "Iratha's Collar");
+  assert.equal(swapped.replaceExact.base, "amu");
+
+  // The threshold the row has to name: two Iratha pieces is the 2-piece bonus,
+  // and replacing one loses it.
+  const lost = svc.setChanges(
+    ["set:Iratha's Cuff", "set:Iratha's Collar"],
+    ["set:Iratha's Cuff", swapped.exact.id as string],
+  );
+  assert.ok(lost.some((line) => line.startsWith("Lost ") && line.includes("Iratha's Finery (2 pieces)")),
+    `the lost 2-piece bonus is named, got: ${JSON.stringify(lost)}`);
+  assert.ok(svc.setChanges(["set:Iratha's Cuff", "set:Iratha's Collar"], ["set:Iratha's Cuff", "set:Iratha's Collar"]).length === 0,
+    "and a swap that keeps the set reports no threshold change");
+});
+
+// A word you would have to buy is only half the story: the preview has to say
+// what a craft of it would still need, measured against the stock the rest of the
+// loadout did not take.
+test("upgrades state what a craft could not run on, after other reservations", () => {
+  const svc = new Service();
+  const stock = { runes: ["Io"] };
+  const out = svc.upgradesExact({
+    ...base, exactGear: {}, inventory: stock,
+    upgradeOptions: { slots: ["helm" as const], source: "all" as const, limit: 10 },
+  });
+  const short = out.shortages as { slot: string; item: string; missing: { rune: string; count: number }[]; base?: string }[];
+  assert.ok(short.length, "a craft that could not run is reported, not silently dropped");
+  assert.ok(short.every((s) => s.slot === "helm"), "only the tested slot is described");
+  // Shortages are named as the gems table names them ("El Rune"); a draft's own
+  // inventory list uses the short name ("Io").
+  const plain = (n: string) => n.replace(/ Rune$/, "");
+  const free = stock.runes.map(plain);
+  for (const entry of short) {
+    const word = svc.items.all.find((i) => i.name === entry.item)!;
+    assert.ok(word?.runes?.length, `${entry.item} is a runeword`);
+    for (const m of entry.missing) {
+      const inRecipe: number = word.runes!.filter((code: string) => svc.runeName(code) === plain(m.rune)).length;
+      assert.ok(inRecipe > 0, `${m.rune} really is in ${entry.item}'s recipe`);
+      assert.equal(inRecipe - (free.includes(m.rune) ? 1 : 0), m.count,
+        `the ${m.rune} shortfall is the recipe count minus what was unreserved`);
+    }
+    assert.match(entry.base ?? "", /with \d+ sockets$/, "and the socketed base it would need is named");
+  }
+
+  // With the full recipe and a matching socketed base, that word is no longer a deficit.
+  const lore = svc.items.all.find((i) => i.name === "Lore")!;
+  const stocked = svc.upgradesExact({
+    ...base, exactGear: {},
+    inventory: { runes: lore.runes!.map((c) => svc.runeName(c)), bases: [{ code: "cap", sockets: lore.runes!.length }] },
+    upgradeOptions: { slots: ["helm" as const], source: "all" as const, limit: 10 },
+  });
+  assert.equal((stocked.shortages as { item: string; missing: unknown[] }[]).some((s) => s.item === "Lore" && s.missing.length), false,
+    "a word the stock can actually produce is no longer a deficit");
+});

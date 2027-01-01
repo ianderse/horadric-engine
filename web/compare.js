@@ -41,6 +41,20 @@ export function damageComparable(a, b) {
 }
 
 function num(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+/** The measured tier a value sits in: the last threshold at or below it. Shared
+ *  with the sheet so a comparison cannot disagree with what is displayed. */
+export const tierAt = (bps, value) => {
+  let i = 0;
+  while (i + 1 < bps.length && value >= bps[i + 1].minimum) i++;
+  const next = bps[i + 1];
+  return { index: i, minimum: bps[i].minimum, frames: bps[i].frames, nextMinimum: next?.minimum ?? null, gap: next ? next.minimum - value : null, last: !next };
+};
+/** The tier a side's own profile puts its current rating in, if it has a profile. */
+const tierFor = (side, stat) => {
+  const breakpoints = stat === "fhr" ? side.draft?.recovery?.breakpoints : side.draft?.timing?.breakpoints;
+  const value = side.result?.sheet?.[stat === "fhr" ? "fhr" : side.draft?.timing?.stat ?? "fcr"];
+  return breakpoints?.length && value !== undefined && value !== null ? tierAt(breakpoints, value) : null;
+};
 function row(section, label, a, b, unit = "number") {
   const changed = JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
   const delta = num(a) !== null && num(b) !== null ? b - a : null;
@@ -131,6 +145,15 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
     else if (dpsA === null || dpsB === null) rows.push(suppressed("Damage", "Expected DPS", dpsA, dpsB, "DPS unavailable on one side"));
     rows.push(row("Damage", "Frames", num(a.result.throughput?.frames), num(b.result.throughput?.frames)));
     rows.push(row("Damage", "Next breakpoint", num(a.result.throughput?.nextBreakpoint), num(b.result.throughput?.nextBreakpoint)));
+    // Which measured tier each side is in: two builds can share a frame count
+    // while sitting on different thresholds, and a recovery-only change has to
+    // show up even when damage is identical.
+    for (const [section, stat] of [["Timing", "cast"], ["Recovery", "fhr"]]) {
+      const ta = tierFor(a, stat), tb = tierFor(b, stat);
+      if (!ta && !tb) continue;
+      rows.push(row(section, stat === "fhr" ? "FHR tier threshold (%)" : "Cast tier threshold (%)", ta?.minimum ?? null, tb?.minimum ?? null));
+      rows.push(row(section, stat === "fhr" ? "Recovery frames" : "Cast tier frames", ta?.frames ?? null, tb?.frames ?? null));
+    }
   } else {
     const reason = !a.result || !b.result
       ? "One side could not be evaluated"

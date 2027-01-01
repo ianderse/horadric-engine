@@ -1247,7 +1247,10 @@ async function showLibrary() {
     // A new selection supersedes any inspection still running, including
     // ones whose verdict has not landed yet: cancel first, so an early
     // refusal below can never be overwritten by a stale worker answer.
+    // Advance the review sequence too, so a pending plan request from a
+    // previous review cannot render its confirmation over this refusal.
     cancelD2s();
+    d2sReviewSeq++;
     const seq = d2sSeq;
     const report = $("d2s-report");
     report.classList.remove("bad");
@@ -1300,16 +1303,18 @@ async function showLibrary() {
   // the primary skill, weapon set and level-99 projection, then commits
   // the returned plan through the same atomic transaction as a manual
   // import. Nothing is written until Confirm.
-  // The last imported pool per character name, so a re-import of a
-  // revised save can match possessions against the previous import
-  // instead of transferring them a second time.
-  const lastPoolKey = (name) => `d2s-last-pool:${name}`;
-  const loadLastPool = (name) => {
-    try { const raw = localStorage.getItem(lastPoolKey(name)); return raw ? JSON.parse(raw) : undefined; }
+  // The possessions actually transferred on the last import per
+  // character name, so a re-import of a revised save can match
+  // possessions against what was imported instead of transferring
+  // them a second time. Unselected items are deliberately not
+  // remembered, so they stay importable on a later pass.
+  const transferredKey = (name) => `d2s-transferred:${name}`;
+  const loadTransferred = (name) => {
+    try { const raw = localStorage.getItem(transferredKey(name)); return raw ? JSON.parse(raw) : undefined; }
     catch { return undefined; }
   };
-  const saveLastPool = (name, pool) => {
-    try { localStorage.setItem(lastPoolKey(name), JSON.stringify(pool)); } catch { /* storage is best-effort */ }
+  const saveTransferred = (name, transferred) => {
+    try { localStorage.setItem(transferredKey(name), JSON.stringify(transferred)); } catch { /* storage is best-effort */ }
   };
   let d2sReviewSeq = 0;
   const showD2sReview = (preview) => {
@@ -1344,9 +1349,9 @@ async function showLibrary() {
       };
       report.textContent = "Building import plan…";
       try {
-        const { plan, pool } = await post("offline-import", {
+        const { plan, transferred } = await post("offline-import", {
           decoded: preview, ...choices,
-          previousPool: loadLastPool(preview.header.name),
+          previousPool: loadTransferred(preview.header.name),
         });
         if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
         const r = plan.report;
@@ -1376,14 +1381,14 @@ async function showLibrary() {
           const finalResponse = stashSelection.length
             ? await post("offline-import", {
                 decoded: preview, ...choices, stashSelection,
-                previousPool: loadLastPool(preview.header.name),
+                previousPool: loadTransferred(preview.header.name),
               })
-            : { plan, pool };
+            : { plan, transferred };
           if (mySeq !== d2sReviewSeq) return; // superseded while planning
           const finalPlan = finalResponse.plan;
           const result = await commitImport(lib, finalPlan);
-          if (result.status === "created" && finalResponse.pool) {
-            saveLastPool(preview.header.name, finalResponse.pool);
+          if (result.status === "created" && finalResponse.transferred) {
+            saveTransferred(preview.header.name, finalResponse.transferred);
           }
           if (result.status === "duplicate") {
             status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);

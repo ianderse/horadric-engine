@@ -99,6 +99,17 @@ verdicts and bounds inspection time.
   between cells can still make it look new in a later save. The review
   screen must flag ambiguous transfers before enabling real imports.
 
+## JM count semantics
+
+The JM count is advisory: the decoder validates the item stream
+structurally (socket-child quotas, section markers, Huffman codes)
+and the extras region after the counted records is a legitimate part
+of the format. A declared count that is too small spills records
+into the extras region and decodes to the identical character; a
+count that is too large fails closed on the following section's
+bytes. Zero counts and counts that would spill the whole list into
+an extras region with no socketed parent are rejected outright.
+
 ## What remains (evidence-gated)
 
 1. Owner-attested in-game values (class, level, hard ranks, attributes,

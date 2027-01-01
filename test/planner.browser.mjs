@@ -1999,6 +1999,39 @@ test("a delayed import response cannot replace a newer selection", async t => {
   await p.route("**/offline-import", (route) => route.continue());
 });
 
+test("a delayed import response cannot overwrite a rejected file", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const laura = new URL("../test/fixtures/d2s/real/TC79-Laura.d2s", import.meta.url);
+  if (!existsSync(laura)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let held = false;
+  await p.route("**/offline-import", async (route) => {
+    if (!held) { held = true; await gate; }
+    await route.continue();
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC79-Laura.d2s", mimeType: "application/octet-stream", buffer: await readFile(laura) });
+  await p.locator("#d2s-report").filter({ hasText: "Laura" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  // Laura's plan request is held. Select an empty file: the refusal
+  // must win, and Laura's late response must not replace it.
+  await p.setInputFiles("#d2s-file", { name: "empty.d2s", mimeType: "application/octet-stream", buffer: Buffer.alloc(0) });
+  await p.locator("#d2s-report").filter({ hasText: "empty" }).waitFor({ timeout: 10000 });
+  release();
+  await p.waitForTimeout(1500);
+  const text = await p.locator("#d2s-report").textContent();
+  assert.ok(text.includes("empty"), "the refusal must remain visible");
+  assert.ok(!text.includes("Review import"), "stale plan must not render the confirmation screen");
+  await p.route("**/offline-import", (route) => route.continue());
+});
+
 test("a superseded read failure cannot replace the current save verdict", async t => {
   const p = await session(t);
   await p.click("#builds");

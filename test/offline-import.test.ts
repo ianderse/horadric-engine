@@ -106,6 +106,31 @@ test("operation id distinguishes primary skill and projection choices", () => {
   assert.equal(planImport(items, base, { primarySkill: "Critical Strike" }).operationId, strike.operationId, "identical choices reuse the operation");
 });
 
+test("only transferred possessions are remembered: unselected items import later", () => {
+  const transferred = character({
+    weaponSets: { 0: [], 1: [] },
+    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 1, positionY: 1 }],
+  });
+  // First import transferred only Magefist; the stash also held a
+  // second item the player left unselected.
+  const revised = character({
+    digest: "synthetic-digest-3",
+    weaponSets: { 0: [], 1: [] },
+    inventory: [
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 1, positionY: 1 },
+      { location: "inventory", id: "unique:Nagelring", base: "rin", panelId: 5, locationId: 0, positionX: 2, positionY: 1 },
+    ],
+  });
+  const plan = planImport(items, revised, {
+    stashSelection: select(revised, 0, 1),
+    previousPool: [...transferred.weaponSets[0], ...transferred.weaponSets[1], ...transferred.inventory],
+  });
+  assert.equal(plan.stashAdditions.length, 1, "the unselected item still transfers on re-import");
+  assert.equal(plan.stashAdditions[0].name, "Nagelring");
+  assert.equal(plan.stashAdditions[0].base, "rin");
+  assert.ok(plan.report.omissions.some((o) => o.includes("unique:Magefist") && o.includes("already imported")));
+});
+
 test("hard ranks are preserved verbatim, gear bonuses never enter the draft", () => {
   const { draft, report } = mapNormalizedCharacter(items, character());
   assert.equal(report.level, 30);

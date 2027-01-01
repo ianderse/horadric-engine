@@ -722,10 +722,10 @@ if (!isMainThread) {
             previousPool,
           });
           plan.report.omissions.push(...omissions);
-          // Return the normalized pool so the browser can persist it
-          // as this character's previousPool for the next import.
-          const pool = [...(record.weaponSets[0] ?? []), ...(record.weaponSets[1] ?? []), ...record.inventory];
-          return send({ plan, pool });
+          // Return only the possessions actually transferred to the
+          // stash. Persisting the whole pool would wrongly suppress
+          // items the player left unselected on a later re-import.
+          return send({ plan, transferred: plan.transferred });
         } catch (e) {
           return send({ error: e instanceof Error ? e.message : "The decoded save could not be mapped." }, 502);
         }

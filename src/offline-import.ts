@@ -300,6 +300,9 @@ export interface ImportPlan {
   report: OfflineReport;
   /** Stash copies the player selected for transfer, one per possession. */
   stashAdditions: { id: string; kind: string; name: string; base?: string; rolls?: Record<string, number>; fillers?: (string | null)[] }[];
+  /** The pool entries behind `stashAdditions`, for previous-pool
+   *  persistence: only these may be remembered as already imported. */
+  transferred: NormalizedItem[];
   /** Stash possessions the player may select for transfer. */
   stashCandidates: StashCandidate[];
 }
@@ -370,6 +373,7 @@ export function planImport(
     }
   }
   const stashAdditions: ImportPlan["stashAdditions"] = [];
+  const transferred: NormalizedItem[] = [];
   const seen = new Set<string>();
   for (const s of options.stashSelection ?? []) {
     if (seen.has(s.key)) continue;
@@ -381,11 +385,11 @@ export function planImport(
       continue;
     }
     const copy = checkedCopy(items, pool[index], stashIds[index], report);
-    if (copy) stashAdditions.push(copy);
+    if (copy) { stashAdditions.push(copy); transferred.push(pool[index]); }
   }
   // The operation id names the exact draft the player reviewed:
   // primary skill, weapon set, projection and selection all change
   // the result, so all of them are part of the receipt identity.
   const operationId = fnv1a(`${record.digest}|${options.primarySkill ?? ""}|${options.selectedWeaponSet ?? record.activeWeaponSet}|${options.level99Projection ? 1 : 0}|${[...seen].sort().join(",")}`);
-  return { operationId, draft, report, stashAdditions, stashCandidates };
+  return { operationId, draft, report, stashAdditions, transferred, stashCandidates };
 }

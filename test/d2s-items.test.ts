@@ -81,6 +81,23 @@ test("a reduced JM count is rejected when the JM region has no socketed parent",
   }
 });
 
+test("a reduced count on a socketed fixture decodes to the identical character", () => {
+  // The JM count is advisory: an extras region is a legitimate part
+  // of the format (all 68 fixtures decode with one), so a count one
+  // short spills exactly one raw record into the extras region. The
+  // decoded character is byte-for-byte the same either way, which is
+  // why the count is not independently verifiable from the stream.
+  const name = "TC71-StraFoHdin.d2s";
+  const original = decodeCharacter(new Uint8Array(readFileSync(new URL(`../test/fixtures/d2s/real/${name}`, import.meta.url))));
+  const tampered = decodeCharacter(tamperCount(name, original.heroCount - 1));
+  assert.equal(tampered.items.length, original.items.length);
+  assert.deepEqual(
+    tampered.items.map((i) => [i.code, i.flags.locationId, i.socketChildren.map((c) => c.code).join(",")]),
+    original.items.map((i) => [i.code, i.flags.locationId, i.socketChildren.map((c) => c.code).join(",")]),
+  );
+  assert.equal(tampered.heroCount, original.heroCount - 1, "the declared count is the only thing that changed");
+});
+
 test("unknown item codes are refused, never guessed", () => {
   // A flag block followed by a Huffman code for "zzz" (a valid Huffman
   // sequence that is not an item code).

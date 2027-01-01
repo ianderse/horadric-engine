@@ -1,4 +1,4 @@
-import { CLASS_NAMES, num, parseClass } from "./data.ts";
+import { CLASS_NAMES, DATA_REVISION, num, parseClass } from "./data.ts";
 import { SLOTS, type Request } from "./optimize.ts";
 import type { Service } from "./service.ts";
 
@@ -50,5 +50,7 @@ export function catalog(s: Service, character: string, level: number, roll: Requ
   const fillers = [...d.gems.values()]
     .filter((g) => g.code && num(d.bases.get(g.code)?.levelreq) <= level)
     .map((g) => ({ code: g.code, name: g.name }));
-  return { classes: Object.values(CLASS_NAMES), skills, gear, fillers };
+  // The revision travels with the catalog so the interface can tell a player
+  // when a received build was written against different tables.
+  return { classes: Object.values(CLASS_NAMES), skills, gear, fillers, revision: DATA_REVISION };
 }

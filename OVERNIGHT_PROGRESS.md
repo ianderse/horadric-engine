@@ -181,7 +181,84 @@ Open gap: the installed-filler sub-case of task 2.2 is verified at the shared
 inventory layer and through copy transport, not with a dedicated
 hireling-versus-hero socket fixture (see the note in that change's tasks.md).
 
-### 3. repair-build-exchange — not started
+### 3. repair-build-exchange — implemented and verified
+
+Format (`web/share.js`, format version 2; `web/share.d.ts` regenerated):
+
+- Charm placements are addressed by document-local references (`ref` →
+  `share-ref-N`), never by a stored `copyId`, so two charms of one base stay two
+  entries and no sender identity can resolve inside the receiver's stash.
+- Private fields are refused, not filtered: `copyId`, `price`, `ownership`,
+  `stashRevision`, `inventory` and any unknown key at payload, equipment, charm,
+  placement, snapshot, mod and hireling depth produce a named error.
+- Bounds: 8 KiB link, 256 KiB document, 80 charms, 40-character revision string;
+  `shareSizes` reports json/file/link bytes and which side fits, and the
+  sanitized file carries what the link cannot.
+- Version 1 links still decode (`legacy: true`, a note saying the board carries
+  no accepted values) and get sequential throwaway ids.
+- `dataRevision` is the sender's own claim, kept verbatim as text and neutralised
+  to `undefined` when it is not a string.
+
+`src/catalog.ts` now returns `revision: DATA_REVISION` (`f47a440`) so the
+interface can name both tables. `npm run build` bundles `src/server.ts` and
+`src/cli.ts` only, so the tracked `dist/` bundles are byte-identical after this
+change (verified: `git diff --stat dist/` empty).
+
+Interface (`web/app.js`): one `reviewShared()` path for a link fragment, a pasted
+link or code, a file and a previously kept entry; nothing writes to storage on
+arrival — `lib.putNamed("shared", …)` before the preview is gone from both entry
+points. The review recomputes on the local engine and drops a late answer when
+its review has been closed or replaced (`received !== r || r.token !== token`).
+A link opened in an already-loaded planner is consumed by a `hashchange`
+listener, and the fragment is cleared whether or not it decodes. Keep (with
+label and receiver-only tags), Fork, filter, preview and delete live in the
+received list; `#shared-filter` is bound only when it exists. "Compare with your
+active build" evaluates both drafts here and only prints a damage delta when
+primary, objective and difficulty match, otherwise it says the figures are not
+measuring the same thing.
+
+Tests: `test/share.test.ts` is 11 tests (was 9), covering the round trip for two
+charms plus exact hireling gear, reference validation (unknown, duplicate,
+non-positive refs), refused private fields, hostile labels, a lying
+`dataRevision`, refused sender tags, decode-order independence of the throwaway
+ids, and both sides of both size limits. `test/planner.browser.mjs` is 18 tests,
+two new:
+
+- Two planner processes on two ports, receiver in a phone-width profile. The
+  sender's disclosure named "2 placed charms on a 10×8 board (1 with accepted
+  values)" and the hireling line; link and file were generated with no request
+  leaving that page (all captured requests same-origin). A third-party decode of
+  the link carried no sender copy id, no `ownership`, no `stashRevision`, and its
+  only copy ids were `share-ref-1`/`share-ref-2`. Opening the link on the other
+  port wrote nothing: library rows and the received list were identical before
+  and after dismissal, the address bar lost the fragment, a reload still showed
+  nothing kept, and every one of the receiver's requests went to its own origin.
+  Double-clicking Keep left one entry with `#comet #ladder`; the fork scored
+  exactly the reviewed figure, kept both charm placements and the hireling's item
+  in its own disclosure, and survived deleting the received copy across a reload.
+- The adversarial review: a label of `<img src=x onerror=alert(1)>` arrived as
+  the input's value, produced no element in the review or in the kept list, and
+  kept its literal text; "sender deadbeef · this planner f47a440 — different
+  tables" was displayed; with `/inspect` held for 400 ms, opening a second link
+  before the first answer arrived never painted the superseded answer (every
+  observed `#rcv-out` text checked); a refused `shared`-store write reported
+  "Could not keep it … Nothing was half-written" and the retry produced exactly
+  one entry; while `builds` writes were failing, Fork refused with "your current
+  edits could not be saved, so the fork was not created", wrote nothing, and
+  succeeded once storage worked.
+
+Verification at `f47a440`: `npm run build` ok; `npm run typecheck` 0 errors;
+`node --experimental-strip-types --test test/*.test.ts` 169 passed;
+`npm run test:browser` 18 passed (1440 and 390 px);
+`openspec validate --all --strict` 23 passed; `git diff --check` clean.
+
+Open gaps: the residuals listed at the end of
+`openspec/changes/repair-build-exchange/tasks.md`. One flake was seen once —
+`stale shared stash editor cannot overwrite another tab's saved resources`
+timed out waiting for "Save failed" in a run where the new exchange test also
+ran; every subsequent full run was 18/18, including two consecutive ones after
+the last edit. Not fixed here because the cause is not visible in the code and
+the failure did not reproduce on demand.
 
 ### 4. complete-planner-controls — not started
 

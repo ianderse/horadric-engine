@@ -17,8 +17,24 @@ before(async () => {
   assert.ok(url);
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || "chrome" });
 });
+let server2, url2;
+/** A second planner on its own port, standing in for another player's machine. */
+async function secondPlanner() {
+  if (url2) return url2;
+  server2 = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  for await (const line of createInterface({ input: server2.stdout })) {
+    url2 = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    if (url2) break;
+  }
+  assert.ok(url2, "a second planner should start");
+  return url2;
+}
+
 after(async () => {
   server?.kill();
+  server2?.kill();
   await browser?.close();
 });
 
@@ -687,4 +703,300 @@ for (const mobile of [false, true]) test(`hireling gear is staged, verified, und
   await p.locator("#sheet").filter({ hasText: "Carrying: Weapon The Gnasher" }).waitFor({ state: "attached" });
   await p.waitForFunction(() => document.getElementById("sheet").textContent.includes("Helm Tarnhelm"));
   assert.equal(await p.textContent("#damage"), baseline);
+});
+
+// The exchange, end to end: one planner projects a build, another opens it in
+// its own browser profile on its own port, with an empty library. Opening must
+// not write anything, keeping must be explicit, and forking must be independent.
+test("a shared build opens read-only on another machine, then keeps and forks on request", async t => {
+  const { decodeShare } = await import("../web/share.js");
+  const sender = await session(t);
+  await install(sender, {
+    equipment: {
+      armor: { id: "unique:Spirit Forge", base: "xng", fillers: ["r09", null], copyId: "sender-copy-1" },
+      ring1: { id: "unique:Ring of Engagement", base: "rin" },
+    },
+    charms: {
+      grid: { width: 10, height: 8 },
+      placements: [
+        { copyId: "sender-charm-1", code: "cm1", x: 0, y: 0, snapshot: { code: "cm1", mods: [{ stat: "allskills", min: 1, max: 1 }] } },
+        { copyId: "sender-charm-2", code: "cm1", x: 1, y: 0 },
+      ],
+    },
+    mercenary: {
+      variant: "Desert Mercenary|Def-Normal|2|1", level: 43,
+      gear: { weapon: { id: "unique:The Gnasher", base: "hax", copyId: "sender-merc-copy", rolls: { "3:dmg%": 88 } } },
+    },
+  });
+  const senderOut = [];
+  sender.on("request", (r) => senderOut.push(r.url()));
+  await sender.click("#share");
+  await sender.fill("#share-label", "Sent build");
+  await sender.click("#share-form button");
+  const disclosure = await sender.textContent("#content");
+  assert.match(disclosure, /2 placed charms/);
+  assert.match(disclosure, /hireling Desert Mercenary\|Def-Normal\|2\|1 at level 43 with 1 item/);
+  assert.match(disclosure, /document-local references/);
+  const link = await sender.textContent("#share-link");
+  await sender.click("#share-download");
+  const code = link.split("#share=")[1];
+  // Generating a link and a file is a local act: nothing left this machine.
+  assert.ok(senderOut.every((u) => u.startsWith(url)), `sharing must not upload, saw: ${senderOut.filter((u) => !u.startsWith(url)).join(", ")}`);
+  // What actually leaves the machine, decoded by a third party.
+  const wire = JSON.stringify(decodeShare(code));
+  for (const sentinel of ["sender-copy-1", "sender-charm-1", "sender-charm-2", "sender-merc-copy", "stashRevision", "ownership", "price", "stockId"]) {
+    assert.ok(!wire.includes(sentinel), `the shared document must not carry ${sentinel}`);
+  }
+  const arrived = decodeShare(code);
+  const placements = arrived.draft.charms.placements;
+  assert.deepEqual(placements.map((p) => [p.copyId, p.x, p.y]), [["share-ref-1", 0, 0], ["share-ref-2", 1, 0]]);
+  assert.equal(placements[0].snapshot.mods[0].max, 1, "the one charm that carried accepted values still does");
+  assert.equal(arrived.draft.mercenary.gear.weapon.rolls["3:dmg%"], 88, "the hireling keeps its roll");
+  assert.equal(arrived.dataRevision, "f47a440");
+  // Every charm identity that arrives is a throwaway reference, so the receiver
+  // cannot even name a copy the sender owned.
+  assert.deepEqual([...new Set(JSON.stringify(arrived).match(/"copyId":"[^"]+"/g) ?? [])].sort(),
+    ['"copyId":"share-ref-1"', '"copyId":"share-ref-2"']);
+
+  const receiver = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const sheetText = async () => await rp.locator("#sheet").textContent();
+  const disclosures = async () => {
+    await rp.click("#share");
+    await rp.locator("#share-form").waitFor();
+    const text = await rp.textContent("#content");
+    await rp.click("#close");
+    await rp.locator("#modal").waitFor({ state: "hidden" });
+    return text;
+  };
+  const errors = [], outbound = [];
+  receiver.on("page", (page) => {
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (r) => outbound.push(r.url()));
+  });
+  receiver.setDefaultTimeout(8000);
+  const rp = await receiver.newPage();
+  const other = (await secondPlanner()).replace("http://", "");
+  await rp.goto(await secondPlanner());
+  await rp.locator("#damage").filter({ hasText: "212.9" }).waitFor();
+  const libraryCount = async () => {
+    await rp.click("#builds");
+    await rp.locator("#library-list").waitFor();
+    const n = await rp.locator("#library-list .library-row").count();
+    await rp.click("#close");
+    await rp.locator("#modal").waitFor({ state: "hidden" });
+    return n;
+  };
+  const keptCount = async () => {
+    await rp.click("#share");
+    await rp.locator("#shared-list").waitFor();
+    const n = await rp.locator("#shared-list [data-shared-open]").count();
+    const empty = (await rp.textContent("#shared-list")).includes("Nothing kept yet");
+    await rp.click("#close");
+    await rp.locator("#modal").waitFor({ state: "hidden" });
+    return { n, empty };
+  };
+  const buildsBefore = await libraryCount();
+  assert.deepEqual(await keptCount(), { n: 0, empty: true }, "an empty collection to begin with");
+
+  // Opening the link: a review, not an import.
+  await rp.goto(await secondPlanner() + "#share=" + code);
+  await rp.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor();
+  const reviewed = await rp.textContent("#rcv-out");
+  const reviewedNumber = reviewed.match(/([\d.]+) average damage/)?.[1];
+  assert.ok(reviewedNumber, `the review should show a locally computed figure, saw: ${reviewed}`);
+  // Compare against the receiver's own active build, scored on the same tables.
+  await rp.click("#rcv-compare");
+  await rp.locator("#rcv-cmp").filter({ hasText: "Both columns were computed on this machine" }).waitFor();
+  const cmp = await rp.textContent("#rcv-cmp");
+  assert.ok(cmp.includes(reviewedNumber), "the received column is the figure just recomputed here");
+  assert.match(cmp, /Fire Ball|unset/);
+  assert.match(cmp, /damage per hit for the received build|No damage delta/);
+  assert.match(await rp.textContent("#content"), /2 placed charms on a 10×8 board, 1 with accepted values/);
+  assert.match(await rp.textContent("#content"), /Hireling: Desert Mercenary\|Def-Normal\|2\|1 · level 43/);
+  assert.match(await rp.textContent("#content"), /sender f47a440/);
+  await rp.click("#rcv-close");
+  await rp.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await libraryCount(), buildsBefore, "opening a link created no build");
+  assert.deepEqual(await keptCount(), { n: 0, empty: true }, "opening a link kept nothing");
+  assert.ok(!rp.url().includes("#share="), "the consumed fragment leaves the address bar");
+  await rp.reload();
+  await rp.locator("#damage").filter({ hasText: "212.9" }).waitFor();
+  assert.deepEqual(await keptCount(), { n: 0, empty: true }, "a reload still shows nothing kept");
+  assert.equal(await libraryCount(), buildsBefore, "and no extra draft");
+  assert.ok(outbound.every((u) => u.startsWith(url2)), `the receiver only ever asked its own planner, saw: ${outbound.filter((u) => !u.startsWith(url2)).join(", ")}`);
+  assert.ok(outbound.some((u) => u.includes(other)), "and it did talk to a planner");
+
+  // Keeping is explicit, and a double click is one entry.
+  await rp.goto(await secondPlanner() + "#share=" + code);
+  await rp.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor();
+  await rp.fill("#rcv-label", "From a friend");
+  await rp.fill("#rcv-tags", "comet, ladder");
+  await rp.dblclick("#rcv-keep");
+  await rp.locator("#rcv-out").filter({ hasText: /Kept as “From a friend”/ }).waitFor();
+  assert.equal(await rp.locator("#shared-list").count(), 0);
+  await rp.click("#rcv-close");
+  await rp.locator("#modal").waitFor({ state: "hidden" });
+  const kept = await keptCount();
+  assert.equal(kept.n, 1, "two clicks on Keep leave exactly one entry");
+  const listText = await (async () => {
+    await rp.click("#share");
+    await rp.locator("#shared-list").waitFor();
+    const text = await rp.textContent("#shared-list");
+    await rp.click("#close");
+    await rp.locator("#modal").waitFor({ state: "hidden" });
+    return text;
+  })();
+  assert.match(listText, /From a friend/);
+  assert.match(listText, /#comet #ladder/, "tags come back with the entry");
+
+  // Fork: an unrestricted editable build that no longer needs the received copy.
+  await rp.click("#share");
+  await rp.locator("#shared-list [data-shared-fork]").click();
+  await rp.locator("#modal").waitFor({ state: "hidden" });
+  await rp.locator("#columns:not([inert])").waitFor();
+  // The fork scores exactly what the read-only review promised.
+  await rp.locator("#damage").filter({ hasText: reviewedNumber }).waitFor();
+  const forked = await rp.textContent("#damage");
+  assert.match(await sheetText(), /Mercenary · Desert Mercenary/);
+  // The fork still carries both charm placements and the hireling's item: the
+  // share projection is what a fork starts from, and it does not lose geometry.
+  const onFork = await disclosures();
+  assert.match(onFork, /2 placed charms on a 10×8 board \(1 with accepted values\)/);
+  assert.match(onFork, /hireling Desert Mercenary\|Def-Normal\|2\|1 at level 43 with 1 item/);
+  assert.equal(await rp.locator("#savestate").innerText(), "Saved");
+  assert.equal(await libraryCount(), buildsBefore + 1);
+
+  // Deleting the received copy leaves the fork alone.
+  await rp.on("dialog", (d) => d.accept());
+  await rp.click("#share");
+  await rp.locator("#shared-list [data-shared-delete]").click();
+  await rp.locator("#shared-list").filter({ hasText: "Nothing kept yet" }).waitFor();
+  await rp.click("#close");
+  await rp.reload();
+  await rp.waitForFunction(() => document.getElementById("sheet").textContent.includes("Mercenary · Desert Mercenary")
+    && /\d/.test(document.getElementById("damage").textContent));
+  assert.equal(await rp.textContent("#damage"), forked, "the fork survived its source being deleted");
+  assert.equal(await libraryCount(), buildsBefore + 1);
+  assert.ok(outbound.every((u) => u.startsWith(url2)), "still no request left the receiver's machine");
+  await receiver.close();
+  assert.deepEqual(errors, []);
+});
+
+// The adversarial half of the review: prose that must stay text, a preview that
+// is replaced while its evaluation is still in flight, and storage that refuses
+// the first write.
+test("a received copy stays inert text, drops a superseded preview and survives a failed write", async t => {
+  const { encodeShare, projectForShare } = await import("../web/share.js");
+  const base = {
+    class: "Sorceress", level: 55, difficulty: "nightmare", questsDone: true, spareStats: "vitality",
+    roll: "avg", objective: "hit", constraints: {}, skill: "Fire Ball",
+    equipment: { ring1: { id: "unique:Ring of Engagement", base: "rin" } }, locks: [],
+    ranks: { "Fire Ball": 10, "Fire Bolt": 1 }, keep: {},
+  };
+  const code = (draft, label) => encodeShare(projectForShare(draft, { label, dataRevision: "deadbeef" }));
+  // The superseded document names a hireling this planner's tables do not know,
+  // so its answer is visually distinct from the newer one's.
+  const staleCode = code({ ...base, mercenary: { variant: "Not A Hireling|1", level: 9 } }, "Superseded link");
+  const freshCode = code({ ...base, level: 70 }, "<img src=x onerror=alert(1)>");
+
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const errors = [];
+  ctx.on("page", (page) => page.on("pageerror", (e) => errors.push(e.message)));
+  ctx.setDefaultTimeout(8000);
+  const p = await ctx.newPage();
+  await p.route("**/inspect", async (route) => { await new Promise((r) => setTimeout(r, 400)); await route.continue(); });
+  await p.goto(url);
+  await p.locator("#damage").filter({ hasText: "212.9" }).waitFor();
+  await p.evaluate(() => {
+    window.__out = [];
+    new MutationObserver(() => {
+      const o = document.getElementById("rcv-out");
+      if (o) window.__out.push(o.textContent.trim());
+    }).observe(document.getElementById("modal"), { childList: true, subtree: true, characterData: true });
+  });
+
+  // Two links in quick succession: the first preview is still being evaluated
+  // when the second replaces it, so only the token guard can keep its answer off
+  // the screen.
+  await p.goto(url + "#share=" + staleCode);
+  await new Promise((r) => setTimeout(r, 120));
+  await p.goto(url + "#share=" + freshCode);
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor();
+  const body = await p.textContent("#content");
+  assert.match(body, /level 70 · nightmare/, "the newest review is what stands");
+  assert.ok(!(await p.inputValue("#rcv-label")).includes("Superseded"), "the superseded label is not on screen");
+  assert.equal(await p.inputValue("#rcv-label"), "<img src=x onerror=alert(1)>", "the label arrives verbatim as data");
+  assert.equal(await p.locator("#content img").count(), 0, "and is never turned into an element");
+  assert.match(body, /sender deadbeef · this planner f47a440 — different tables/, "changed tables are disclosed");
+  const painted = await p.evaluate(() => window.__out);
+  assert.ok(painted.some((t) => t.includes("computed here")), "the newer answer did arrive");
+  assert.ok(!painted.some((t) => t.includes("cannot score it")),
+    `a superseded preview must never paint, saw: ${JSON.stringify(painted)}`);
+
+  // A refused write is reported, and the retry leaves exactly one entry.
+  await p.evaluate(() => {
+    const proto = IDBObjectStore.prototype, put = proto.put;
+    proto.put = function (...args) {
+      if (this.name === "shared") { proto.put = put; throw new Error("simulated storage failure"); }
+      return put.apply(this, args);
+    };
+  });
+  await p.click("#rcv-keep");
+  await p.locator("#rcv-out").filter({ hasText: /Could not keep it: .*Nothing was half-written/ }).waitFor();
+  await p.click("#rcv-keep");
+  await p.locator("#rcv-out").filter({ hasText: /^Kept as / }).waitFor();
+  await p.click("#rcv-close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.click("#share");
+  await p.locator("#shared-list").waitFor();
+  assert.equal(await p.locator("#shared-list [data-shared-open]").count(), 1, "one refused write plus one retry is one entry");
+  assert.match(await p.textContent("#shared-list"), /<img src=x onerror=alert\(1\)>/);
+  assert.equal(await p.locator("#shared-list img").count(), 0, "the kept label stays text in the list too");
+  await p.click("#close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  // Forking refuses to run while the active build cannot be saved, then works.
+  const rows = async () => {
+    await p.click("#builds");
+    await p.locator("#library-list").waitFor();
+    const n = await p.locator("#library-list .library-row").count();
+    await p.click("#close");
+    await p.locator("#modal").waitFor({ state: "hidden" });
+    return n;
+  };
+  const before = await rows();
+  // Held until the fork has been refused: the retry has to find storage healthy,
+  // otherwise the refusal would prove nothing about the pending save.
+  await p.evaluate(() => {
+    const proto = IDBObjectStore.prototype, put = proto.put;
+    window.__unpatchBuilds = () => { proto.put = put; };
+    proto.put = function (...args) {
+      if (this.name === "builds") throw new Error("simulated storage failure");
+      return put.apply(this, args);
+    };
+  });
+  await p.fill("#rank", "11");
+  await p.press("#rank", "Tab");
+  await p.waitForFunction(() => /fail|conflict/i.test(document.getElementById("savestate").textContent));
+  await p.click("#share");
+  await p.locator("#shared-list [data-shared-open]").click();
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor();
+  await p.click("#rcv-fork");
+  await p.locator("#status").filter({ hasText: "could not be saved, so the fork was not created" }).waitFor();
+  await p.click("#rcv-close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await rows(), before, "no half-built fork was written");
+  await p.evaluate(() => window.__unpatchBuilds());
+  await p.click("#share");
+  await p.locator("#shared-list [data-shared-open]").click();
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor();
+  await p.click("#rcv-fork");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#columns:not([inert])").waitFor();
+  assert.equal(await rows(), before + 1, "once the save works, the fork is an ordinary build");
+  assert.equal(await p.locator("#savestate").innerText(), "Saved");
+  await ctx.close();
+  // The injected IndexedDB failures are thrown inside the transaction's own
+  // event handler, so the page reports them once each; nothing else may throw.
+  assert.ok(errors.every((e) => e.includes("simulated storage failure")), `unexpected page errors: ${JSON.stringify(errors)}`);
 });

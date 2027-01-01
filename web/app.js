@@ -11,7 +11,10 @@ import {
   removeCopy, serializeStash, setBaseCount, setRuneCount, updateCopy, validateStash,
 } from "./stash.js";
 import { decodeD2s } from "./d2s.js";
-import { decodeShare, encodeShare, projectForShare, shareFileText, sharePreview } from "./share.js";
+import {
+  MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare,
+  projectForShare, shareFileText, sharePreview, shareSizes,
+} from "./share.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) =>
   String(s ?? "").replace(
@@ -65,7 +68,8 @@ const starterDraft = () => ({
   locks: ["gloves"],
 });
 let d = starterDraft();
-let cat,
+let localRevision = "",
+  cat,
   tab,
   selected = d.skill,
   version = 0,
@@ -647,6 +651,7 @@ async function refresh(reload = false, pointsOnly = false) {
       const data = await post("catalog", { class: d.class, level: d.level, roll: d.roll });
       if (v !== version) return;
       cat = data;
+      localRevision = cat.revision ?? "";
       $("columns").inert = false;
     } catch (e) {
       status(e.message, true);
@@ -1337,74 +1342,252 @@ async function compareBuilds() {
   void evaluate();
 }
 async function showShare() {
-  const preview = sharePreview(d);
+  const preview = sharePreview(d, { dataRevision: localRevision || undefined });
   open("Share build", `
     <p class="hint">Recipients decode locally in their own planner. The payload is readable by anyone who sees the link; browser history may keep it. Ownership limits are removed, so recipients search unrestricted.</p>
-    <p><strong>Included:</strong> ${esc(preview.included.join(" · "))}</p>
-    <p><strong>Excluded:</strong> ${esc(preview.excluded.join(" · "))}</p>
-    ${preview.ownershipRemoved ? `<p class="bad">This build has ownership restrictions. The shared copy drops them.</p>` : ""}
+    <p><strong>What the shared document contains:</strong></p>
+    <ul>${preview.included.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+    <p><strong>Never included:</strong> ${esc(preview.excluded.join(" · "))}</p>
+    ${preview.dropped.length ? `<p class="bad">${esc(preview.dropped.join(" "))}</p>` : ""}
+    <p class="hint">Link ${preview.linkBytes} bytes (budget ${MAX_LINK_BYTES}) · sanitized file ${preview.fileBytes} bytes (limit ${MAX_DECODED_BYTES}).</p>
     <form id="share-form"><label>Public label (optional)<input id="share-label" placeholder="e.g. Hell Fire Ball"></label><button class="gold">Create link</button></form>
     <p id="share-out" role="status"></p>
-    <div class="actions"><button id="share-download">Download sanitized file</button><button id="share-open">Open a shared build…</button></div>
+    <div class="actions"><button id="share-download" ${preview.fileFits ? "" : "disabled"}>Download sanitized file</button><button id="share-open">Open a shared build…</button></div>
     <div id="shared-list"></div>`);
   const renderShared = async () => {
     const entries = await lib.allNamed("shared").catch(() => []);
-    $("shared-list").innerHTML = entries.length ? `<h3>Received builds</h3>` + entries.map((e) => `<div class="library-row"><div><strong>${esc(e.label || "Shared build")}</strong> <small>${esc(e.draft?.class ?? "")} · level ${e.draft?.level ?? "?"}${e.dataRevision ? " · data " + esc(e.dataRevision) : ""}</small></div>
-      <div class="actions"><button data-shared-open="${esc(e.key)}">Preview</button><button data-shared-fork="${esc(e.key)}">Fork</button><button data-shared-delete="${esc(e.key)}">Delete</button></div></div>`).join("") : "";
+    const term = $("shared-filter")?.value.trim().toLowerCase() ?? "";
+    const shown = term
+      ? entries.filter((e) => `${e.label ?? ""} ${(e.tags ?? []).join(" ")}`.toLowerCase().includes(term))
+      : entries;
+    $("shared-list").innerHTML = `<h3>Received builds</h3>` + (entries.length === 0
+      ? `<p class="hint">Nothing kept yet. Opening a link never saves it; use Keep in collection in the preview.</p>`
+      : `<label>Filter<input id="shared-filter" placeholder="label or tag" value="${esc(term)}"></label>` +
+        (shown.length === 0 ? `<p class="hint">No kept build matches that filter.</p>` : shown.map((e) => `<div class="library-row"><div><strong>${esc(e.label || "Shared build")}</strong>${(e.tags ?? []).map((t) => ` <small>#${esc(t)}</small>`).join("")} <small>${esc(e.draft?.class ?? "")} · level ${e.draft?.level ?? "?"}${e.dataRevision ? " · data " + esc(e.dataRevision) : ""}</small></div>
+      <div class="actions"><button data-shared-open="${esc(e.key)}">Preview</button><button data-shared-fork="${esc(e.key)}">Fork</button><button data-shared-delete="${esc(e.key)}">Delete</button></div></div>`).join("")));
+    // The filter box only exists once something has been kept.
+    if ($("shared-filter")) $("shared-filter").oninput = () => void renderShared();
     $("shared-list").onclick = async (ev) => {
       const b = ev.target.closest("button");
       if (!b) return;
       const entry = entries.find((x) => x.key === (b.dataset.sharedOpen || b.dataset.sharedFork || b.dataset.sharedDelete));
       if (!entry) return;
-      if (b.dataset.sharedOpen) showSharedPreview(entry);
+      if (b.dataset.sharedOpen) {
+        reviewShared({ ...entry, keptKey: entry.key, notes: [] }, "your kept collection");
+        return;
+      }
       if (b.dataset.sharedDelete) {
         if (!confirm(`Remove “${entry.label || "Shared build"}” from the local collection? Forks you made are unaffected.`)) return;
         await lib.removeNamed("shared", entry.key);
-        renderShared();
+        if (received?.key === entry.key) { received = null; $("modal").close(); }
+        void renderShared();
       }
       if (b.dataset.sharedFork) {
         if (!(await flushSave())) { status("Your current edits could not be saved, so the fork was not created.", true); return; }
-        const created = await lib.create(newRecord(entry.label || "Shared build", entry.draft));
+        const created = await lib.create(newRecord(entry.label || "Shared build", structuredClone(entry.draft), entry.dataRevision));
         await switchTo(created);
         $("modal").close();
-        status(`Forked “${displayName(created)}”.`);
+        status(`Forked “${displayName(created)}”. It stays yours if you delete the received copy.`);
       }
     };
   };
   $("share-form").onsubmit = (e) => {
     e.preventDefault();
     const label = $("share-label").value.trim() || undefined;
-    const payload = projectForShare(d, { label });
+    const payload = projectForShare(d, { label, dataRevision: localRevision || undefined });
+    const sizes = shareSizes(payload);
     try {
       const code = encodeShare(payload);
-      $("share-out").innerHTML = `<p>Link (fragment only — nothing is sent anywhere):</p><p><code>${esc(location.origin + location.pathname + "#share=" + code)}</code></p>
+      $("share-out").innerHTML = `<p>Link (fragment only — nothing is sent anywhere, ${sizes.linkBytes} bytes):</p><p><code id="share-link">${esc(location.origin + location.pathname + "#share=" + code)}</code></p>
         <p><button id="share-copy">Copy code</button></p>`;
       $("share-copy").onclick = async () => { await navigator.clipboard.writeText(code); $("share-copy").textContent = "Copied"; };
     } catch (err) {
-      $("share-out").innerHTML = `<p class="bad">${esc(err.message)}</p><p>Use the sanitized file instead — it contains the same public projection.</p>`;
+      $("share-out").innerHTML = `<p class="bad">${esc(err.message)}</p><p>The sanitized file below is the same document, in full.</p>`;
     }
   };
   $("share-download").onclick = () => {
-    download("horadric-shared-build.json", shareFileText(projectForShare(d, { label: $("share-label")?.value.trim() || undefined })));
+    download("horadric-shared-build.json", shareFileText(projectForShare(d, { label: $("share-label")?.value.trim() || undefined, dataRevision: localRevision || undefined })));
   };
   $("share-open").onclick = () => showSharedImport();
   await renderShared();
 }
 
-function showSharedPreview(entry) {
-  open("Shared build (read-only)", `
-    <p class="hint">Received content is untrusted. Scores are recomputed locally; nothing was saved. <strong>${esc(entry.label || "Shared build")}</strong> · ${esc(entry.draft.class)} · level ${entry.draft.level}${entry.dataRevision ? ` · sender data revision ${esc(entry.dataRevision)}` : ""} · Ownership limits removed.</p>
-    <p>Primary: ${esc(entry.draft.skill || "unset")} · Difficulty: ${esc(entry.draft.difficulty)} · Ranks: ${esc(Object.entries(entry.draft.ranks ?? {}).map(([k, v]) => `${k} ${v}`).join(", ") || "none")}</p>
-    <p>Gear: ${esc(Object.entries(entry.draft.equipment ?? {}).map(([s, eq]) => `${s}: ${eq.id} (${eq.base})`).join(" · ") || "empty")}</p>
-    <div class="actions sticky"><button id="shared-close">Close without saving</button><button id="shared-fork" class="gold">Fork editable copy</button></div>`);
-  $("shared-close").onclick = () => $("modal").close();
-  $("shared-fork").onclick = async () => {
+// One in-memory review for every way a build can arrive: a link fragment, a
+// pasted link or code, a file, or a copy kept earlier. Nothing is written here.
+// Keep and Fork are the only paths into storage, and the figures shown are
+// recomputed against this machine's tables, never taken from the sender.
+let received = null;
+
+function reviewShared(decoded, source) {
+  received = {
+    label: decoded.label ?? "", tags: [...(decoded.tags ?? [])],
+    dataRevision: decoded.dataRevision, version: decoded.version, legacy: !!decoded.legacy,
+    notes: [...(decoded.notes ?? [])], draft: structuredClone(decoded.draft),
+    key: decoded.keptKey ?? null, source, saving: false,
+    token: (received?.token ?? 0) + 1,
+  };
+  void renderReceived();
+}
+
+/** Side-by-side of a received snapshot against the live build, both evaluated
+ *  here. Damage is only ever compared when the two builds are scored under the
+ *  same primary skill, objective and difficulty, as in the saved-build compare. */
+function versusHtml(theirs, mine, theirsAnswer, mineAnswer) {
+  const scored = (a) => !!a && !a.error && Number.isFinite(a.result?.averageDamagePerHit);
+  const num = (a, pick) => {
+    if (!a || a.error) return `<span class="bad">not scored here</span>`;
+    const v = pick(a.result ?? {});
+    return v === undefined || v === null ? "—" : esc(String(typeof v === "number" && Number.isFinite(v) ? Math.round(v * 10) / 10 : v));
+  };
+  const damage = (a) => num(a, (res) => (Number.isFinite(res?.averageDamagePerHit) ? res.averageDamagePerHit : undefined));
+  const sheet = (a, key) => num(a, (res) => res?.sheet?.[key]);
+  const resistances = (a) => (a && !a.error ? ["fireRes", "coldRes", "lightRes", "poisonRes"].map((k) => sheet(a, k)).join(" / ")
+    : `<span class="bad">not scored here</span>`);
+  const legal = (a) => (!a || a.error ? `<span class="bad">not scored here</span>`
+    : a.result?.feasible ? "legal on your tables" : `short: ${esc((a.result?.unmet ?? []).join("; ") || "unknown")}`);
+  const sameDeal = theirs.skill && theirs.skill === mine.skill
+    && theirs.difficulty === mine.difficulty && (theirs.objective ?? "hit") === (mine.objective ?? "hit");
+  const delta = scored(theirsAnswer) && scored(mineAnswer) && sameDeal
+    ? theirsAnswer.result.averageDamagePerHit - mineAnswer.result.averageDamagePerHit
+    : null;
+  const row = (label, a, b) => `<tr><th>${label}</th><td>${a}</td><td>${b}</td></tr>`;
+  return `<table>
+    <caption class="hint">Both columns were computed on this machine from the same tables. The sender's own figures never arrived and are not shown.</caption>
+    ${row("Build", `${esc(theirs.class)} · level ${theirs.level} · ${esc(theirs.difficulty)}`, `${esc(mine.class)} · level ${mine.level} · ${esc(mine.difficulty)}`)}
+    ${row("Primary", esc(theirs.skill || "unset"), esc(mine.skill || "unset"))}
+    ${row("Damage per hit", damage(theirsAnswer), damage(mineAnswer))}
+    ${row("Frames per cast", num(theirsAnswer, (r) => r?.throughput?.frames), num(mineAnswer, (r) => r?.throughput?.frames))}
+    ${row("Life", sheet(theirsAnswer, "life"), sheet(mineAnswer, "life"))}
+    ${row("Fire / cold / lightning / poison", resistances(theirsAnswer), resistances(mineAnswer))}
+    ${row("Requirements", legal(theirsAnswer), legal(mineAnswer))}
+    ${row("Charms placed", String(theirs.charms?.placements.length ?? 0), String(mine.charms?.placements.length ?? 0))}
+    ${row("Hireling", theirs.mercenary ? `${esc(theirs.mercenary.variant)} · level ${theirs.mercenary.level}` : "none",
+      mine.mercenary ? `${esc(mine.mercenary.variant)} · level ${mine.mercenary.level}` : "none")}
+  </table>
+  ${delta === null
+    ? `<p class="hint">No damage delta: the two builds do not share a primary skill, objective and difficulty, so their damage figures are not measuring the same thing.</p>`
+    : `<p>${delta >= 0 ? "+" : "−"}${Math.abs(Math.round(delta * 10) / 10)} damage per hit for the received build under these assumptions.</p>`}`;
+}
+
+async function renderReceived() {
+  const r = received;
+  if (!r) return;
+  const token = r.token;
+  const charmCount = r.draft.charms?.placements.length ?? 0;
+  const charmValues = r.draft.charms ? r.draft.charms.placements.filter((p) => p.snapshot?.mods?.length).length : 0;
+  const gear = Object.entries(r.draft.equipment ?? {});
+  const merc = r.draft.mercenary;
+  const tablesDiffer = r.dataRevision && localRevision && r.dataRevision !== localRevision;
+  // Built from pieces rather than one nested template literal: this block has
+  // to interpolate HTML the sender chose, and flat concatenation keeps that
+  // escaping visible line by line.
+  const rankText = Object.entries(r.draft.ranks ?? {}).map(([k, v]) => k + " " + v).join(", ") || "no hard ranks";
+  const gearText = gear.map(([s, eq]) => s + ": " + eq.id + " (" + eq.base + ")").join(" \u00b7 ") || "empty";
+  const mercText = merc
+    ? "Hireling: " + merc.variant + " \u00b7 level " + merc.level + " \u00b7 " +
+      Object.entries(merc.gear ?? {}).map(([s, eq]) => s + ": " + eq.id + " (" + eq.base + ")").join(", ") +
+      (merc.effectsEnabled === false ? " \u00b7 effects switched off by the sender" : "")
+    : "";
+  const charmText = charmCount
+    ? charmCount + " placed charm" + (charmCount === 1 ? "" : "s") + " on a " + r.draft.charms.grid.width + "\u00d7" + r.draft.charms.grid.height +
+      " board, " + charmValues + " with accepted values. These name the sender's copies: nothing is added to your stash and nothing is claimed as owned."
+    : "";
+  const tableText = (r.dataRevision || localRevision)
+    ? "Data: sender " + (r.dataRevision || "did not say") + " \u00b7 this planner " + (localRevision || "unknown") +
+      (tablesDiffer ? " \u2014 different tables, so every figure below was recomputed here and the sender's totals were discarded." : ".")
+    : "";
+  open("Received build (read-only)", [
+    `<p class="hint">Untrusted content, evaluated on this machine only. Nothing is saved until you keep it. Arrived from ${esc(r.source)}.</p>`,
+    `<label>Label<input id="rcv-label" value="${esc(r.label)}" placeholder="named when you keep it"></label>`,
+    `<label>Tags<input id="rcv-tags" value="${esc(r.tags.join(", "))}" placeholder="comet, ladder"></label>`,
+    `<p><strong>${esc(r.draft.class)}</strong> \u00b7 level ${r.draft.level} \u00b7 ${esc(r.draft.difficulty)} \u00b7 primary ${esc(r.draft.skill || "unset")} \u00b7 ${esc(rankText)}</p>`,
+    `<p>Gear: ${esc(gearText)}</p>`,
+    mercText ? `<p>${esc(mercText)}</p>` : "",
+    charmText ? `<p>${esc(charmText)}</p>` : "",
+    r.draft.charms?.verified ? `<p class="bad">The sender marked this board verified. That claim grants nothing here: your own tables decide.</p>` : "",
+    tableText ? `<p>${esc(tableText)}</p>` : "",
+    r.notes.length ? `<p class="bad">${esc(r.notes.join(" "))}</p>` : "",
+    `<p id="rcv-out" role="status">Recomputing locally\u2026</p>`,
+    `<p><button id="rcv-compare">Compare with your active build</button></p>`,
+    `<div id="rcv-cmp"></div>`,
+    `<div class="actions sticky"><button id="rcv-close">Close without keeping</button><button id="rcv-keep">${r.key ? "Update kept copy" : "Keep in collection"}</button><button id="rcv-fork" class="gold">Fork editable copy</button></div>`,
+  ].join(""));
+  const stale = () => received !== r || r.token !== token;
+  $("rcv-close").onclick = () => { if (received === r) received = null; $("modal").close(); };
+  $("rcv-label").oninput = (e) => { r.label = e.target.value; };
+  $("rcv-tags").oninput = (e) => { r.tags = e.target.value.split(",").map((t) => t.trim()).filter(Boolean); };
+  $("rcv-keep").onclick = async () => {
+    if (r.saving) return; // a double click is one action, not two entries
+    r.saving = true;
+    $("rcv-keep").disabled = true;
+    $("rcv-out").textContent = "Keeping…";
+    // A refused write leaves nothing behind, so repeating it adds exactly one
+    // entry; the label and tags live on this review, not on a per-attempt key.
+    const key = r.key ?? "shared-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    try {
+      await lib.putNamed("shared", {
+        key, label: r.label.trim() || undefined, tags: r.tags,
+        dataRevision: r.dataRevision, receivedAt: new Date().toISOString(), draft: r.draft,
+      });
+      r.key = key;
+      r.saving = false;
+      $("rcv-keep").disabled = false;
+      $("rcv-keep").textContent = "Update kept copy";
+      $("rcv-out").textContent = `Kept as “${r.label.trim() || "Shared build"}”. Your active build is untouched.`;
+      status(`Kept “${r.label.trim() || "Shared build"}” in Received builds.`);
+    } catch (e) {
+      r.saving = false;
+      $("rcv-keep").disabled = false;
+      $("rcv-out").innerHTML = `<span class="bad">Could not keep it: ${esc(e.message)} Nothing was half-written; try again.</span>`;
+    }
+  };
+  // A received copy is comparable the moment it is opened: both sides are
+  // evaluated here, so the comparison is between your tables and theirs, never
+  // between their numbers and yours.
+  $("rcv-compare").onclick = async () => {
+    const btn = $("rcv-compare"), box = $("rcv-cmp");
+    btn.disabled = true;
+    box.innerHTML = `<p class="hint">Evaluating your active build on the same tables…</p>`;
+    let mine;
+    try {
+      mine = await post("inspect", { ...d });
+    } catch (e) {
+      if (!stale()) box.innerHTML = `<p class="bad">Your own build could not be evaluated: ${esc(e.message)}</p>`;
+      btn.disabled = false;
+      return;
+    }
+    if (stale()) return; // this review was closed or replaced while comparing
+    box.innerHTML = versusHtml(r.draft, d, answer, mine);
+    btn.disabled = false;
+  };
+  $("rcv-fork").onclick = async () => {
     if (!(await flushSave())) { status("Your current edits could not be saved, so the fork was not created.", true); return; }
-    const created = await lib.create(newRecord(entry.label || "Shared build", entry.draft));
+    let created;
+    try {
+      created = await lib.create(newRecord(r.label.trim() || "Shared build", structuredClone(r.draft), r.dataRevision));
+    } catch (e) { status(`Fork failed: ${e.message} Your build and edits are unchanged.`, true); return; }
+    received = null;
     await switchTo(created);
     $("modal").close();
-    status(`Forked “${displayName(created)}”.`);
+    status(`Forked “${displayName(created)}” as an unrestricted build.`);
   };
+  let answer;
+  try {
+    answer = await post("inspect", { ...r.draft });
+  } catch (e) {
+    if (stale()) return;
+    $("rcv-out").innerHTML = `<span class="bad">Your planner cannot evaluate it: ${esc(e.message)}</span>`;
+    return;
+  }
+  if (stale()) return; // the preview was closed or replaced while this ran
+  const res = answer.result ?? null;
+  const unbound = (answer.charms?.unresolved ?? []).length;
+  $("rcv-out").innerHTML = answer.error
+    ? `<span class="bad">Your planner cannot score it: ${esc(answer.error)}</span>`
+    : `<p>${Number.isFinite(res?.averageDamagePerHit) ? esc(res.averageDamagePerHit.toFixed(1)) + " average damage per hit, computed here" : "no damage figure"}${res?.throughput?.frames ? ` · ${res.throughput.frames} frames per cast` : ""}</p>
+       <p>${res?.feasible ? "Legal on your tables" : `Short of its requirements: ${esc((res?.unmet ?? []).join("; ") || "unknown")}`}</p>
+       ${unbound ? `<p class="hint">${unbound} charm placement${unbound === 1 ? "" : "s"} could not be matched to a copy you own, so they score nothing.</p>` : ""}
+       ${res?.sheet ? `<p class="hint">Sheet: life ${esc(res.sheet.life ?? "?")} · fire ${esc(res.sheet.fireRes ?? "?")} · cold ${esc(res.sheet.coldRes ?? "?")} · lightning ${esc(res.sheet.lightRes ?? "?")}</p>` : ""}`;
 }
 
 async function showSharedImport() {
@@ -1413,21 +1596,21 @@ async function showSharedImport() {
     <form id="shared-paste"><label>Shared link or code<textarea id="shared-text" rows="3" placeholder="…#share=…"></textarea></label><button>Open preview</button></form>
     <label class="import">Shared-build file<input id="shared-file" type="file" accept="application/json,.json" hidden></label>
     <p id="shared-msg" role="status"></p>`);
-  const openDecoded = async (decoded) => {
-    const key = "shared-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-    await lib.putNamed("shared", { key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
-    showSharedPreview({ key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
+  const report = (err) => { $("shared-msg").textContent = err.message; $("shared-msg").classList.add("bad"); };
+  // Review only: opening content must not create a record. Keep lives in the
+  // preview, so a player who closes it leaves no trace.
+  const openDecoded = (decoded, source) => {
+    $("modal").close();
+    reviewShared(decoded, source);
   };
-  $("shared-paste").onsubmit = async (e) => {
+  $("shared-paste").onsubmit = (e) => {
     e.preventDefault();
-    try { await openDecoded(decodeShare($("shared-text").value)); }
-    catch (err) { $("shared-msg").textContent = err.message; $("shared-msg").classList.add("bad"); }
+    try { openDecoded(decodeShare($("shared-text").value), "pasted content"); } catch (err) { report(err); }
   };
   $("shared-file").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    try { await openDecoded(decodeShare(await file.text())); }
-    catch (err) { $("shared-msg").textContent = err.message; $("shared-msg").classList.add("bad"); }
+    try { openDecoded(decodeShare(await file.text()), `the file “${file.name}”`); } catch (err) { report(err); }
   };
 }
 
@@ -2533,18 +2716,22 @@ async function init() {
   selected = d.skill || "";
   setSaveState("Saved");
   refresh(true);
-  if (location.hash.startsWith("#share=")) {
-    try {
-      const decoded = decodeShare(location.hash);
-      history.replaceState(null, "", location.pathname);
-      const key = "shared-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-      await lib.putNamed("shared", { key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
-      showSharedPreview({ key, label: decoded.label, dataRevision: decoded.dataRevision, draft: decoded.draft });
-    } catch (e) {
-      status("Shared link could not be opened: " + e.message, true);
-    }
+  consumeShareFragment();
+}
+// A link opened while the planner is already loaded only fires hashchange, so
+// the same review has to run from there too. The fragment is consumed whether
+// or not it decodes: it should not be offered again on the next reload.
+function consumeShareFragment() {
+  if (!location.hash.startsWith("#share=")) return;
+  const fragment = location.hash;
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    reviewShared(decodeShare(fragment), "a shared link");
+  } catch (e) {
+    status("Shared link could not be opened: " + e.message, true);
   }
 }
+addEventListener("hashchange", consumeShareFragment);
 $("optimize").onclick = optimize;
 $("undo").onclick = undoStep;
 $("redo").onclick = redoStep;

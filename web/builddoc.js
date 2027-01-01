@@ -1,3 +1,4 @@
+import { validateCopy } from "./stash.js";
 // Versioned, portable build documents and stable library record identity.
 // Pure functions only: no DOM, no storage. The planner server validates the
 // same draft shape independently; this codec guards files and local saves.
@@ -20,7 +21,7 @@ const DRAFT_KEYS = new Set([
   "monster", "enemyResist", "sundered", "versus", "extraStats", "timing", "inventory",
   "ownership", "stashRevision", "monsterId", "target", "recovery", "charms", "mercenary",
 ]);
-const INVENTORY_KEYS = new Set(["items", "runes", "bases", "runewords"]);
+const INVENTORY_KEYS = new Set(["items", "runes", "bases", "runewords", "copies"]);
 const TIMING_KEYS = new Set(["stat", "hitsPerCycle", "hitChance", "breakpoints", "context", "source"]);
 
 const fail = (msg) => { throw new Error(msg); };
@@ -80,6 +81,16 @@ function validateInventory(v) {
   const out = structuredClone(v);
   for (const k of ["items", "runes"]) {
     if (out[k] !== undefined && (!Array.isArray(out[k]) || out[k].some((x) => typeof x !== "string"))) fail(`inventory.${k} must be an array of strings.`);
+  }
+  if (out.copies !== undefined) {
+    if (!Array.isArray(out.copies) || out.copies.length > 10000) fail("inventory.copies must contain at most 10000 entries.");
+    const ids = new Set();
+    out.copies = out.copies.map((entry, i) => {
+      const copy = validateCopy(entry, `inventory.copies[${i}]`);
+      if (copy.kind === "charm" || !copy.base || ids.has(copy.id)) fail("Inventory gear needs a base and distinct copy ids.");
+      ids.add(copy.id);
+      return copy;
+    });
   }
   if (out.bases !== undefined) {
     if (!Array.isArray(out.bases)) fail("inventory.bases must be an array.");

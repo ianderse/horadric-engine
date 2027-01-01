@@ -28,26 +28,22 @@ export interface StashDoc {
   bases?: { code: string; sockets: number; count: number }[];
 }
 
-/** Convert a shared-stash document into the engine Inventory shape, validating
- *  every copy against the tables. Charm copies are not Stock items and are
- *  skipped. Installed fillers never become loose stock. Counts are bounded
- *  before expanding to the legacy CLI-compatible arrays. */
-export function stashToInventory(stash: StashDoc, items: Items, runeNumber: (name: string) => number): Inventory {
-  if (!stash || typeof stash !== "object" || Array.isArray(stash) || !Array.isArray(stash.copies))
-    throw new Error("Stash must be an object with a copies array.");
+function maxSockets(items: Items, code: string) {
+  const b = items.d.bases.get(code);
+  if (!b || b.spawnable !== "1") throw new Error(`Invalid socketed base: ${code}`);
+  return Math.min(num(b.gemsockets), num(items.d.itemTypes.get(b.type!)?.MaxSockets3));
+}
+
+/** Resolve finished gear identically for private imports and shared stock. */
+export function inventoryFromCopies(copies: StashCopy[], items: Items): Inventory {
   const find = (name: string, word: boolean) => {
     const matches = items.all.filter(i => i.name.toLowerCase() === name.trim().toLowerCase() && !!i.runes === word);
     if (matches.length !== 1) throw new Error(`Unknown or ambiguous stash ${word ? "runeword" : "item"}: ${name}`);
     return matches[0];
   };
-  const maxSockets = (code: string) => {
-    const b = items.d.bases.get(code);
-    if (!b || b.spawnable !== "1") throw new Error(`Invalid socketed base: ${code}`);
-    return Math.min(num(b.gemsockets), num(items.d.itemTypes.get(b.type!)?.MaxSockets3));
-  };
   const out: Inventory = { items: [], runewords: [], bases: [], runes: [], copies: [] };
   const seen = new Set<string>();
-  for (const copy of stash.copies) {
+  for (const copy of copies) {
     if (!copy || typeof copy !== "object" || typeof copy.id !== "string" || !copy.id) throw new Error("Stash copies need an id.");
     if (seen.has(copy.id)) throw new Error(`Duplicate stash copy id: ${copy.id}`);
     seen.add(copy.id);
@@ -69,11 +65,22 @@ export function stashToInventory(stash: StashDoc, items: Items, runeNumber: (nam
       if (!b) throw new Error(`Unknown base for ${copy.name}: ${copy.base}`);
       if (!items.fits(it, b)) throw new Error(`${copy.name} cannot use base ${copy.base}`);
       resolveFillers({ id: it.id, base: copy.base, ...(copy.fillers ? { fillers: copy.fillers } : {}) }, 0, 99, items.d.gems, items.d.bases, true);
-      if (it.runes!.length > maxSockets(copy.base)) throw new Error(`Invalid socketed base for ${it.name}: ${copy.base}`);
+      if (it.runes!.length > maxSockets(items, copy.base)) throw new Error(`Invalid socketed base for ${it.name}: ${copy.base}`);
       out.runewords!.push({ name: it.name, base: copy.base });
       out.copies!.push({ id: copy.id, kind: "runeword", name: it.name, base: copy.base, ...(copy.rolls ? { rolls: copy.rolls } : {}) });
     } else throw new Error(`Unknown stash copy kind: ${copy.kind}`);
   }
+  return out;
+}
+
+/** Convert a shared-stash document into the engine Inventory shape, validating
+ *  every copy against the tables. Charm copies are not Stock items and are
+ *  skipped. Installed fillers never become loose stock. Counts are bounded
+ *  before expanding to the legacy CLI-compatible arrays. */
+export function stashToInventory(stash: StashDoc, items: Items, runeNumber: (name: string) => number): Inventory {
+  if (!stash || typeof stash !== "object" || Array.isArray(stash) || !Array.isArray(stash.copies))
+    throw new Error("Stash must be an object with a copies array.");
+  const out = inventoryFromCopies(stash.copies, items);
   for (const [name, n] of Object.entries(stash.runes ?? {})) {
     if (!Number.isInteger(n) || n < 0) throw new Error(`Stash rune count for ${name} must be a nonnegative integer.`);
     if (n > 10000 || out.runes!.length + n > 10000) throw new Error(`Stash rune count for ${name} exceeds the 10000-entry inventory limit.`);
@@ -81,7 +88,7 @@ export function stashToInventory(stash: StashDoc, items: Items, runeNumber: (nam
     for (let i = 0; i < n; i++) out.runes!.push(name);
   }
   for (const b of stash.bases ?? []) {
-    if (!Number.isInteger(b.sockets) || b.sockets < 1 || b.sockets > maxSockets(b.code) || !Number.isInteger(b.count) || b.count < 0)
+    if (!Number.isInteger(b.sockets) || b.sockets < 1 || b.sockets > maxSockets(items, b.code) || !Number.isInteger(b.count) || b.count < 0)
       throw new Error(`Invalid socketed base: ${b.code} with ${b.sockets} sockets`);
     if (b.count > 10000 || out.bases!.length + b.count > 10000) throw new Error(`Stash base count for ${b.code} exceeds the 10000-entry inventory limit.`);
     for (let i = 0; i < b.count; i++) out.bases!.push({ code: b.code, sockets: b.sockets });

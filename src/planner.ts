@@ -61,6 +61,8 @@ const draftFields = character
     inventory: z
       .object({
         items: z.array(name).optional(),
+        copies: z.array(exactEntry.pick({ id: true, base: true, fillers: true, rolls: true })
+          .extend({ name, kind: z.enum(["item", "runeword"]) }).strict()).max(10000).optional(),
         runes: z.array(name).optional(),
         bases: z.array(z.object({ code: name, sockets: z.number().int() })).optional(),
         runewords: z.array(z.object({ base: name, name })).optional(),

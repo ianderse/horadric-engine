@@ -167,6 +167,8 @@ test("quest credit is cumulative across difficulties", () => {
   const out = mapNormalizedCharacter(items, short);
   assert.equal(d(out.draft).questsDone, false);
   assert.match(out.report.questDiscrepancy!, /11 of 12 cumulative/);
+  short.questRewards.hell.push(short.questRewards.hell[0]);
+  assert.equal(d(mapNormalizedCharacter(items, short).draft).questsDone, false, "duplicate rewards do not grant credit twice");
 });
 
 test("stash transfers validate rolls and bind identity to content", async () => {
@@ -184,9 +186,13 @@ test("stash transfers validate rolls and bind identity to content", async () => 
   const p2 = planImport(items, second, { stashSelection: select(second, 3) });
   assert.notEqual(p1.stashAdditions[0].id, p2.stashAdditions[0].id);
   const { library } = await seededLibrary();
-  await commitImport(library, p1, { dataRevision: "f47a440" });
-  await commitImport(library, p2, { dataRevision: "f47a440" });
-  assert.deepEqual((await library.loadStash()).copies.map((c: { name: string }) => c.name).sort(), ["Magefist", "Nagelring"]);
+  await commitImport(library, planned, { dataRevision: "f47a440" });
+  const validated = stashToInventory(await library.loadStash(), items, n => svc.optimizer.runeNumber(n));
+  assert.deepEqual(validated.copies![0].rolls, { "6:ac%": 25 });
+  const { library: changed } = await seededLibrary();
+  await commitImport(changed, p1, { dataRevision: "f47a440" });
+  await commitImport(changed, p2, { dataRevision: "f47a440" });
+  assert.deepEqual((await changed.loadStash()).copies.map((c: { name: string }) => c.name).sort(), ["Magefist", "Nagelring"]);
 });
 
 test("transferred stash copies evaluate through stashToInventory", async () => {
@@ -324,4 +330,68 @@ test("re-importing a changed save does not duplicate transferred possessions", a
   const again = await commitImport(library, planImport(items, character({ digest: "synthetic-digest-10" }), { stashSelection: select(character({ digest: "synthetic-digest-10" }), 4) }), { dataRevision: "f47a440" });
   assert.equal(again.status, "created", "the changed save still creates its own build");
   assert.equal((await library.loadStash()).copies.length, 1, "the same possession is not duplicated in the stash");
+});
+
+test("imported private copies keep installed fillers and runewords through HTTP replay and reload", async t => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const server = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => server.kill());
+  const [line] = await once(server.stdout, "data");
+  const root = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const inspect = async (draft: unknown) => (await fetch(root + "/inspect", {
+    method: "POST", headers: { origin: root, "Content-Type": "application/json" }, body: JSON.stringify(draft),
+  })).json();
+  const { library } = await seededLibrary();
+  for (const difficulty of ["normal", "nightmare", "hell"] as const) {
+    const rewards = character().questRewards.normal;
+    const plan = planImport(items, character({ digest: difficulty, level: 50, difficulty,
+      questRewards: { normal: rewards, nightmare: rewards, hell: rewards },
+    }), { primarySkill: "Fire Ball" });
+    await commitImport(library, plan, { dataRevision: "f47a440" });
+    const draft = (await library.loadActive())!.document.draft;
+    assert.equal(draft.questsDone, true);
+    const response = await inspect(draft);
+    assert.equal(response.result?.feasible, true, response.error);
+  }
+  const socketed = character({ digest: "socketed", level: 70, weaponSets: { 0: [
+    { location: "armor", id: "unique:Spirit Forge", base: "xng", sockets: ["r09", null] },
+  ], 1: [] }, inventory: [{ location: "inventory", id: "runeword:Lore", base: "cap" }] });
+  const plan = planImport(items, socketed, { primarySkill: "Fire Ball" });
+  await commitImport(library, plan, { dataRevision: "f47a440" });
+  const record = (await library.loadActive())!;
+  const stored = parseDocument(JSON.stringify(serializeDocument(record.name, record.document.draft, "f47a440"))).draft;
+  assert.deepEqual(stored.inventory?.runewords, [{ name: "Lore", base: "cap" }]);
+  assert.deepEqual(stored.inventory?.runes ?? [], [], "the installed Ort cannot be crafted with");
+  const response = await inspect(stored);
+  assert.equal(response.result?.feasible, true, response.error);
+  const swap = await inspect({ ...stored, equipment: { helm: { id: "runeword:Lore", base: "cap" } } });
+  assert.equal(swap.result?.feasible, true, swap.error);
+});
+
+test("stash identity ignores roll order and rejects invalid bases before saving", () => {
+  const gear = { key: "cell", location: "inventory", id: "unique:Magefist", base: "tgl" };
+  const first = { ...gear, rolls: { a: 1, b: 2 } };
+  const reordered = { ...gear, rolls: { b: 2, a: 1 } };
+  assert.equal(possessionKey([first], 0), possessionKey([reordered], 0));
+  const broken = character({ inventory: [{ ...gear, base: "cap" },
+    { location: "inventory", id: "runeword:Lore", base: "tgl" }] });
+  const plan = planImport(items, broken, { stashSelection: select(broken, 3, 4) });
+  assert.deepEqual(plan.stashAdditions, []);
+  assert.match(plan.report.omissions.join(" "), /catalog base/);
+  assert.match(plan.report.omissions.join(" "), /Lore cannot use base/);
+});
+
+test("an installed Ort cannot become a loose rune when replacing imported gear", () => {
+  const imported = character({ level: 70, weaponSets: { 0: [
+    { location: "armor", id: "unique:Spirit Forge", base: "xng", sockets: ["r09", null] },
+  ], 1: [] }, inventory: [{ location: "inventory", isRune: true, code: "r12" }] });
+  const { draft } = mapNormalizedCharacter(items, imported);
+  const inventory = { ...d(draft).inventory, bases: [{ code: "cap", sockets: 2 }] };
+  const craft = (runes: string[]) => svc.optimizer.validateEquipment("Sorceress", 70, "avg",
+    { helm: { id: "runeword:Lore", base: "cap" } }, { ...inventory, runes });
+  assert.throws(() => craft(inventory.runes), /Invalid item or base|Insufficient inventory/);
+  assert.doesNotThrow(() => craft([...inventory.runes, "Ort Rune"]));
 });

@@ -694,3 +694,19 @@ attributes, rewards, inventory locations, exact item values). Until then
 there is no decoder, no review screen, and cancellation of a running
 decode cannot be exercised (inspection is instant). The user must supply
 that fixture; nothing was searched for in personal directories.
+
+## Integration verification after c03597a
+
+Private imports now carry exact copies through document validation, storage,
+export and HTTP replay. Installed fillers remain on their copy when gear
+changes. Shared transfers use the same validation. Transfer keys ignore roll
+ordering. Quest credit counts distinct rewards in each applicable tier.
+Browser checks cover superseded read failures and changing a minimum back
+while an earlier charm Apply is still pending.
+
+The final run passed build, typecheck, 230 Node tests, 41 browser tests,
+20 strict OpenSpec checks and git diff --check. The first browser run exposed
+a timing race in the FCR test. It now waits for the imported sheet to settle.
+Tests used synthetic normalized records. Binary decoding and charm activation
+remain disabled pending evidence. Cell and content matching cannot reliably
+identify moved possessions across saves.

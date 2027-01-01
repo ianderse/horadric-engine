@@ -57,10 +57,19 @@ bounds inspection time.
   discrepancies, weapon sets, item identities, rolls, ordered sockets,
   inventory. Level above 99 stays unresolved until the player explicitly
   requests a level-99 projection; overspending stays visible.
-- Atomic commit of a reviewed plan (`web/offline-import.js`): new build,
-  selected stash copies and a local receipt in one backend transaction,
-  deduplicated by operation id. Receipts live in the meta store, never in
-  the build document or shared builds.
+- Imported private inventory uses exact copies for equipped and stored gear.
+  Each copy keeps its rolls, base and installed fillers. Only loose runes
+  can be spent on another item. Private builds with these copies require a
+  planner that understands `inventory.copies`.
+- Quest credit covers each difficulty through the selected one. Each tier
+  must have four skill points from distinct rewards. Partial credit is
+  reported and the planner uses its no-quest budget.
+- The commit helper in `web/offline-import.js` writes the build, active
+  pointer, selected stash copies and local receipt in one transaction.
+  Receipts stay in local metadata. Transfer keys include the source cell
+  and item details. Without a persistent item identifier, moving an item
+  between cells can still make it look new in a later save. The review
+  screen must flag ambiguous transfers before enabling real imports.
 
 ## What remains (evidence-gated)
 

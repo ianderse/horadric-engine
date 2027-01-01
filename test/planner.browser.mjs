@@ -229,6 +229,9 @@ test("FCR and recovery what-if controls update their own tiers without changing 
   await p.click("#builds");
   await upload(p, buildDoc("Measured profile", { timing, recovery }));
   await p.locator('[data-view="sheet"]').click();
+  // Import closes the dialog before /inspect repaints the sheet. Wait for
+  // the final controls so that repaint cannot replace the edited inputs.
+  await p.locator('#stats:not([aria-busy="true"])').waitFor({ state: "attached" });
   await p.fill("#whatif-fcr", "105");
   await p.fill("#whatif-fhr", "20");
   await p.locator("#whatif-fcr-out").filter({ hasText: "105% → 8 frames" }).waitFor();
@@ -1558,7 +1561,7 @@ test("changing a search minimum invalidates the displayed proposal", async t => 
   assert.deepEqual(stored?.placements ?? [], [], "Apply committed the arranged board, not the superseded proposal");
 });
 
-test("changing minimums during Apply prevents committing the withdrawn proposal", async t => {
+for (const restore of [false, true]) test(`changing minimums during Apply withdraws the proposal (restore minimum: ${restore})`, async t => {
   const p = await session(t);
   await p.route("**/charms", async (route) => {
     const body = JSON.parse(route.request().postData() ?? "{}");
@@ -1579,6 +1582,7 @@ test("changing minimums during Apply prevents committing the withdrawn proposal"
   await p.locator("#charm-msg").filter({ hasText: "Replaying the layout" }).waitFor();
   // Withdraw the proposal mid-flight by changing the search constraints.
   await p.fill("#charm-min-count", "2");
+  if (restore) await p.fill("#charm-min-count", "0");
   release();
   await p.locator("#charm-msg").filter({ hasText: "changed while applying" }).waitFor();
   assert.equal(await p.locator("#modal").evaluate(m => m.open), true, "the dialog stays open; nothing was committed");
@@ -1905,4 +1909,24 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
   assert.equal(after, before, "refused imports leave the active build and stash unchanged");
   await p.keyboard.press("Escape");
   await p.locator("#modal").waitFor({ state: "hidden" });
+});
+
+test("a superseded read failure cannot replace the current save verdict", async t => {
+  const p = await session(t);
+  await p.click("#builds");
+  await p.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== "pending.d2s") return read.call(this);
+      return new Promise((_, reject) => { window.rejectRead = () => reject(new Error("read failed")); });
+    };
+  });
+  const pick = (name, size) => p.setInputFiles("#d2s-file", { name, mimeType: "application/octet-stream", buffer: Buffer.alloc(size) });
+  await pick("pending.d2s", 16);
+  await p.waitForFunction(() => !!window.rejectRead);
+  await pick("empty.d2s", 0);
+  const report = p.locator("#d2s-report");
+  await report.filter({ hasText: "the file is empty" }).waitFor();
+  await p.evaluate(() => window.rejectRead());
+  assert.match(await report.textContent(), /the file is empty/);
 });

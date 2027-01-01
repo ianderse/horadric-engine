@@ -2139,6 +2139,12 @@ async function showCharms() {
   let working = stored && !oversized ? stored : { grid: structuredClone(board), placements: [] };
   const copies = stashDoc.copies.filter((c) => c.kind === "charm");
   let selected = null, moving = null, reserve = false, result = null, report = null;
+  let applyVersion = 0;
+  const invalidateProposal = () => {
+    applyVersion++;
+    stopCharmSearch();
+    result = null;
+  };
   let serial = 0, minCode = "", minCount = 0;
   const copyName = (id) => copies.find((c) => c.id === id)?.name ?? id;
   const signature = () => JSON.stringify(working);
@@ -2225,8 +2231,7 @@ async function showCharms() {
       if (problem) { msg.textContent = `Move canceled: ${problem} ${copyName(moving)} stays at ${keep},${keepY}.`; msg.classList.add("bad"); return; }
       working.placements = working.placements.map((q) => (q.copyId === moving ? { ...q, x, y } : q));
       moving = null;
-      stopCharmSearch();
-      result = null;
+      invalidateProposal();
       render();
       void refreshReport();
       return;
@@ -2236,8 +2241,7 @@ async function showCharms() {
     const problem = conflictMessage(copy.code ?? copy.base, x, y, selected);
     if (problem) { msg.textContent = `Not placed: ${problem}`; msg.classList.add("bad"); return; }
     working.placements = [...working.placements.filter((p) => p.copyId !== selected), { copyId: selected, code: copy.code ?? copy.base, x, y }];
-    stopCharmSearch();
-    result = null;
+    invalidateProposal();
     render();
     void refreshReport();
   };
@@ -2284,8 +2288,7 @@ async function showCharms() {
     const onMinimum = (id) => (e) => {
       if (id === "charm-min-count") minCount = Math.max(0, Math.trunc(+e.target.value || 0));
       else minCode = e.target.value.trim();
-      stopCharmSearch();
-      result = null;
+      invalidateProposal();
       render();
       $(id)?.focus();
     };
@@ -2305,8 +2308,7 @@ async function showCharms() {
         // Reserving a cell is a board change: a proposal measured against the
         // old board must not stay applicable, and a search still running would
         // keep holding a planner slot for an answer that can no longer be used.
-        stopCharmSearch();
-        result = null;
+        invalidateProposal();
         render();
         void refreshReport();
         return;
@@ -2338,8 +2340,7 @@ async function showCharms() {
       const here = cellCharm(x, y);
       if (!here) return;
       working.placements = working.placements.filter((p) => p.copyId !== here.copyId);
-      stopCharmSearch();
-      result = null;
+      invalidateProposal();
       render();
       void refreshReport();
     };
@@ -2352,8 +2353,7 @@ async function showCharms() {
         const p = working.placements.find((q) => q.copyId === b.dataset.lock);
         if (p) p.locked = !p.locked;
       }
-      stopCharmSearch();
-      result = null;
+      invalidateProposal();
       render();
       void refreshReport();
     };
@@ -2364,7 +2364,9 @@ async function showCharms() {
     $("charm-search").onclick = () => { if (charmSearch) charmSearch.abort(); else void runSearch(); };
   };
   const applyLayout = async () => {
-    const started = signature(), revision = stashRevision, minimums = minCount + "|" + minCode;
+    const started = signature(), revision = stashRevision, attempt = ++applyVersion;
+    const dialog = $("modal");
+    const invalidate = () => { applyVersion++; };
     const msg = $("charm-msg");
     msg.classList.remove("bad");
     // What gets applied is what the player read. A search result is a proposal
@@ -2376,6 +2378,7 @@ async function showCharms() {
       msg.classList.add("bad");
       return;
     }
+    dialog.addEventListener("close", invalidate, { once: true });
     const applied = proposal ?? working;
     msg.textContent = "Replaying the layout…";
     try {
@@ -2383,19 +2386,19 @@ async function showCharms() {
       // copies against a build that owns none and capture nothing.
       const staged = { ...d, charms: structuredClone(applied) };
       const a = await post("charm-apply", { draft: withStash(staged), layout: structuredClone(applied) });
-      // The proposal was measured against the search constraints in force
-      // when Apply started; if the player changed them while the replay
-      // was in flight, this answer belongs to a withdrawn proposal.
-      if (minimums !== minCount + "|" + minCode) {
-        // The minimum edit re-rendered the dialog, detaching the captured
-        // message node; write to the live one.
+      const currentRevision = (await lib.loadStash())?.revision;
+      // Check after the final await. Even changing a minimum back to its old
+      // value cannot revive a proposal that the user already withdrew.
+      if (attempt !== applyVersion || !dialog.open) {
         const fresh = $("charm-msg");
-        fresh.textContent = "The search minimums changed while applying. Nothing was applied; search again.";
-        fresh.classList.add("bad");
+        if (dialog.open && fresh && !charmSearch) {
+          fresh.textContent = "The board or search settings changed while applying. Nothing was applied.";
+          fresh.classList.add("bad");
+        }
         return;
       }
       if (proposal && !a.replay?.feasible) throw new Error("The proposed layout failed the build requirements on replay. Nothing was applied.");
-      if (revision !== stashRevision || (await lib.loadStash())?.revision !== stashRevision) {
+      if (revision !== stashRevision || currentRevision !== stashRevision) {
         msg.textContent = "The shared stash changed. Nothing was applied; search again.";
         msg.classList.add("bad");
         return;
@@ -2410,19 +2413,17 @@ async function showCharms() {
       commit(validateDraft({ ...d, charms: a.layout }));
       status(`Charm layout applied (${a.charms?.counted.length ?? 0} counted, ${a.charms?.excluded.length ?? 0} excluded). Undo restores the previous board.`);
     } catch (err) {
+      if (attempt !== applyVersion) return;
       msg.textContent = "Apply failed, board unchanged: " + err.message;
       msg.classList.add("bad");
+    } finally {
+      dialog.removeEventListener("close", invalidate);
     }
   };
   const runSearch = async () => {
-    // A new search supersedes anything still in flight: free the old worker
-    // before claiming the slot, so a stale answer can never be the one shown.
-    stopCharmSearch();
+    invalidateProposal();
     const control = new AbortController();
     charmSearch = control;
-    // A search in flight means the previous answer is history: it must not be
-    // applicable during the search, nor survive one that is cancelled or fails.
-    result = null;
     const started = signature(), revision = stashRevision;
     const minimums = minCount > 0 && minCode ? [{ code: minCode, count: minCount }] : undefined;
     $("charm-search").textContent = "Cancel search";

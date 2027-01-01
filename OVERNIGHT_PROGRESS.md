@@ -524,3 +524,64 @@ comparison matched all 99 selected hireling rows across 51 variants.
   Variants with only Classic rows are still offered for compatibility.
 - Changes are not archived/synced; tasks marked complete, main specs
   untouched pending independent review.
+
+## Round 3 — charm cancellation and offline character import (this run)
+
+Branch: `overnight/charm-and-save-validation`, starting commit `f9c9e59`.
+Data revision `f47a440` throughout; nothing in `data/` was refreshed or
+committed. No changes archived or synced.
+
+### Stage 1 — complete-charm-management, task 3.2 (done)
+
+**Finding that changed the work.** The previous round recorded that at
+f47a440 "nothing is scorable, so `/charms` answers immediately and there is
+no running search to stop". Measured on the real planner, that is wrong:
+every `/charms` request creates a worker that loads the game data first
+(~330 ms), so a charm search is a real running job holding one of the
+planner's two worker slots for its whole lifetime. Three concurrent
+searches answer `[200, 200, 429]`. Cancellation therefore has something to
+stop, and was exercised rather than assumed.
+
+**Defects found and fixed (`web/app.js`).**
+
+- The "Cancel search" button changed its label but its `onclick` was bound
+  at render time to `runSearch`, so clicking it restarted the search
+  instead of aborting it. The handler now dispatches on the live
+  `charmSearch` state.
+- Closing the Charms dialog (Escape, close button, any `$("modal").close()`)
+  did not abort the in-flight search; the worker kept running for a dialog
+  that was gone. `$("modal").onclose` now calls `stopCharmSearch()`.
+- Board edits (place, move, delete, lock, reserve, list actions) did not
+  abort a pending search; each now calls `stopCharmSearch()` before
+  invalidating the proposal, mirroring the upgrades dialog's
+  `stopSearching()`. Starting a new search supersedes any in-flight one.
+- The module-level `charmSearch` slot also closes a latent crash: a late
+  answer landing after dismissal previously wrote to a re-rendered dialog.
+
+**Evidence (all against the real planner on isolated ports).**
+
+- `test/planner-http.test.ts` — "an aborted charm search terminates its
+  worker and releases the search slot": contention (`[200, 200, 429]`),
+  socket-destroy aborts followed by a bounded wait-for-usable probe (the
+  slot returns on worker `exit`, observed through the pool, never by a
+  fixed sleep), and a four-round abort leak loop. 8/8 stable.
+- `test/planner.browser.mjs` — four held-response tests (intercepted
+  `/charms`, clearly marked as interception; the HTTP test above covers the
+  real transport separately): Cancel leaves board, undo state and the
+  persisted draft byte-identical; closing the dialog aborts the request
+  (observed as `net::ERR_ABORTED`); a board edit cancels and Apply commits
+  the arranged board, never the superseded proposal; a search after
+  cancellation is measured against the committed board and the current
+  stock after a copy was removed.
+- `test/charms.test.ts` — two new oracle cases: bounded search matches
+  exhaustive enumeration when some layouts are infeasible (nonfinite
+  score) and reserved cells are never covered; an illegal starting layout
+  is refused, not repaired. Nonfinite, infeasible, minimums, locks,
+  multi-copy, unchanged baseline and expired budgets were already covered
+  and still pass.
+
+**Stage 1 gate.** `npm run build`, `npm run typecheck`, `npm test` (203
+passed), `npm run test:browser` (three consecutive runs), `openspec
+validate --all --strict`, `git diff --check`. Charm activation remains
+unverified; the live search still answers `stalled`, and no activation
+region, weight or uniqueness rule was invented to make any test pass.

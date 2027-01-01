@@ -13,8 +13,8 @@
 ## 3. Layout search
 
 - [x] 3.1 Include unused stock in deterministic bounded search. Compare tiny test profiles against exhaustive enumeration, including minimums, locked placements and the unchanged baseline.
-- [ ] 3.2 Show before and after layouts, score, visited count and truncation. Exercise cancellation, a removed copy before Apply, replay failure and accepted layout persistence through the real planner.
-  Remaining: charm-search cancellation is unexercised. With revision f47a440 nothing is scorable, so `/charms` answers immediately and there is no running search to stop; the abort path (client `AbortController` plus server-side worker termination) is shared with the optimizer search, whose cancellation is covered by `test/planner.browser.mjs`. Everything else in this task is verified.
+- [x] 3.2 Show before and after layouts, score, visited count and truncation. Exercise cancellation, a removed copy before Apply, replay failure and accepted layout persistence through the real planner.
+  Cancellation demonstrated on the real planner, not assumed: a `/charms` request holds one of the planner's two worker slots for its whole lifetime (~330 ms of worker startup measured), so three concurrent searches answer `[200, 200, 429]` and an aborted search's slot frees once its worker exits (`test/planner-http.test.ts`, 8/8 stable). In the browser the dialog now aborts the request on Cancel, on dialog dismissal and on every board edit (previously the Cancel label changed but the handler was bound at render time, so it restarted the search; and closing the dialog left the worker running). Held-response tests prove the board, undo history and persisted draft are unchanged, a late answer cannot become a proposal, Apply commits the arranged board rather than the superseded proposal, and a search after cancellation is measured against the latest board and stock (`test/planner.browser.mjs`). Charm activation stays unverified at f47a440; the live search still answers `stalled`, and active-board behaviour is covered by isolated synthetic geometry only.
 
 ## Reviewer findings (independent review, round 2) — reproduced and fixed
 

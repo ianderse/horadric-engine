@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import net from "node:net";
 import { test } from "node:test";
 
 test("planner isolates local requests and verifies previews before acceptance", { timeout: 30000 }, async (t) => {
@@ -310,4 +311,70 @@ test("hireling routes report evidence, per-slot verdicts and copy conflicts", { 
   assert.equal(split.body.error, undefined, split.body.error);
   assert.deepEqual(split.body.mercenary.gear, [{ slot: "weapon", name: "The Gnasher", base: "Hand Axe [N]", copyId: "gnasher-b" }]);
   assert.match(JSON.stringify(split.body.mercenary.skills), /Defiance/);
+});
+
+test("an aborted charm search terminates its worker and releases the search slot", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const port = Number(new URL(root).port);
+  const draft = {
+    class: "Sorceress", level: 30, difficulty: "normal", skill: "Fire Ball", roll: "avg",
+    spareStats: "vitality", objective: "hit", questsDone: true, constraints: {}, equipment: {}, locks: [],
+    ranks: { "Fire Bolt": 1, "Fire Ball": 5 }, keep: {},
+  };
+  const call = (url: string, body: unknown) =>
+    fetch(root + url, { method: "POST", headers: { "Content-Type": "application/json", origin: root }, body: JSON.stringify(body) });
+  // A charm search is a real running job, not an instant reply: it holds one of
+  // the planner's two worker slots for its whole lifetime, so a third search
+  // started at the same time is refused.
+  const crowded = await Promise.all([0, 1, 2].map(async () => (await call("/charms", { draft })).status));
+  assert.deepEqual(crowded.sort((a, b) => a - b), [200, 200, 429], "two in-flight charm searches fill the pool");
+
+  // Destroying the socket mid-search is what a cancelled fetch does: the
+  // planner must terminate the worker, not wait for it to finish, so both slots
+  // are free for two fresh searches immediately afterwards. If the close
+  // handler did not terminate the workers, they would still be loading the
+  // game data (~300 ms) and both fresh searches would be refused.
+  // Write the whole request, then kill the socket the moment the bytes are on
+  // the wire — exactly what a cancelled fetch does — and report only once the
+  // destroy is done, so the following request can observe the freed slot.
+  const abortOne = async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const body = JSON.stringify({ draft });
+    const sock = net.connect(port, "127.0.0.1", () => {
+      sock.write(`POST /charms HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => {
+        sock.destroy();
+        resolve();
+      });
+    });
+    sock.on("error", () => {});
+    await promise;
+  };
+  await Promise.all([abortOne(), abortOne()]);
+  // The slot returns when the terminated worker exits, which is a server-side
+  // event the client can only observe through the pool itself: retry the pair
+  // while a slot is still draining, and fail if capacity never comes back.
+  let released = false;
+  for (let attempt = 0; attempt < 10 && !released; attempt++) {
+    const fresh = await Promise.all([0, 1].map(async () => (await call("/charms", { draft })).status));
+    released = fresh.every((s) => s === 200);
+  }
+  assert.ok(released, "aborted searches release their slots once the workers exit");
+
+  // Repeated aborts do not accumulate a leak: the pool stays usable. The probe
+  // retries while a slot is still draining (the same exit lag as above, again
+  // observed through the pool) and fails if capacity never comes back.
+  for (let i = 0; i < 4; i++) {
+    await abortOne();
+    let usable = false;
+    for (let attempt = 0; attempt < 10 && !usable; attempt++) {
+      usable = (await call("/charms", { draft })).status === 200;
+    }
+    assert.ok(usable, `search after abort ${i}`);
+  }
 });

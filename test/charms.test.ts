@@ -4,7 +4,7 @@ import { Service } from "../src/service.ts";
 import { DATA_REVISION } from "../src/data.ts";
 import { isModeledStat } from "../src/sim.ts";
 import {
-  charmContributions, charmEvidence, heroGrid, searchCharms, validateLayout,
+  cellsFor, charmContributions, charmEvidence, heroGrid, searchCharms, validateLayout,
   type CharmCopy, type CharmEvidence, type CharmGeometry, type CharmLayout, type CharmPlacement,
 } from "../src/charms.ts";
 
@@ -193,6 +193,32 @@ test("bounded search matches exhaustive enumeration on the test board", () => {
   assert.equal(out.truncated, false);
   // Deterministic: the same inputs give the same layout.
   assert.deepEqual(searchCharms(start, copies, testGeometry, score, { maxWork: 5000 }).layout, out.layout);
+});
+
+test("bounded search matches exhaustive enumeration when some layouts are infeasible", () => {
+  const copies: CharmCopy[] = [
+    { id: "a", code: "t1" }, { id: "b", code: "t2" }, { id: "c", code: "t1" },
+  ];
+  const start: CharmLayout = { grid: { width: 4, height: 3 }, placements: [], reserved: [[3, 0]] };
+  // Placing b in column 2 is infeasible (a nonfinite score), so the best
+  // feasible board fills the board with b kept out of that column.
+  const score = (l: CharmLayout) =>
+    l.placements.some((p) => p.copyId === "b" && p.x === 2) ? Number.NEGATIVE_INFINITY : l.placements.length * 10;
+  const out = searchCharms(start, copies, testGeometry, score, { maxWork: 5000 });
+  assert.equal(out.score, exhaustive(start, copies, score));
+  assert.equal(out.truncated, false);
+  assert.equal(out.layout.placements.length, 3);
+  assert.ok(!out.layout.placements.some((p) => p.copyId === "b" && p.x === 2), "the infeasible column is never chosen");
+  for (const p of out.layout.placements) {
+    const fp = testGeometry.footprints.get(p.code)!;
+    assert.ok(cellsFor(fp, p.x, p.y).every(([cx, cy]) => !(cx === 3 && cy === 0)), "no placement covers the reserved cell");
+  }
+});
+
+test("a search over an illegal starting layout is refused, not repaired", () => {
+  const copies: CharmCopy[] = [{ id: "a", code: "t1" }];
+  const start: CharmLayout = { grid: { width: 4, height: 3 }, placements: [{ copyId: "a", code: "t1", x: 3, y: 3 }] };
+  assert.throws(() => searchCharms(start, copies, testGeometry, () => 1), /illegal/);
 });
 
 test("search honours locks, minimums and the unchanged baseline", () => {

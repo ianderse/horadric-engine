@@ -1570,3 +1570,210 @@ test("an improved charm result applies the layout it displayed", async t => {
   assert.deepEqual(stored?.placements?.map((c) => [c.copyId, c.x, c.y]), [["charm-fake", 3, 2]],
     "the displayed layout was committed, not the board it was measured from; status said: " + await p.textContent("#status"));
 });
+
+// Cancellation of a charm search has to leave everything it never committed
+// alone: the staged board, the undo history and the saved draft. The /charms
+// answer is held by the test and released only after the interruption, so the
+// search is genuinely pending when it is cancelled, and the late answer is
+// exactly the one that must not become applicable.
+test("cancelling a charm search leaves the board, history and saved draft untouched", async t => {
+  const p = await session(t);
+  await install(p);
+  await p.click("#stash");
+  await p.selectOption("#add-charm-sel", "Large Charm|cm2");
+  await p.click("#add-charm button");
+  await p.click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  const savedDocument = async () => p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    return JSON.stringify((await new Library(indexedDBBackend()).loadActive())?.document);
+  });
+  const before = await savedDocument();
+  const undoDisabled = await p.isDisabled("#undo");
+
+  const { promise: entered, resolve: enteredResolve } = Promise.withResolvers();
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await p.route("**/charms", async (route) => {
+    enteredResolve();
+    await held;
+    try {
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify({
+        layout: { grid: { width: 10, height: 8 }, placements: [{ copyId: "late", code: "cm2", x: 4, y: 4 }] },
+        before: { grid: { width: 10, height: 8 }, placements: [] },
+        improved: true, stalled: false, score: 99, beforeScore: 10, work: 3, visited: 3,
+        truncated: false, minimums: [], unscorable: 0, objective: "average damage per hit",
+      }) });
+    } catch { /* the request was cancelled; there is nothing to deliver */ }
+  });
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  await p.click("#charm-search");
+  await entered;
+  await p.locator("#charm-msg").filter({ hasText: "Searching layouts…" }).waitFor();
+  await p.click("#charm-search");
+  await p.locator("#charm-msg").filter({ hasText: "Search canceled. The board is unchanged." }).waitFor();
+  release();
+  await p.locator("#charm-search").filter({ hasText: "Search better layout" }).waitFor();
+  assert.doesNotMatch(await p.textContent("#content"), /Proposed layout/, "a cancelled search's late answer is not a proposal");
+  assert.equal(await p.isDisabled("#undo"), undoDisabled, "cancellation creates no undo history");
+  assert.equal(await savedDocument(), before, "cancellation does not modify the persisted draft");
+});
+
+// Closing the dialog mid-search must free the planner worker, not leave it
+// running for a dialog that is gone. The abort itself is observed through the
+// failed request, which is the only thing that can free the worker slot.
+test("closing the charms dialog cancels the running search", async t => {
+  const p = await session(t);
+  await install(p);
+  const { promise: aborted, resolve: abortedResolve } = Promise.withResolvers();
+  p.on("requestfailed", (req) => { if (req.url().endsWith("/charms") && req.failure()?.errorText === "net::ERR_ABORTED") abortedResolve(); });
+  const { promise: entered, resolve: enteredResolve } = Promise.withResolvers();
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await p.route("**/charms", async (route) => {
+    enteredResolve();
+    await held;
+    try { await route.fulfill({ contentType: "application/json", body: JSON.stringify({ layout: { grid: { width: 10, height: 8 }, placements: [] }, before: { grid: { width: 10, height: 8 }, placements: [] }, improved: false, stalled: "unverified activation region", score: 10, beforeScore: 10, work: 1, visited: 1, truncated: false, minimums: [], unscorable: 0, objective: "average damage per hit" }) }); }
+    catch { /* aborted */ }
+  });
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  await p.click("#charm-search");
+  await entered;
+  await p.locator("#charm-msg").filter({ hasText: "Searching layouts…" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#status").filter({ hasText: "Charm search canceled." }).waitFor();
+  await aborted;
+  release();
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  assert.doesNotMatch(await p.textContent("#content"), /Proposed layout/);
+});
+
+// An edit during a pending search ends it: the answer was measured against a
+// board that no longer exists, so Apply must commit the arranged board and
+// never the superseded proposal.
+test("editing the charm board during a search cancels it and the late answer cannot apply", async t => {
+  const p = await session(t);
+  await install(p);
+  await p.click("#stash");
+  await p.selectOption("#add-charm-sel", "Large Charm|cm2");
+  await p.click("#add-charm button");
+  const [large] = await p.$$eval("#stash-copies button[data-edit-copy]", (b) => b.map((x) => x.dataset.editCopy));
+  await p.click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  const { promise: entered, resolve: enteredResolve } = Promise.withResolvers();
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await p.route("**/charms", async (route) => {
+    enteredResolve();
+    await held;
+    try {
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify({
+        layout: { grid: { width: 10, height: 8 }, placements: [{ copyId: "late", code: "cm2", x: 4, y: 4 }] },
+        before: { grid: { width: 10, height: 8 }, placements: [] },
+        improved: true, stalled: false, score: 99, beforeScore: 10, work: 3, visited: 3,
+        truncated: false, minimums: [], unscorable: 0, objective: "average damage per hit",
+      }) });
+    } catch { /* aborted by the board edit */ }
+  });
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  await p.selectOption("#charm-pick", large);
+  await p.click("#charm-search");
+  await entered;
+  await p.locator("#charm-msg").filter({ hasText: "Searching layouts…" }).waitFor();
+  await p.click('[data-cell="2,3"]');
+  await p.locator("#charm-list").filter({ hasText: "Large Charm" }).waitFor();
+  await p.locator("#charm-search").filter({ hasText: "Search better layout" }).waitFor();
+  release();
+  assert.doesNotMatch(await p.textContent("#content"), /Proposed layout/, "the answer measured before the edit is not shown");
+  await p.click("#charm-apply");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  await p.locator("#status").filter({ hasText: "Charm layout applied" }).waitFor();
+  // The save is written after the dialog closes, so poll for it to land.
+  let saved = null;
+  for (let i = 0; i < 20 && !(saved?.placements ?? []).length; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    saved = await p.evaluate(async () => {
+      const { Library, indexedDBBackend } = await import("/library.js");
+      return (await new Library(indexedDBBackend()).loadActive())?.document?.draft?.charms;
+    });
+  }
+  assert.deepEqual(saved?.placements?.map((c) => [c.copyId, c.x, c.y]), [[large, 2, 3]],
+    "Apply committed the arranged board, not the superseded proposal at 4,4");
+});
+
+// After a cancellation, the next search must be measured against the latest
+// board and the latest stock — including a copy removed while the dialog was
+// closed. The first request is held so the cancellation is real; later ones
+// answer immediately and are recorded for inspection.
+test("a search after cancellation uses the latest board and stock", async t => {
+  const p = await session(t);
+  await install(p);
+  await p.click("#stash");
+  await p.selectOption("#add-charm-sel", "Large Charm|cm2");
+  await p.click("#add-charm button");
+  await p.selectOption("#add-charm-sel", "Small Charm|cm1");
+  await p.click("#add-charm button");
+  const [large, small] = await p.$$eval("#stash-copies button[data-edit-copy]", (b) => b.map((x) => x.dataset.editCopy));
+  await p.click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  const bodies = [];
+  const { promise: entered, resolve: enteredResolve } = Promise.withResolvers();
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await p.route("**/charms", async (route) => {
+    bodies.push(JSON.parse(route.request().postData() ?? "{}"));
+    if (bodies.length === 1) {
+      enteredResolve();
+      await held;
+      try { await route.fulfill({ contentType: "application/json", body: "{}" }); } catch { /* cancelled */ }
+    } else {
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify({
+        layout: { grid: { width: 10, height: 8 }, placements: [{ copyId: large, code: "cm2", x: 1, y: 1 }] },
+        before: { grid: { width: 10, height: 8 }, placements: [{ copyId: large, code: "cm2", x: 1, y: 1 }] },
+        improved: false, stalled: "unverified activation region", score: 10, beforeScore: 10, work: 1, visited: 1,
+        truncated: false, minimums: [], unscorable: 0, objective: "average damage per hit",
+      }) });
+    }
+  });
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  await p.click("#charm-search");
+  await entered;
+  await p.locator("#charm-msg").filter({ hasText: "Searching layouts…" }).waitFor();
+  await p.click("#charm-search");
+  await p.locator("#charm-msg").filter({ hasText: "Search canceled." }).waitFor();
+  release();
+
+  // Arrange the board and commit it, then take the Small copy out of the stash.
+  await p.selectOption("#charm-pick", large);
+  await p.click('[data-cell="1,1"]');
+  await p.locator("#charm-list").filter({ hasText: "Large Charm" }).waitFor();
+  await p.click("#charm-apply");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  p.on("dialog", (d) => d.accept());
+  await p.click("#stash");
+  await p.click(`#stash-copies button[data-remove="${small}"]`);
+  await p.click("#stash-save");
+  await p.locator("#stash-msg").filter({ hasText: "Saved (revision" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+
+  await p.click("#charms");
+  await p.locator("#charm-grid [role='row']").first().waitFor();
+  await p.click("#charm-search");
+  await p.locator("#content").filter({ hasText: "Searching would prove nothing yet" }).waitFor();
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1].draft.charms.placements.map((c) => [c.copyId, c.x, c.y]), [[large, 1, 1]],
+    "the new search was measured against the committed board");
+  assert.ok(!bodies[1].draft.stash.copies.some((c) => c.id === small), "the new search used the current stock");
+});

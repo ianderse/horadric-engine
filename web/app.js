@@ -1971,6 +1971,14 @@ async function showMercenary() {
   void reload();
 }
 
+/** The charm layout search in flight. It runs in a planner worker that holds one
+ *  of the planner's two search slots, so anything that throws the answer away —
+ *  dismissing the dialog, editing the board — has to release that worker too. */
+let charmSearch = null;
+function stopCharmSearch() {
+  charmSearch?.abort();
+  charmSearch = null;
+}
 let charmData = null;
 async function charmCatalogData() {
   if (!charmData) charmData = await post("charm-catalog", {});
@@ -2081,7 +2089,7 @@ async function showCharms() {
   let working = stored && !oversized ? stored : { grid: structuredClone(board), placements: [] };
   const copies = stashDoc.copies.filter((c) => c.kind === "charm");
   let selected = null, moving = null, reserve = false, result = null, report = null;
-  let charmSearch = null, serial = 0, minCode = "", minCount = 0;
+  let serial = 0, minCode = "", minCount = 0;
   const copyName = (id) => copies.find((c) => c.id === id)?.name ?? id;
   const signature = () => JSON.stringify(working);
   const cellCharm = (x, y) => working.placements.find((p) => {
@@ -2167,6 +2175,7 @@ async function showCharms() {
       if (problem) { msg.textContent = `Move canceled: ${problem} ${copyName(moving)} stays at ${keep},${keepY}.`; msg.classList.add("bad"); return; }
       working.placements = working.placements.map((q) => (q.copyId === moving ? { ...q, x, y } : q));
       moving = null;
+      stopCharmSearch();
       result = null;
       render();
       void refreshReport();
@@ -2177,6 +2186,7 @@ async function showCharms() {
     const problem = conflictMessage(copy.code ?? copy.base, x, y, selected);
     if (problem) { msg.textContent = `Not placed: ${problem}`; msg.classList.add("bad"); return; }
     working.placements = [...working.placements.filter((p) => p.copyId !== selected), { copyId: selected, code: copy.code ?? copy.base, x, y }];
+    stopCharmSearch();
     result = null;
     render();
     void refreshReport();
@@ -2232,7 +2242,9 @@ async function showCharms() {
         const rest = (working.reserved ?? []).filter(([rx, ry]) => `${rx},${ry}` !== key);
         working.reserved = rest.length === (working.reserved ?? []).length ? [...rest, [x, y]] : rest;
         // Reserving a cell is a board change: a proposal measured against the
-        // old board must not stay applicable.
+        // old board must not stay applicable, and a search still running would
+        // keep holding a planner slot for an answer that can no longer be used.
+        stopCharmSearch();
         result = null;
         render();
         void refreshReport();
@@ -2265,6 +2277,7 @@ async function showCharms() {
       const here = cellCharm(x, y);
       if (!here) return;
       working.placements = working.placements.filter((p) => p.copyId !== here.copyId);
+      stopCharmSearch();
       result = null;
       render();
       void refreshReport();
@@ -2278,12 +2291,16 @@ async function showCharms() {
         const p = working.placements.find((q) => q.copyId === b.dataset.lock);
         if (p) p.locked = !p.locked;
       }
+      stopCharmSearch();
       result = null;
       render();
       void refreshReport();
     };
     $("charm-apply").onclick = applyLayout;
-    $("charm-search").onclick = charmSearch ? () => charmSearch.abort() : runSearch;
+    // Read the live state when clicked: the label is re-rendered on every
+    // state change, so a handler bound to the state at render time would
+    // restart a running search instead of cancelling it.
+    $("charm-search").onclick = () => { if (charmSearch) charmSearch.abort(); else void runSearch(); };
   };
   const applyLayout = async () => {
     const started = signature(), revision = stashRevision;
@@ -2326,6 +2343,9 @@ async function showCharms() {
     }
   };
   const runSearch = async () => {
+    // A new search supersedes anything still in flight: free the old worker
+    // before claiming the slot, so a stale answer can never be the one shown.
+    stopCharmSearch();
     const control = new AbortController();
     charmSearch = control;
     // A search in flight means the previous answer is history: it must not be
@@ -3024,6 +3044,12 @@ $("share").onclick = () => { void showShare(); };
 $("close").onclick = () => $("modal").close();
 $("modal").onclose = () => {
   preview = null;
+  // A dismissed dialog has no place to show an answer, so its search is over:
+  // abort the request, which terminates the planner worker holding the slot.
+  if (charmSearch) {
+    stopCharmSearch();
+    status("Charm search canceled.");
+  }
 };
 $("settings").onchange = (e) => {
   const { id, value } = e.target;

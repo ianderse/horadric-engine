@@ -1,46 +1,123 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeD2s, inspectHeader, scanSections, SUPPORTED_PROFILES } from "../web/d2s.js";
+import { computeChecksum, decodeD2s, inspectHeader, scanSections, SUPPORTED_PROFILES } from "../web/d2s.js";
 
+// Fixtures built only from published, independently verified constants:
+// signature 0xaa55aa55, version 105, 833-byte header, gf/if/JM markers,
+// stats widths from the toolkit's binary-verified spec. They prove the
+// reader's structural checks; they are not character saves and prove nothing
+// about decoding character data.
 const u32 = (n: number) => new Uint8Array([n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255]);
 
-function fixture(version = 97, { sig = "JM", size: declared, sections = [] as [string, number][] }: { sig?: string; size?: number; sections?: [string, number][] } = {}) {
-  const body = new Uint8Array(0x34);
-  body.set([sig.charCodeAt(0), sig.charCodeAt(1)], 0);
-  body.set(u32(version), 4);
-  const total = 0x34 + sections.reduce((a, [, s]) => a + s, 0);
-  body.set(u32(declared ?? total), 8);
-  const out = new Uint8Array(total);
-  out.set(body, 0);
-  let off = 0x34;
-  for (const [tag, size] of sections) {
-    out.set([tag.charCodeAt(0), tag.charCodeAt(1)], off);
-    out.set(u32(size), off + 2);
-    off += size;
+function checksumOf(bytes: Uint8Array): number {
+  let sum = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    sum = (((sum << 1) | (sum >>> 31)) >>> 0) + (i >= 12 && i < 16 ? 0 : bytes[i]);
+    sum >>>= 0;
   }
-  return out;
+  return sum;
 }
 
-test("header inspection rejects wrong signature, truncation and size mismatch", () => {
-  assert.throws(() => inspectHeader(fixture(97, { sig: "XX" })), /Not a \.d2s save/);
-  assert.throws(() => inspectHeader(new Uint8Array([74, 77])), /truncated/);
-  assert.throws(() => inspectHeader(fixture(97, { size: 999 })), /declares 999 bytes/);
-  assert.deepEqual(inspectHeader(fixture(97)), { version: 97, declaredSize: 0x34 });
+class BitWriter {
+  bytes: number[] = [];
+  private bit = 0;
+  write(value: number, width: number) {
+    for (let i = 0; i < width; i++) {
+      const idx = this.bit >> 3;
+      if (this.bytes[idx] === undefined) this.bytes[idx] = 0;
+      if ((value >> i) & 1) this.bytes[idx] |= 1 << (this.bit & 7);
+      this.bit++;
+    }
+  }
+  finish(): Uint8Array {
+    while (this.bit % 8) this.write(0, 1);
+    return Uint8Array.from(this.bytes);
+  }
+}
+
+function buildSave({
+  version = 105, signature = 0xaa55aa55, declared, stats = [[0, 100], [3, 80]] as [number, number][],
+  skills = new Uint8Array(30), itemCount = 0, statsTag = "gf", skillsTag = "if", itemsTag = "JM",
+}: {
+  version?: number; signature?: number; declared?: number; stats?: [number, number][];
+  skills?: Uint8Array; itemCount?: number; statsTag?: string; skillsTag?: string; itemsTag?: string;
+} = {}): Uint8Array {
+  const statsBits = new BitWriter();
+  for (const [id, value] of stats) {
+    statsBits.write(id, 9);
+    statsBits.write(value, id === 0 || id === 3 ? 10 : 8);
+  }
+  statsBits.write(0x1ff, 9);
+  const body = new Uint8Array(833 + 2 + statsBits.finish().length + 2 + skills.length + 4);
+  body.set(u32(signature), 0);
+  body.set(u32(version), 4);
+  body.set(u32(declared ?? body.length), 8);
+  body.set([statsTag.charCodeAt(0), statsTag.charCodeAt(1)], 833);
+  body.set(statsBits.finish(), 835);
+  const skillsAt = 835 + statsBits.finish().length;
+  body.set([skillsTag.charCodeAt(0), skillsTag.charCodeAt(1)], skillsAt);
+  body.set(skills, skillsAt + 2);
+  body.set([itemsTag.charCodeAt(0), itemsTag.charCodeAt(1)], skillsAt + 2 + skills.length);
+  body.set([itemCount & 255, (itemCount >> 8) & 255], skillsAt + 2 + skills.length + 2);
+  body.set(u32(checksumOf(body)), 12);
+  return body;
+}
+
+test("header inspection rejects empty, truncated and oversized input", () => {
+  assert.throws(() => inspectHeader(new Uint8Array(0)), /truncated/);
+  assert.throws(() => inspectHeader(new Uint8Array([0x55, 0xaa, 0x55, 0xaa, 105, 0, 0])), /truncated/);
   assert.throws(() => inspectHeader(new Uint8Array(4 * 1024 * 1024 + 1)), /exceeds/);
 });
 
-test("section scan checks boundaries and stops on unknown overruns", () => {
-  const ok = fixture(97, { sections: [["JF", 8], ["IF", 12]] });
-  assert.deepEqual(scanSections(ok).sections, [
-    { tag: "JF", offset: 0x34, size: 8 }, { tag: "IF", offset: 0x3c, size: 12 },
-  ]);
-  const overrun = fixture(97, { sections: [["JF", 8]] });
-  overrun.set(u32(9999), 0x36); // JF claims far more than the file holds
-  assert.throws(() => scanSections(overrun), /outside the file/);
-  assert.throws(() => scanSections(fixture(98)), /Unsupported save version 98/);
+test("header inspection rejects wrong signatures and unverified versions", () => {
+  assert.throws(() => inspectHeader(buildSave({ signature: 0x4d4a0000 })), /signature is 0x4d4a0000, expected 0xaa55aa55/);
+  for (const version of [96, 97, 98, 71]) {
+    assert.throws(() => inspectHeader(buildSave({ version })), new RegExp(`Unsupported save version ${version}`));
+  }
+  assert.throws(() => inspectHeader(buildSave({ version: 0x80000061 })), /Unsupported save version 2147483745/);
 });
 
-test("no unverified profile is decoded: supported saves are refused, not guessed", () => {
-  assert.deepEqual(SUPPORTED_PROFILES, {});
-  assert.throws(() => decodeD2s(fixture(97, { sections: [["JF", 8]] })), /no verified Reimagined profile/);
+test("header inspection rejects declared-size and checksum mismatches, unsigned", () => {
+  assert.throws(() => inspectHeader(buildSave({ declared: 999 })), /declares 999 bytes/);
+  assert.throws(() => inspectHeader(buildSave({ declared: 0x80000000 })), /declares 2147483648 bytes/);
+  const corrupt = buildSave();
+  corrupt[833] = 0x58; // flip a byte inside the header region after checksumming
+  assert.throws(() => inspectHeader(corrupt), /Checksum mismatch/);
+  assert.deepEqual(inspectHeader(buildSave()), { version: 105, declaredSize: buildSave().length });
 });
+
+test("section scan walks the verified gf, if and JM markers", () => {
+  const out = scanSections(buildSave({ itemCount: 0 }));
+  assert.equal(out.version, 105);
+  assert.deepEqual(out.sections.map((s) => s.tag), ["gf", "if", "JM"]);
+  assert.equal(out.sections[0].offset, 833);
+  assert.equal(out.sections[2].count, 0);
+  assert.throws(() => decodeD2s(buildSave()), /no verified Reimagined profile/);
+  assert.deepEqual(SUPPORTED_PROFILES, {});
+});
+
+test("section scan refuses wrong markers, overruns and unknown stats widths", () => {
+  assert.throws(() => scanSections(buildSave({ statsTag: "XX" })), /Expected the gf stats section/);
+  assert.throws(() => scanSections(buildSave({ skillsTag: "XX" })), /Expected the if skills section/);
+  assert.throws(() => scanSections(buildSave({ itemsTag: "XX" })), /Expected the JM item list/);
+  assert.throws(() => scanSections(buildSave({ stats: [[16, 1]] })), /Unknown stats id 16/);
+  // Cut inside the stats bitstream, then reseal size and checksum so the
+  // failure is the walk running out of bytes, not the header checks.
+  const cut = buildSave().slice(0, 840);
+  cut.set(u32(cut.length), 8);
+  cut.set(u32(checksumOf(cut)), 12);
+  assert.throws(() => scanSections(cut), /Stats section runs past the end of the file/);
+  assert.throws(() => scanSections(buildSave({ itemCount: 5 })), /declares 5 items but only 0 bytes remain/);
+});
+
+test("checksum is computed with the checksum field zeroed", () => {
+  const bytes = buildSave();
+  assert.equal(computeChecksum(bytes), u32View(bytes, 12));
+  const touched = new Uint8Array(bytes);
+  touched[12] ^= 0xff;
+  assert.equal(computeChecksum(touched), u32View(bytes, 12), "stored checksum bytes do not feed the computation");
+});
+
+function u32View(b: Uint8Array, off: number): number {
+  return (b[off]! | (b[off + 1]! << 8) | (b[off + 2]! << 16) | (b[off + 3]! << 24)) >>> 0;
+}

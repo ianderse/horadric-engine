@@ -599,6 +599,7 @@ if (!isMainThread) {
     ["/stash.js", ["stash.js", "text/javascript"]],
     ["/share.js", ["share.js", "text/javascript"]],
     ["/d2s.js", ["d2s.js", "text/javascript"]],
+    ["/d2s-worker.js", ["d2s-worker.js", "text/javascript"]],
   ]);
   let active = 0;
   const server = createServer(async (req, res) => {

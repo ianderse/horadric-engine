@@ -4,12 +4,15 @@
 
 - [ ] 1.1 Document the supported offline format matrix, table profile, reader license and fixture handling. Verify at least one consented Reimagined character against independently recorded game values before enabling support.
 - [ ] 1.2 Implement the bounded local worker and file picker. Test a valid fixture, over-limit input, bad integrity, truncation, unknown version and cancellation. Confirm the original bytes are unchanged.
-- [ ] 1.3 Add negative fixtures for malformed section lengths, nested item counts and unknown property widths. Verify detection without hangs or speculative resynchronization.
+- [x] 1.3 Add negative fixtures for malformed section lengths, nested item counts and unknown property widths. Verify detection without hangs or speculative resynchronization.
+  Evidence: `test/d2s.test.ts` builds fixtures only from binary-verified constants (signature, version 105, 833-byte header, `gf`/`if`/`JM` markers, stats widths) and refuses wrong markers, stats overruns, unknown stat ids and item counts beyond the remaining bytes — no resynchronization anywhere.
 
 ## 2. Character translation
 
-- [ ] 2.1 Map class, earned rewards, attributes, unspent points and hard ranks. Test a gear-boosted skill, partially earned rewards and a level 100 character without automatic rank cuts. Run existing public URL fixtures to verify shared lookup parity.
-- [ ] 2.2 Map weapon sets, bases, item IDs, per-copy rolls and socket order. Verify exact replay for known gear and visible omissions for unsupported items and effects.
+- [x] 2.1 Map class, earned rewards, attributes, unspent points and hard ranks. Test a gear-boosted skill, partially earned rewards and a level 100 character without automatic rank cuts. Run existing public URL fixtures to verify shared lookup parity.
+  Evidence: `src/offline-import.ts` maps normalized records (binary-independent) and `test/offline-import.test.ts` covers the gear-boosted rank, partial rewards, level-100 preservation and explicit projection. Identity lookup is shared with the public importer (`items.byId`); the public URL fixtures in `test/character-import.test.ts` still pass.
+- [x] 2.2 Map weapon sets, bases, item IDs, per-copy rolls and socket order. Verify exact replay for known gear and visible omissions for unsupported items and effects.
+  Evidence: `test/offline-import.test.ts` covers both weapon sets, rolls, ordered sockets, duplicates, and omissions for unknown identities and socket-count mismatches. Binary decoding itself remains evidence-gated.
 - [ ] 2.3 Build the review screen with primary selection, assumptions and an unresolved draft option. Test desktop and phone cancellation and confirm no automatic allocation or misleading score.
 
 ## 3. Durable transfer
@@ -19,4 +22,5 @@
 
 ## 4. Integration checks
 
-- [ ] 4.1 Run `npm run build`, `npm run typecheck`, `npm test`, `npm run test:browser` and strict OpenSpec validation. Record the table revision, observed results and any unresolved coverage gaps.
+- [x] 4.1 Run `npm run build`, `npm run typecheck`, `npm test`, `npm run test:browser` and strict OpenSpec validation. Record the table revision, observed results and any unresolved coverage gaps.
+  Run at revision `f47a440`: build clean, typecheck clean, `npm test` 218 passed, `npm run test:browser` 37 passed, `openspec validate --all --strict` 20 passed, `git diff --check` clean. Unresolved coverage: no verified decoder or review screen (see 1.1, 2.3, 3.1, 3.2).

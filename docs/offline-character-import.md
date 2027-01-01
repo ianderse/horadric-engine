@@ -1,35 +1,73 @@
 # Offline `.d2s` import — compatibility status
 
 Local, read-only import of an offline D2R Reimagined character. The file is
-picked by the player, read in the browser only, and never written, uploaded
-or logged. The public URL importer is separate and unchanged.
+picked by the player, inspected in a same-origin browser worker, and never
+written, uploaded, logged or retained. The public URL importer is separate
+and unchanged. **No profile is verified yet, so no save is decoded:** the
+picker validates structure and refuses with a specific reason.
+
+## Evidence sources
+
+| Source | Revision | License | Role |
+|---|---|---|---|
+| `tormod23/d2rr-toolkit` | `e059a6c` | MIT | Binary-verified (real saves, fixtures TC##) D2R v105 Reimagined format: signature, 833-byte header, section markers, stats widths, checksum, item framing. |
+| `GildyBoye/D2R-Reimagined-Save-Editor` | `88f9faa` | none found (unofficial, not adopted) | Single-file browser editor; inline parser corroborates signature, version 105, name/class offsets. |
+| `krisives/d2s-format` | `ab63360` | none (documentation only) | General Diablo II header facts, cross-checked against the above. |
+| `D2R-Reimagined/d2r-reimagined-mod` | `dbb9712` | data tables only | Game tables (revision `f47a440` locally); no save-format implementation. |
+
+General Diablo II facts (signature, checksum shape, class ids 0-6) come from
+the general format. Reimagined behaviour is claimed only where the toolkit
+marks it binary-verified or the editor corroborates it.
+
+## Verified format facts (version 105)
+
+- Signature `0xAA55AA55` (uint32 LE, offset 0); version uint32 LE at 4;
+  declared file size uint32 LE at 8; checksum uint32 LE at 12 (rotate the
+  running sum left by one and add each byte, with bytes 12-15 zeroed).
+- Header is **833 bytes**. Class at 0x18, level at 0x1B, name at 0x12B
+  (null-terminated UTF-8). Class ids 0-7 (7 = Warlock).
+- Sections: `gf` stats at byte 833 (LSB-first bitstream, 9-bit ids,
+  widths from ItemStatCost.txt `CSvBits`, terminated by 9-bit `0x1FF`),
+  then `if` + 30 skill bytes, then `JM` + uint16 item count (root items
+  only; socket children follow their parent and are not counted).
+- Items are Huffman-encoded (D2R+), 53 flag bits, code at bit 53;
+  `location_id` 3 bits (0 stored, 1 equipped, 2 belt, 6 socketed).
+  Reimagined extends mercenary paperdolls to all 10 hero slots.
 
 ## Supported-format matrix
 
 | Header version | Reimagined table profile | Status |
 |---|---|---|
-| 96 | — | Not verified |
-| 97 | — | Not verified |
+| 105 | f47a440 | Structural validation only; **decoding disabled** |
+| 96, 97, 98 | — | Not verified for Reimagined (classic / early D2R) |
 
-No profile is verified yet: enabling a version requires a consented save
-checked against independently recorded in-game values (class, level, hard
-ranks, attributes, rewards, inventory locations, exact item values).
-Until then `web/d2s.js` rejects every save with a specific reason after
-bounded header and section-boundary checks, and writes nothing.
+`web/d2s.js` checks signature, version, declared size, checksum, the
+833-byte header, the `gf`/`if`/`JM` markers, stats widths and item-count
+bounds, and refuses everything else with a specific reason. It never
+decodes character data and never resynchronizes after an error. The
+picker (`web/app.js`, worker `web/d2s-worker.js`) checks `file.size`
+before reading, terminates superseded workers, drops stale verdicts and
+bounds inspection time.
 
-## What will be mapped (once verified)
+## What is implemented without a verified profile
 
-- Class, level, hard ranks (preserved separately from gear bonuses),
-  unspent points, earned rewards, allocated attributes.
-- Weapon sets, bases, item identities, per-copy rolls, ordered socket
-  contents — mapped by table identity only.
-- Unmapped locations, effects and items are reported as omissions, never
-  substituted. Levels above 99 are offered as an explicit level-99
-  projection or cancelled, never silently trimmed.
+- Pure mapping from a normalized character record to a planner draft
+  (`src/offline-import.ts`): class, level, hard ranks (never clamped or
+  trimmed), attributes and unspent points as facts, quest-reward
+  discrepancies, weapon sets, item identities, rolls, ordered sockets,
+  inventory. Level above 99 stays unresolved until the player explicitly
+  requests a level-99 projection; overspending stays visible.
+- Atomic commit of a reviewed plan (`web/offline-import.js`): new build,
+  selected stash copies and a local receipt in one backend transaction,
+  deduplicated by operation id. Receipts live in the meta store, never in
+  the build document or shared builds.
 
-## Blockers
+## What remains (evidence-gated)
 
-- A consented Reimagined `.d2s` fixture verified against in-game values.
-- Independent confirmation of the save layout for the supported profile.
-  Neither the Reimagined browser editor nor d2rr-toolkit is a selected
-  dependency; any reader code adapted later must be license-reviewed.
+1. A consented Reimagined `.d2s` plus independently recorded in-game
+   values (class, level, hard ranks, attributes, rewards, inventory
+   locations, exact item values) to verify one end-to-end profile.
+2. Only then: register the profile, implement the item decoder, and build
+   the review screen (primary-skill choice, assumptions, unresolved
+   draft). Until then `SUPPORTED_PROFILES` stays empty and every save is
+   refused.

@@ -10,7 +10,7 @@ import {
   MAX_STASH_BYTES, addCopy, emptyStash, importStash,
   removeCopy, serializeStash, setBaseCount, setRuneCount, stashDiff, updateCopy, validateStash,
 } from "./stash.js";
-import { decodeD2s } from "./d2s.js";
+import { MAX_D2S_BYTES } from "./d2s.js";
 import {
   MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare,
   projectForShare, shareFileText, shareOmissions, sharePreview, shareSizes,
@@ -1244,14 +1244,46 @@ async function showLibrary() {
     e.target.value = "";
     if (!file) return;
     const report = $("d2s-report");
-    try {
-      const preview = decodeD2s(new Uint8Array(await file.arrayBuffer()));
-      report.textContent = `Decoded ${preview.version} save. Review the preview before creating a build.`;
-    } catch (err) {
-      // No verified profile yet: refuse safely, write nothing.
-      report.textContent = `Offline import unavailable: ${err.message} No build, stash or draft was changed.`;
+    report.classList.remove("bad");
+    const refuse = (reason) => {
+      report.textContent = `Offline import unavailable: ${reason} No build, stash or draft was changed.`;
       report.classList.add("bad");
+    };
+    // Size is checked before any allocation: an oversized file is refused
+    // without ever being read into memory, and the original is never written.
+    if (file.size > MAX_D2S_BYTES) return refuse(`save exceeds the ${MAX_D2S_BYTES} byte limit.`);
+    if (file.size === 0) return refuse("the file is empty.");
+    cancelD2s();
+    const seq = d2sSeq;
+    let bytes;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      return refuse("the file could not be read.");
     }
+    if (seq !== d2sSeq) return; // a newer selection replaced this one
+    if (bytes.length > MAX_D2S_BYTES) return refuse(`save exceeds the ${MAX_D2S_BYTES} byte limit.`);
+    report.textContent = "Inspecting save…";
+    const worker = new Worker("/d2s-worker.js", { type: "module" });
+    d2sWorker = worker;
+    d2sTimer = setTimeout(() => {
+      if (seq !== d2sSeq) return;
+      cancelD2s();
+      refuse("inspection took too long and was stopped.");
+    }, 10000);
+    worker.onmessage = (ev) => {
+      if (ev.data.seq !== seq || d2sWorker !== worker) return;
+      clearTimeout(d2sTimer); d2sTimer = null;
+      d2sWorker = null;
+      if (ev.data.ok) report.textContent = `Decoded ${ev.data.preview.version} save. Review the preview before creating a build.`;
+      else refuse(ev.data.error);
+    };
+    worker.onerror = () => {
+      if (d2sWorker !== worker) return;
+      cancelD2s();
+      refuse("the inspection worker failed.");
+    };
+    worker.postMessage({ seq, bytes });
   };
   $("library-list").onclick = async (e) => {
     const b = e.target.closest("button");
@@ -1971,6 +2003,15 @@ async function showMercenary() {
   void reload();
 }
 
+/** The offline save inspection in flight. Its worker is same-origin, bounded
+ *  by a timeout, and terminated when a new selection replaces it or the
+ *  dialog closes, so a stale verdict can never overwrite a newer one. */
+let d2sWorker = null, d2sSeq = 0, d2sTimer = null;
+function cancelD2s() {
+  d2sSeq++; // any answer still in flight is now stale
+  if (d2sTimer) { clearTimeout(d2sTimer); d2sTimer = null; }
+  if (d2sWorker) { d2sWorker.terminate(); d2sWorker = null; }
+}
 /** The charm layout search in flight. It runs in a planner worker that holds one
  *  of the planner's two search slots, so anything that throws the answer away —
  *  dismissing the dialog, editing the board — has to release that worker too. */
@@ -3044,6 +3085,7 @@ $("share").onclick = () => { void showShare(); };
 $("close").onclick = () => $("modal").close();
 $("modal").onclose = () => {
   preview = null;
+  cancelD2s();
   // A dismissed dialog has no place to show an answer, so its search is over:
   // abort the request, which terminates the planner worker holding the slot.
   if (charmSearch) {

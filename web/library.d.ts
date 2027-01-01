@@ -1,41 +1,34 @@
-import type { Record } from "./builddoc.js";
-
 export class ConflictError extends Error {
-  id: string; expected: number; actual?: number;
-  constructor(id: string, expected: number, actual?: number);
+  id: string;
+  expected: number;
+  actual: unknown;
 }
-export interface StorageOp {
-  op: "put" | "del"; store: string;
-  value?: Record<string, unknown>; key?: string;
+export class MemoryBackend {
+  stores: Record<string, Map<string, any>>;
+  delayMs: number;
+  failNext: boolean;
+  get(store: string, key: string): Promise<any>;
+  all(store: string): Promise<any[]>;
+  transact(ops: any[]): Promise<void>;
 }
-export interface Backend {
-  get(store: string, key: string): Promise<Record<string, unknown> | undefined>;
-  all(store: string): Promise<Record<string, unknown>[]>;
-  transact(ops: StorageOp[]): Promise<void>;
-}
-export class MemoryBackend implements Backend {
-  delayMs: number; failNext: boolean;
-  get(store: string, key: string): Promise<Record<string, unknown> | undefined>;
-  all(store: string): Promise<Record<string, unknown>[]>;
-  transact(ops: StorageOp[]): Promise<void>;
-}
-export function indexedDBBackend(dbName?: string, version?: number): Backend;
+export function indexedDBBackend(dbName?: string, version?: number): any;
 export class Library {
-  constructor(backend: Backend, options?: { now?: () => number });
-  list(): Promise<Record[]>;
-  load(id: string): Promise<Record | undefined>;
-  activePointer(): Promise<Record<string, unknown> | undefined>;
-  create(record: Record): Promise<Record>;
-  save(record: Record, expectedRevision: number): Promise<Record>;
-  saveActive(record: Record, expectedRevision: number): Promise<Record>;
-  activate(id: string): Promise<Record>;
+  constructor(backend: any, options?: { now?: () => number });
+  backend: any;
+  list(): Promise<any[]>;
+  load(id: string): Promise<any>;
+  activePointer(): Promise<any>;
+  create(record: any): Promise<any>;
+  save(record: any, expectedRevision: number): Promise<any>;
+  saveActive(record: any, expectedRevision: number): Promise<any>;
+  activate(id: string): Promise<any>;
   remove(id: string): Promise<void>;
-  loadStash(): Promise<Record<string, unknown> | undefined>;
-  saveStash(stash: Record<string, unknown>, expectedRevision: number): Promise<Record<string, unknown>>;
-  allNamed(store: string): Promise<Record<string, unknown>[]>;
-  putNamed(store: string, value: Record<string, unknown>, expectedRevision?: number): Promise<Record<string, unknown>>;
+  loadActive(): Promise<any>;
+  loadStash(): Promise<any>;
+  saveStash(stash: any, expectedRevision: number): Promise<any>;
+  allNamed(store: string): Promise<any[]>;
+  putNamed(store: string, value: any, expectedRevision?: number): Promise<any>;
   removeNamed(store: string, key: string): Promise<void>;
-  loadActive(): Promise<Record | null>;
   seeded(): Promise<boolean>;
   markSeeded(): Promise<void>;
 }

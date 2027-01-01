@@ -585,3 +585,53 @@ passed), `npm run test:browser` (three consecutive runs), `openspec
 validate --all --strict`, `git diff --check`. Charm activation remains
 unverified; the live search still answers `stalled`, and no activation
 region, weight or uniqueness rule was invented to make any test pass.
+
+### Stage 2 — planner-character-import (infrastructure done, decoding evidence-gated)
+
+**Format investigation.** The existing `web/d2s.js` framing was invented:
+a `"JM"` file signature, a section walk from byte 0x34 of 2-byte tags with
+u32 sizes. Independent evidence replaced it:
+
+- `tormod23/d2rr-toolkit` @ `e059a6c` (MIT), binary-verified against real
+  D2R v105 (Reimagined) saves: signature `0xAA55AA55`, version 105,
+  833-byte header (class 0x18, level 0x1B, name 0x12B), rotate-left
+  checksum at 0x0C, `gf` stats bitstream (widths from ItemStatCost
+  `CSvBits`), `if` + 30 skill bytes, `JM` + uint16 item lists, Huffman
+  item codes at bit 53, 10-slot merc paperdoll.
+- `GildyBoye/D2R-Reimagined-Save-Editor` @ `88f9faa` (no license file,
+  not adopted): inline parser corroborates signature, version 105 and
+  offsets. `krisives/d2s-format` @ `ab63360` (documentation only):
+  general header facts. `D2R-Reimagined/d2r-reimagined-mod` @ `dbb9712`:
+  data tables only, no save-format implementation.
+
+`web/d2s.js` now validates only verified facts (signature, version 105,
+declared size, checksum, 833-byte header, `gf`/`if`/`JM` markers, stats
+widths, item-count bounds) and refuses everything else with a specific
+reason. No resynchronization, no character data. `SUPPORTED_PROFILES`
+stays empty; successful decoding stays disabled. `test/d2s.test.ts`
+builds fixtures only from published constants.
+
+**Picker hardening.** `web/app.js` checks `file.size` before reading,
+inspects in a same-origin module worker (`web/d2s-worker.js`), terminates
+superseded workers, drops stale verdicts, bounds inspection at 10 s and
+cancels on dialog close. Browser tests at desktop and phone widths cover
+oversized, empty, bad signature, unsupported version, the evidence gate,
+replaced selections, and sentinel-based network/persistence leakage.
+
+**Mapping and transaction.** `src/offline-import.ts` maps normalized
+records (binary-independent) with no level clamping and no rank trimming:
+level above 99 stays unresolved until an explicit projection is requested,
+overspending stays visible, partial quest rewards map to `questsDone`
+false with the discrepancy named, weapon sets/rolls/sockets are preserved,
+unknowns become omissions. `web/offline-import.js` commits a reviewed
+plan atomically (build + selected stash copies + meta receipt, deduplicated
+by operation id). `test/offline-import.test.ts` covers all of it with
+synthetic normalized records.
+
+**Still blocked (unchanged tasks 1.1, 1.2, 2.3, 3.1, 3.2):** enabling
+a real profile needs a consented Reimagined `.d2s` checked against
+independently recorded in-game values (class, level, hard ranks,
+attributes, rewards, inventory locations, exact item values). Until then
+there is no decoder, no review screen, and cancellation of a running
+decode cannot be exercised (inspection is instant). The user must supply
+that fixture; nothing was searched for in personal directories.

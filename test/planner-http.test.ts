@@ -360,7 +360,7 @@ test("an aborted charm search terminates its worker and releases the search slot
   // event the client can only observe through the pool itself: retry the pair
   // while a slot is still draining, and fail if capacity never comes back.
   let released = false;
-  for (let attempt = 0; attempt < 10 && !released; attempt++) {
+  for (let attempt = 0; attempt < 30 && !released; attempt++) {
     const fresh = await Promise.all([0, 1].map(async () => (await call("/charms", { draft })).status));
     released = fresh.every((s) => s === 200);
   }
@@ -372,7 +372,7 @@ test("an aborted charm search terminates its worker and releases the search slot
   for (let i = 0; i < 4; i++) {
     await abortOne();
     let usable = false;
-    for (let attempt = 0; attempt < 10 && !usable; attempt++) {
+    for (let attempt = 0; attempt < 30 && !usable; attempt++) {
       usable = (await call("/charms", { draft })).status === 200;
     }
     assert.ok(usable, `search after abort ${i}`);

@@ -1777,3 +1777,77 @@ test("a search after cancellation uses the latest board and stock", async t => {
     "the new search was measured against the committed board");
   assert.ok(!bodies[1].draft.stash.copies.some((c) => c.id === small), "the new search used the current stock");
 });
+
+// The offline picker refuses before reading anything it cannot handle, and
+// never sends or stores the bytes. Fixtures are built from published,
+// binary-verified format constants only (signature, version 105, 833-byte
+// header, gf/if/JM markers) — they exercise structural checks, not decoding.
+for (const mobile of [false, true]) test(`offline save picker refuses safely at ${mobile ? "phone" : "desktop"} width`, async t => {
+  const p = await session(t, mobile);
+  const u32 = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255];
+  const checksumOf = (b) => {
+    let sum = 0;
+    for (let i = 0; i < b.length; i++) { sum = (((sum << 1) | (sum >>> 31)) >>> 0) + (i >= 12 && i < 16 ? 0 : b[i]); sum >>>= 0; }
+    return sum;
+  };
+  const buildSave = ({ version = 105, signature = 0xaa55aa55, declared, itemCount = 0 } = {}) => {
+    // Stat id 0 (9 zero bits), value 100 (10 bits), 0x1FF terminator (9 ones),
+    // LSB-first: bytes 0x00, 0x64, 0xF8, 0x0F.
+    const stats = new Uint8Array([0x00, 0x64, 0xf8, 0x0f]);
+    const body = new Uint8Array(833 + 2 + stats.length + 2 + 30 + 4);
+    body.set(u32(signature), 0);
+    body.set(u32(version), 4);
+    body.set(u32(declared ?? body.length), 8);
+    body.set([0x67, 0x66], 833);
+    body.set(stats, 835);
+    body.set([0x69, 0x66], 835 + stats.length);
+    body.set([0x4a, 0x4d], 835 + stats.length + 32);
+    body.set([itemCount & 255, (itemCount >> 8) & 255], 835 + stats.length + 34);
+    body.set(u32(checksumOf(body)), 12);
+    return body;
+  };
+  const pick = async (name, buffer) => {
+    await p.setInputFiles("#d2s-file", { name, mimeType: "application/octet-stream", buffer: Buffer.from(buffer) });
+    await p.locator("#d2s-report").filter({ hasText: "Offline import unavailable" }).waitFor({ timeout: 10000 });
+  };
+  await install(p);
+  const before = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    return JSON.stringify({ active: (await lib.loadActive())?.document, stash: await lib.loadStash() });
+  });
+  const leaked = [];
+  p.on("request", (req) => { const body = req.postData(); if (body && body.includes("SENTINEL-NAME")) leaked.push(req.url()); });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+
+  // Oversized: refused from file.size alone, before any read.
+  await pick("huge.d2s", new Uint8Array(4 * 1024 * 1024 + 1));
+  assert.match(await p.textContent("#d2s-report"), /exceeds the 4194304 byte limit/);
+  // Empty and malformed inputs get specific reasons, not guesses.
+  await pick("empty.d2s", new Uint8Array(0));
+  assert.match(await p.textContent("#d2s-report"), /the file is empty/);
+  await pick("bad-sig.d2s", buildSave({ signature: 0x4d4a0000 }));
+  assert.match(await p.textContent("#d2s-report"), /signature is 0x4d4a0000, expected 0xaa55aa55/);
+  await pick("v97.d2s", buildSave({ version: 97 }));
+  assert.match(await p.textContent("#d2s-report"), /Unsupported save version 97/);
+  // A structurally valid save reaches the evidence gate: decoding stays off.
+  const valid = buildSave();
+  valid.set([...Buffer.from("SENTINEL-NAME")], 0x12b);
+  valid.set(u32(checksumOf(valid)), 12);
+  await pick("valid.d2s", valid);
+  assert.match(await p.textContent("#d2s-report"), /no verified Reimagined profile/);
+  // A replaced selection is decided by the newest file, not the stale one.
+  await p.setInputFiles("#d2s-file", { name: "first.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ signature: 1 })) });
+  await p.setInputFiles("#d2s-file", { name: "second.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ version: 98 })) });
+  await p.locator("#d2s-report").filter({ hasText: "Unsupported save version 98" }).waitFor({ timeout: 10000 });
+  assert.deepEqual(leaked, [], "no request carried the save bytes");
+  const after = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    return JSON.stringify({ active: (await lib.loadActive())?.document, stash: await lib.loadStash() });
+  });
+  assert.equal(after, before, "refused imports leave the active build and stash unchanged");
+  await p.keyboard.press("Escape");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+});

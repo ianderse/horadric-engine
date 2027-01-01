@@ -4,10 +4,10 @@
 // produced while no Reimagined profile is verified (see d2s.js).
 import { decodeD2s } from "./d2s.js";
 
-onmessage = (e) => {
+onmessage = async (e) => {
   const { seq, bytes } = e.data;
   try {
-    const preview = decodeD2s(bytes);
+    const preview = await decodeD2s(bytes);
     postMessage({ seq, ok: true, preview });
   } catch (err) {
     postMessage({ seq, ok: false, error: err instanceof Error ? err.message : "Unreadable save." });

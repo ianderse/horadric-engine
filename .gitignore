@@ -1,2 +1,5 @@
 node_modules
 data
+test/fixtures/d2s/.upstream/
+test/fixtures/d2s/real/
+test/fixtures/d2s/golden/

@@ -1,10 +1,31 @@
 # Offline `.d2s` import — compatibility status
 
 Local, read-only import of an offline D2R Reimagined character. The file is
-picked by the player, inspected in a same-origin browser worker, and never
+picked by the player, decoded in a same-origin browser worker, and never
 written, uploaded, logged or retained. The public URL importer is separate
-and unchanged. **No profile is verified yet, so no save is decoded:** the
-picker validates structure and refuses with a specific reason.
+and unchanged.
+
+Version 105 is verified and registered (`SUPPORTED_PROFILES = { 105: "f47a440" }`)
+against all 90 upstream fixtures (68 `.d2s`, 22 `.d2i`) fetched by
+`npm run fetch-fixtures` at the pinned upstream revision and hash-checked
+against `test/fixtures/d2s/MANIFEST.json`:
+
+- Structural validation: every `.d2s` passes `inspectHeader` and the
+  `gf`/`if`/`JM` walk; every `.d2i` is refused by name.
+- Item decode: `web/d2s-items.js` matches the upstream golden parses
+  field-for-field on all 68 character fixtures (header, stats, flags,
+  quality data, property values, socket children). The five ItemStatCost
+  encodings the vendored table gets wrong are recorded in
+  `test/fixtures/d2s/isc-overrides.json` and solved by
+  `scripts/solve-isc-widths.mjs` from the goldens.
+- Round-trip: `web/d2s-encode.js` re-encodes every fixture byte-for-byte
+  (checksum recomputed over identical content; last-saved timestamp
+  preserved). One missed bit anywhere breaks the equality.
+
+What the verification does *not* prove is in-game semantics: the goldens
+are third-party corroboration, not owner attestation. The review screen
+therefore labels the profile as corroborated, and reports quest rewards
+and per-copy rolls as undecoded assumptions rather than facts.
 
 ## Evidence sources
 
@@ -43,11 +64,16 @@ marks it binary-verified or the editor corroborates it.
 
 `web/d2s.js` checks signature, version, declared size, checksum, the
 833-byte header, the `gf`/`if`/`JM` markers, stats widths and item-count
-bounds, and refuses everything else with a specific reason. It never
-decodes character data and never resynchronizes after an error. The
-picker (`web/app.js`, worker `web/d2s-worker.js`) checks `file.size`
-before reading, terminates superseded workers, drops stale verdicts and
-bounds inspection time.
+bounds, and refuses everything else with a specific reason. Stats widths
+are the `CSvBits` values of every `Saved=1` row in
+`data/source/tables/itemstatcost.json` (table profile `f47a440`), which
+includes the Reimagined-only saved stat 438 (`lab_boss_kill`) that a
+classic-only width list would refuse. A `.d2i` is identified by its
+section version (2) and refused by name, never as a save with a bad
+version. It never decodes character data and never resynchronizes after
+an error. The picker (`web/app.js`, worker `web/d2s-worker.js`) checks
+`file.size` before reading, terminates superseded workers, drops stale
+verdicts and bounds inspection time.
 
 ## What is implemented without a verified profile
 
@@ -73,10 +99,11 @@ bounds inspection time.
 
 ## What remains (evidence-gated)
 
-1. A consented Reimagined `.d2s` plus independently recorded in-game
-   values (class, level, hard ranks, attributes, rewards, inventory
-   locations, exact item values) to verify one end-to-end profile.
-2. Only then: register the profile, implement the item decoder, and build
-   the review screen (primary-skill choice, assumptions, unresolved
-   draft). Until then `SUPPORTED_PROFILES` stays empty and every save is
-   refused.
+1. Owner-attested in-game values (class, level, hard ranks, attributes,
+   rewards, inventory locations, exact item values) for one character, to
+   promote the profile from corroborated to attested.
+2. Quest-reward bit decoding (the `Woo!` quest bitfields) and per-copy
+   roll translation (ISC stat names to catalog mod stats), both currently
+   reported as assumptions.
+3. Warlock skill offsets and the Iron Golem item structure (spec §8
+   unverified fields); Warlock imports decode with no hard ranks.

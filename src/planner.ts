@@ -7,6 +7,8 @@ import { catalog } from "./catalog.ts";
 import { DATA_REVISION, num, parseClass } from "./data.ts";
 import { SLOTS, type Request, type Equipment, type SlotName } from "./optimize.ts";
 import { mapCharacter, parseCharacterId } from "./character-import.ts";
+import { decodedCharacterToNormalized, type DecodedCharacterRecord } from "./d2s-mapper.ts";
+import { planImport } from "./offline-import.ts";
 import { stashToInventory } from "./inventory.ts";
 import {
   charmContributions, charmEvidence, heroGrid, searchCharms, validateLayout,
@@ -600,7 +602,12 @@ if (!isMainThread) {
     ["/itemedit.js", ["itemedit.js", "text/javascript"]],
     ["/stash.js", ["stash.js", "text/javascript"]],
     ["/share.js", ["share.js", "text/javascript"]],
+    ["/offline-import.js", ["offline-import.js", "text/javascript"]],
     ["/d2s.js", ["d2s.js", "text/javascript"]],
+    ["/d2s-items.js", ["d2s-items.js", "text/javascript"]],
+    ["/d2s-encode.js", ["d2s-encode.js", "text/javascript"]],
+    ["/item-layout.js", ["item-layout.js", "text/javascript"]],
+    ["/id-maps.js", ["id-maps.js", "text/javascript"]],
     ["/d2s-worker.js", ["d2s-worker.js", "text/javascript"]],
   ]);
   let active = 0;
@@ -693,6 +700,29 @@ if (!isMainThread) {
           return send({ name: buildName, draft: imported, report });
         } catch (e) {
           return send({ error: "The character data has an unexpected shape and could not be imported." }, 502);
+        }
+      }
+      if (path === "/offline-import") {
+        // Map a decoded save (from the browser worker) into an import
+        // plan. The raw decode stays in the browser; only the decoded
+        // record crosses the wire, and the catalog mapping happens here.
+        try {
+          const decoded = data?.decoded as DecodedCharacterRecord | undefined;
+          if (!decoded || typeof decoded !== "object") return send({ error: "No decoded save was supplied." }, 400);
+          const { record, omissions } = decodedCharacterToNormalized(service.data, decoded);
+          const primarySkill = typeof data?.primarySkill === "string" && data.primarySkill
+            ? service.data.skill(data.primarySkill)?.skill ?? data.primarySkill
+            : undefined;
+          const plan = planImport(service.items, record, {
+            primarySkill,
+            selectedWeaponSet: data?.selectedWeaponSet === 1 ? 1 : 0,
+            level99Projection: data?.level99Projection === true,
+            stashSelection: Array.isArray(data?.stashSelection) ? data.stashSelection : undefined,
+          });
+          plan.report.omissions.push(...omissions);
+          return send({ plan });
+        } catch (e) {
+          return send({ error: e instanceof Error ? e.message : "The decoded save could not be mapped." }, 502);
         }
       }
       if (path === "/item-detail") {

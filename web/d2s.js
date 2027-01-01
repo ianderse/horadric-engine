@@ -22,8 +22,18 @@ export const D2S_SIGNATURE = 0xaa55aa55; // uint32 little-endian at offset 0
 export const HEADER_BYTES = 833; // v105 header
 export const VERIFIED_VERSION = 105;
 export const KNOWN_HEADER_VERSIONS = [VERIFIED_VERSION];
-// version -> table profile id. Empty until verified; see OVERNIGHT_PROGRESS.md.
-export const SUPPORTED_PROFILES = {};
+// The first 64-byte header of a shared-stash (.d2i) file: same signature, but
+// its version field is the section's version (2), not a save version, and the
+// file has no file-level checksum. A .d2i must be named by this, never refused
+// as a save with a bad version.
+export const D2I_SECTION_VERSION = 2;
+// version -> table profile id. Version 105 is verified: the structural
+// validator passes all 90 upstream fixtures, the item decoder matches
+// the upstream golden parses field-for-field, and re-encoding a
+// decoded save reproduces the fixture byte-for-byte. The profile id
+// names the table revision the decode was verified against, so a table
+// bump invalidates the claim instead of silently changing behavior.
+export const SUPPORTED_PROFILES = { 105: "f47a440" };
 
 const fail = (msg) => { throw new Error(msg); };
 const u32 = (b, off) => (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
@@ -49,6 +59,7 @@ export function inspectHeader(bytes) {
   const sig = u32(bytes, 0);
   if (sig !== D2S_SIGNATURE) fail(`Not a .d2s save: signature is ${hex(sig)}, expected ${hex(D2S_SIGNATURE)}.`);
   const version = u32(bytes, 4);
+  if (version === D2I_SECTION_VERSION) fail("Shared-stash file (.d2i): its leading header is a stash section, not a character save; the offline picker reads .d2s saves only.");
   if (version !== VERIFIED_VERSION) fail(`Unsupported save version ${version}: only version ${VERIFIED_VERSION} is verified for D2R Reimagined.`);
   const declaredSize = u32(bytes, 8);
   if (declaredSize !== bytes.length) fail(`Save declares ${declaredSize} bytes but ${bytes.length} were supplied.`);
@@ -76,12 +87,19 @@ class BitReader {
   get byteOffset() { return this.bit / 8; }
 }
 
-// Verified stats widths (toolkit spec 3.5, from ItemStatCost.txt CSvBits).
-// Unknown ids have no verified width, so the walk stops instead of guessing.
-const STAT_WIDTHS = new Map([
+// Saved-stat widths (toolkit spec 3.5, from ItemStatCost.txt CSvBits). Every
+// entry is a row the game actually persists (Saved=1); the binary id is the
+// row index and the width is CSvBits. The Reimagined table adds id 438
+// (lab_boss_kill) to the sixteen classic rows, so a classic-only list would
+// refuse a save from a character who killed the Lab boss. Every saved row has
+// CSvParam=0, so an entry is a bare 9-bit id plus CSvBits value bits.
+// test/d2s.test.ts pins this table against data/source/tables/itemstatcost.json
+// so a table revision that changes a width fails the build, not a save.
+export const STAT_WIDTHS = new Map([
   [0, 10], [1, 10], [2, 10], [3, 10], [4, 10], [5, 8],
   [6, 21], [7, 21], [8, 21], [9, 21], [10, 21], [11, 21],
   [12, 7], [13, 32], [14, 25], [15, 25],
+  [438, 32], // lab_boss_kill (Reimagined)
 ]);
 
 /** Walk the verified section markers: gf stats, if skills, JM item list
@@ -99,7 +117,7 @@ export function scanSections(bytes) {
     const id = stats.read(9);
     if (id === 0x1ff) break;
     const width = STAT_WIDTHS.get(id);
-    if (width === undefined) fail(`Unknown stats id ${id} in the gf section: its width is not verified.`);
+    if (width === undefined) fail(`Unknown stats id ${id} in the gf section: no saved stat has that id in the Reimagined table.`);
     stats.read(width);
   }
   stats.align();
@@ -121,10 +139,16 @@ export function scanSections(bytes) {
 }
 
 /** Decode a save into a reviewed preview. Throws with a specific reason for
- *  every unverified input; never returns partial character data. */
-export function decodeD2s(bytes) {
+ *  every unverified input; never returns partial character data. The
+ *  returned record is the raw decode (header, stats, skills, items);
+ *  mapping it into a planner draft is the server's job, so no byte
+ *  regions the mapper does not need are sent on. */
+export async function decodeD2s(bytes) {
   const { version } = scanSections(bytes);
   const profile = SUPPORTED_PROFILES[version];
   if (!profile) fail(`Save version ${version} has no verified Reimagined profile; decoding is disabled until one is verified.`);
-  fail(`Profile ${profile} is registered but its mapping is not implemented.`);
+  const { decodeCharacter } = await import("./d2s-items.js");
+  const decoded = decodeCharacter(bytes);
+  const { headerBytes, trailingBytes, skillBytes, ...preview } = decoded;
+  return { ...preview, profile };
 }

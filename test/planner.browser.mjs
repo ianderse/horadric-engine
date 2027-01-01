@@ -1891,11 +1891,13 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
   await pick("empty.d2s", new Uint8Array(0), "the file is empty");
   await pick("bad-sig.d2s", buildSave({ signature: 0x4d4a0000 }), "signature is 0x4d4a0000, expected 0xaa55aa55");
   await pick("v97.d2s", buildSave({ version: 97 }), "Unsupported save version 97");
-  // A structurally valid save reaches the evidence gate: decoding stays off.
+  // A structurally valid save decodes: the profile is verified, so the
+  // review screen appears instead of a refusal. Planning is not
+  // requested, so no request carries the decoded record either.
   const valid = buildSave();
   valid.set([...Buffer.from("SENTINEL-NAME")], 0x12b);
   valid.set(u32(checksumOf(valid)), 12);
-  await pick("valid.d2s", valid, "no verified Reimagined profile");
+  await pick("valid.d2s", valid, "profile f47a440");
   // A replaced selection is decided by the newest file, not the stale one.
   await p.setInputFiles("#d2s-file", { name: "first.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ signature: 1 })) });
   await p.setInputFiles("#d2s-file", { name: "second.d2s", mimeType: "application/octet-stream", buffer: Buffer.from(buildSave({ version: 98 })) });
@@ -1909,6 +1911,29 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
   assert.equal(after, before, "refused imports leave the active build and stash unchanged");
   await p.keyboard.press("Escape");
   await p.locator("#modal").waitFor({ state: "hidden" });
+});
+
+test("a real save reviews, plans and imports a build at desktop and phone widths", async t => {
+  const { existsSync } = await import("node:fs");
+  const fixture = new URL("../test/fixtures/d2s/real/TC02-TestABC.d2s", import.meta.url);
+  if (!existsSync(fixture)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  for (const mobile of [false, true]) {
+    const p = await session(t, mobile);
+    await p.click("#builds");
+    await p.locator("#d2s-file").waitFor();
+    const { readFile } = await import("node:fs/promises");
+    await p.setInputFiles("#d2s-file", { name: "TC02-TestABC.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+    // The review screen names the character before anything is written.
+    await p.locator("#d2s-report").filter({ hasText: "TestABC" }).waitFor({ timeout: 10000 });
+    await p.locator("#d2s-plan").click();
+    await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+    await p.locator("#d2s-confirm").click();
+    await p.locator("#modal").waitFor({ state: "hidden" });
+    await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  }
 });
 
 test("a superseded read failure cannot replace the current save verdict", async t => {

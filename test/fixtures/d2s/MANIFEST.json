@@ -1,0 +1,672 @@
+{
+  "$comment": [
+    "Reviewed record of the real save fixtures this project tests against.",
+    "The fixture BYTES ARE NOT COMMITTED HERE: they are third-party character and",
+    "stash saves, fetched by `npm run fetch-fixtures` into the gitignored",
+    "test/fixtures/d2s/real/ directory and verified against the sha256 below.",
+    "A machine without them runs the structural fixture tests as skips, so",
+    "'verified against real saves' stays an auditable claim rather than a",
+    "hidden test dependency."
+  ],
+  "upstream": {
+    "name": "d2rr-toolkit",
+    "url": "https://github.com/tormod23/d2rr-toolkit",
+    "revision": "e059a6c8c33b53f1606177c5507101408fce4da3",
+    "license": "MIT (upstream LICENSE; upstream tests/cases READMEs document each scenario)",
+    "attestedBy": "upstream-toolkit",
+    "attestationMeaning": "Corroborated by an independent MIT parser that its authors verified against real D2R Reimagined saves. This is NOT in-game attestation by this project: no value here was compared with what the game UI displayed for these characters."
+  },
+  "tableProfile": {
+    "id": "f47a440",
+    "source": "data/source/tables (D2R-Reimagined/d2r-reimagined-mod)",
+    "note": "Save version 105 is only decodable against this table revision: stat widths (ItemStatCost.CSvBits), item codes and Huffman layout come from the tables."
+  },
+  "fixtures": [
+    {
+      "name": "TC01-TestABC.d2s",
+      "upstreamPath": "tests/cases/TC01/TestABC.d2s",
+      "sha256": "c7575166177a259b441942c2e696eee8016abad0d6430fb94f9460ee9d468618",
+      "bytes": 1032,
+      "kind": "character"
+    },
+    {
+      "name": "TC02-TestABC.d2s",
+      "upstreamPath": "tests/cases/TC02/TestABC.d2s",
+      "sha256": "31e16c1ff3097c3471a20894b5ae33f37c207ffa3a90db470cdab9c47bc2e02c",
+      "bytes": 1149,
+      "kind": "character",
+      "scenario": "Studded Leather showcase: five armors of different qualities on one character, gold in the personal stash, quest started."
+    },
+    {
+      "name": "TC03-TestWarlock.d2s",
+      "upstreamPath": "tests/cases/TC03/TestWarlock.d2s",
+      "sha256": "e95e578c22902118e277df3e158b30d5633502aaf2272e1ff3bed0d84d5e6ff2",
+      "bytes": 1434,
+      "kind": "character",
+      "scenario": "Level 12 Warlock with every equipment slot filled and socketed parent/child items; Warlock skill offset is an upstream unverified field."
+    },
+    {
+      "name": "TC04-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC04/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "9c5a17a869cc123d25582a7a363b066e35300d531d3ccef7262f3d96251828a3",
+      "bytes": 556,
+      "kind": "sharedStash",
+      "scenario": "Empty shared stash: no items, gold or materials."
+    },
+    {
+      "name": "TC05-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC05/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "4495c9fe759c659b3be5898f2cf0d9046e1b17c90621bdb6765e45b4f184952f",
+      "bytes": 843,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC06-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC06/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "c783699404eb84304dd9c324ddf9e4fd30b889c6a5b4ebf01f4ca0279c03875e",
+      "bytes": 1125,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC07-TestAmazon.d2s",
+      "upstreamPath": "tests/cases/TC07/TestAmazon.d2s",
+      "sha256": "d545a94f21c297055bfb3dfc9ea311aa7847e46015fdcfa234ef82d38a8efd88",
+      "bytes": 932,
+      "kind": "character"
+    },
+    {
+      "name": "TC08-TestPaladin.d2s",
+      "upstreamPath": "tests/cases/TC08/TestPaladin.d2s",
+      "sha256": "13e56754e9197c536efe3475a8942ff7a790a1b74992782b5c3e9801cca6660c",
+      "bytes": 942,
+      "kind": "character"
+    },
+    {
+      "name": "TC09-TestPaladin.d2s",
+      "upstreamPath": "tests/cases/TC09/TestPaladin.d2s",
+      "sha256": "3d85d166bda601b5b315be283438e94aef71f27694db9f46587ec561b5476085",
+      "bytes": 945,
+      "kind": "character"
+    },
+    {
+      "name": "TC10-TestPaladin.d2s",
+      "upstreamPath": "tests/cases/TC10/TestPaladin.d2s",
+      "sha256": "9425997748ee8622a99d5737d6f82d3dca6c88b25d26adcf8e2946ecbd414e09",
+      "bytes": 942,
+      "kind": "character"
+    },
+    {
+      "name": "TC11-TestWarlock.d2s",
+      "upstreamPath": "tests/cases/TC11/TestWarlock.d2s",
+      "sha256": "06d555bd61cf0e10c43ff82bdd4dcb9a12616b249cd33ba5daa222824b179f20",
+      "bytes": 1030,
+      "kind": "character"
+    },
+    {
+      "name": "TC12-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC12/TestSorc.d2s",
+      "sha256": "604da2495ea9dede42490e204e3a366c81c8dceda8b8834f875e3ce30855be40",
+      "bytes": 955,
+      "kind": "character"
+    },
+    {
+      "name": "TC13-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC13/TestSorc.d2s",
+      "sha256": "652a8d447d76484401c930f2f7b4b1cbc01bcc28f4867fd3ad8459082f6f2965",
+      "bytes": 946,
+      "kind": "character"
+    },
+    {
+      "name": "TC14-TestDruid.d2s",
+      "upstreamPath": "tests/cases/TC14/TestDruid.d2s",
+      "sha256": "1007b5b95aa8a3bd840cc235c511057df85133b83b443ab135f45dac9ee47cd1",
+      "bytes": 952,
+      "kind": "character"
+    },
+    {
+      "name": "TC15-TestAssa.d2s",
+      "upstreamPath": "tests/cases/TC15/TestAssa.d2s",
+      "sha256": "13e23210f4b1de03a1d97ad2e7bcb0274970ad3b6c16479243c6b9e4358788a3",
+      "bytes": 940,
+      "kind": "character"
+    },
+    {
+      "name": "TC16-TestAssa.d2s",
+      "upstreamPath": "tests/cases/TC16/TestAssa.d2s",
+      "sha256": "e3c98cbd7b748925f5ff0dd8cf1160e88d163eae19283f8085331fc5f831e757",
+      "bytes": 976,
+      "kind": "character"
+    },
+    {
+      "name": "TC17-TestNecro.d2s",
+      "upstreamPath": "tests/cases/TC17/TestNecro.d2s",
+      "sha256": "bf1f0e4979a894592f09477a7129513c03b69e11b3495adba909ae4f9d897db9",
+      "bytes": 953,
+      "kind": "character"
+    },
+    {
+      "name": "TC18-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC18/TestSorc.d2s",
+      "sha256": "dcc72d18656831b455276bbbd7271d5d44d6b6a7120eb076029adc953ad0b9b2",
+      "bytes": 1070,
+      "kind": "character"
+    },
+    {
+      "name": "TC19-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC19/TestSorc.d2s",
+      "sha256": "6945177f19f87b52dafe502612d8762d06351cd2f9f1ab716c294170a39adb44",
+      "bytes": 1376,
+      "kind": "character"
+    },
+    {
+      "name": "TC20-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC20/TestSorc.d2s",
+      "sha256": "506c2b8109af1a0dc7544cd869040991beeab35673a4b1b54554a92d8f422bc4",
+      "bytes": 1124,
+      "kind": "character"
+    },
+    {
+      "name": "TC21-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC21/TestSorc.d2s",
+      "sha256": "2b782e2301f8b781d1d456ade9d7ed464c0979e633a520d66e65693ed0d19352",
+      "bytes": 1104,
+      "kind": "character"
+    },
+    {
+      "name": "TC22-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC22/TestSorc.d2s",
+      "sha256": "c38930e7bf1193c0d366c9d127fa10152ea533a6ff94f5eb41cefb4412fab1e2",
+      "bytes": 1058,
+      "kind": "character"
+    },
+    {
+      "name": "TC23-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC23/TestSorc.d2s",
+      "sha256": "9003646c6a4f72990f6d75a3e47a05af0ba52b0ae3c2ba5503f3e6d604925a1b",
+      "bytes": 1273,
+      "kind": "character"
+    },
+    {
+      "name": "TC24-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC24/TestSorc.d2s",
+      "sha256": "555fdc3ece0b40bab20e7ca823574d96c2c69b597120501b112fac6fdbef970b",
+      "bytes": 1232,
+      "kind": "character"
+    },
+    {
+      "name": "TC25-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC25/TestSorc.d2s",
+      "sha256": "d50403f4d28c10f613d6158b1178c66d99b86726d20247261b5d57ded4a04972",
+      "bytes": 1179,
+      "kind": "character"
+    },
+    {
+      "name": "TC26-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC26/TestSorc.d2s",
+      "sha256": "3de2415c6435d317cc224f1e2acdf573655b9fc8835744eddaef1fb541a57df7",
+      "bytes": 1346,
+      "kind": "character"
+    },
+    {
+      "name": "TC27-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC27/TestSorc.d2s",
+      "sha256": "34d8754815cfd0f35c425dbbf36db116492a7d3da2e114501ed318edbc0bbbee",
+      "bytes": 1064,
+      "kind": "character"
+    },
+    {
+      "name": "TC28-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC28/TestSorc.d2s",
+      "sha256": "7d5d4c1198fd604636669dee794f6635b46b5490669bd417fe8a2b86539d8366",
+      "bytes": 1149,
+      "kind": "character"
+    },
+    {
+      "name": "TC29-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC29/TestSorc.d2s",
+      "sha256": "685ffff9842302168c0c77ed5a20aa11bea5563b2cf17ad609a8adb89dbf9cc1",
+      "bytes": 1267,
+      "kind": "character"
+    },
+    {
+      "name": "TC30-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC30/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "8a3d7bb6c886cd51bfd558ee23e0105692b796573e35d7c9ce5964611667c471",
+      "bytes": 643,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC31-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC31/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "e519dca086bdae1abd9e201e4a466b0d83a90300884f77b5653da92aad42aff9",
+      "bytes": 666,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC32-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC32/TestSorc.d2s",
+      "sha256": "24a34d76a7a80ec7c8eb4d00e2b2c0dc53f1e313466acb1c8be338dd7194207f",
+      "bytes": 958,
+      "kind": "character"
+    },
+    {
+      "name": "TC33-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC33/TestSorc.d2s",
+      "sha256": "4c66f470eca00449c15d31c5f33f970f609f5f55196edab925d09b7603b87d5b",
+      "bytes": 1413,
+      "kind": "character"
+    },
+    {
+      "name": "TC34-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC34/TestSorc.d2s",
+      "sha256": "ab4969a1396d6eaf2ef4e05439e659e187c598ff31afba03733aefd03d567cdd",
+      "bytes": 1445,
+      "kind": "character"
+    },
+    {
+      "name": "TC35-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC35/TestSorc.d2s",
+      "sha256": "97a5d1426527df3c9a604f57b08b2474dd130285644335e4fc639fd07d13413d",
+      "bytes": 1077,
+      "kind": "character"
+    },
+    {
+      "name": "TC36-TestABC.d2s",
+      "upstreamPath": "tests/cases/TC36/TestABC.d2s",
+      "sha256": "77d9954a4e227c1348a66f9fca85755db2e3657f3f84f28c5ac986b367ee7d9a",
+      "bytes": 1151,
+      "kind": "character"
+    },
+    {
+      "name": "TC37-TestABC.d2s",
+      "upstreamPath": "tests/cases/TC37/TestABC.d2s",
+      "sha256": "323d879c6a332b8487e6e18f2484ee14dafc911ab915560c3cb030a55230a49e",
+      "bytes": 1178,
+      "kind": "character"
+    },
+    {
+      "name": "TC38-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC38/TestSorc.d2s",
+      "sha256": "3bb96b0a64b72b9959147d227f34da78490a2b3292c95788b8640fc2ac573af1",
+      "bytes": 1020,
+      "kind": "character"
+    },
+    {
+      "name": "TC39-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC39/TestSorc.d2s",
+      "sha256": "1b21c7ff8951875366a5458c8535e1c255030936f1fbeae5e303266b7a1b463a",
+      "bytes": 1032,
+      "kind": "character"
+    },
+    {
+      "name": "TC40-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC40/TestSorc.d2s",
+      "sha256": "d56547d93a4369ad9dd78309d5335297118c51e384c6a2358a6c88af4937296a",
+      "bytes": 958,
+      "kind": "character"
+    },
+    {
+      "name": "TC41-EasyJewel.d2s",
+      "upstreamPath": "tests/cases/TC41/EasyJewel.d2s",
+      "sha256": "c6ce885cc81420651379f953e104b6e9aeb3475e9df194f3bab1aa8c323bf543",
+      "bytes": 945,
+      "kind": "character"
+    },
+    {
+      "name": "TC42-UniqueJewel.d2s",
+      "upstreamPath": "tests/cases/TC42/UniqueJewel.d2s",
+      "sha256": "4b1cc85aa5e7d5a6b3d54d340ae75c4870c6864ffa9b1b290b3928b83ba45b6f",
+      "bytes": 963,
+      "kind": "character",
+      "scenario": "Unique jewel (Diamond Facet) with has_gfx=1."
+    },
+    {
+      "name": "TC43-OnlyCharm.d2s",
+      "upstreamPath": "tests/cases/TC43/OnlyCharm.d2s",
+      "sha256": "6111047fbe86790ec21d1ce16a94eb05f413c7bcc967002388418c272f8b44cb",
+      "bytes": 954,
+      "kind": "character"
+    },
+    {
+      "name": "TC44-AllThree.d2s",
+      "upstreamPath": "tests/cases/TC44/AllThree.d2s",
+      "sha256": "f17e897d4c06ce0838638bce602a8d6710398f4fc8fecd71c7066a43639300d4",
+      "bytes": 1018,
+      "kind": "character"
+    },
+    {
+      "name": "TC45-Spirit.d2s",
+      "upstreamPath": "tests/cases/TC45/Spirit.d2s",
+      "sha256": "044246863c73169cd2f582eee788e9eae045e8e9cf7e8dbe50404b64d03f010a",
+      "bytes": 1008,
+      "kind": "character",
+      "scenario": "Spirit runeword shield with the 28-bit socket-unknown field."
+    },
+    {
+      "name": "TC46-OrnatePlate.d2s",
+      "upstreamPath": "tests/cases/TC46/OrnatePlate.d2s",
+      "sha256": "973810a3e6c753068628795460900872aed4cf92486192d7d8cf50537b445129",
+      "bytes": 1002,
+      "kind": "character"
+    },
+    {
+      "name": "TC47-SetSocket.d2s",
+      "upstreamPath": "tests/cases/TC47/SetSocket.d2s",
+      "sha256": "f3584d4b09bee8330b14d04b2b7a2bbe348432bcb0b133d6d8f0683575a4f38b",
+      "bytes": 1003,
+      "kind": "character"
+    },
+    {
+      "name": "TC48-BigStats.d2s",
+      "upstreamPath": "tests/cases/TC48/BigStats.d2s",
+      "sha256": "a5044bc28daef2b04d801acef4d02cd19c99bb54da2012994cca41e826b9c919",
+      "bytes": 1213,
+      "kind": "character"
+    },
+    {
+      "name": "TC49-AAAAA.d2s",
+      "upstreamPath": "tests/cases/TC49/AAAAA.d2s",
+      "sha256": "9c7ddb570b7ec6a19cd702058f52ccfb1ac76af1f47671c981d4b0821d95e633",
+      "bytes": 5724,
+      "kind": "character"
+    },
+    {
+      "name": "TC49-MrLockhart.d2s",
+      "upstreamPath": "tests/cases/TC49/MrLockhart.d2s",
+      "sha256": "cd40ec42ed15c259537c41a59bc4df68c96bf16fc85f04fe0b3747f100aeba78",
+      "bytes": 5724,
+      "kind": "character"
+    },
+    {
+      "name": "TC50-DiamondFacet.d2s",
+      "upstreamPath": "tests/cases/TC50/DiamondFacet.d2s",
+      "sha256": "73b321ec131c767832023b452cc4164f116f9cd92bb86be33375aeb5ee79feec",
+      "bytes": 963,
+      "kind": "character"
+    },
+    {
+      "name": "TC51-SpinelFacet.d2s",
+      "upstreamPath": "tests/cases/TC51/SpinelFacet.d2s",
+      "sha256": "440d2dc8ab0cf5d4904ed4e799f2236dc228851fac5cb66b01e55e4a81180776",
+      "bytes": 947,
+      "kind": "character"
+    },
+    {
+      "name": "TC52-EyeOfKahn.d2s",
+      "upstreamPath": "tests/cases/TC52/EyeOfKahn.d2s",
+      "sha256": "6f925023ba12c11f225d18de2e740ecfae4673fd3c32d94489686749812f8696",
+      "bytes": 956,
+      "kind": "character"
+    },
+    {
+      "name": "TC53-SchreibTest.d2s",
+      "upstreamPath": "tests/cases/TC53/SchreibTest.d2s",
+      "sha256": "d673f560d4b49dea639637086378b8dc637ce2e5aaa27759dd15ca8732637c19",
+      "bytes": 1506,
+      "kind": "character"
+    },
+    {
+      "name": "TC54-VerifySorc.d2s",
+      "upstreamPath": "tests/cases/TC54/VerifySorc.d2s",
+      "sha256": "d685bf8c26b6ffcf6660c846f709d0a619511b9cfcf2902ef6d803dce4c8678e",
+      "bytes": 1178,
+      "kind": "character"
+    },
+    {
+      "name": "TC55-FrozenOrbHydra.d2s",
+      "upstreamPath": "tests/cases/TC55/FrozenOrbHydra.d2s",
+      "sha256": "6cac533c0a5a7eef9d9261b7ca52ca524f7f2e22ad413f68b26ec4c7c02bd580",
+      "bytes": 4508,
+      "kind": "character"
+    },
+    {
+      "name": "TC56-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC56/TestSorc.d2s",
+      "sha256": "0c08bfef290e0bdcf7a4800f609baec7998c00d5e37f012a29b9f8991a77e11e",
+      "bytes": 1000,
+      "kind": "character",
+      "scenario": "Level 100 endgame Sorceress, 136 items, weapon switch and runeword; also exercises the level-99 projection path of the mapper."
+    },
+    {
+      "name": "TC56-VikingBarbie.d2s",
+      "upstreamPath": "tests/cases/TC56/VikingBarbie.d2s",
+      "sha256": "79c033f1788f151010f11a2ac5c4d0f808abaa5cadad2e4bd13e20053c7b71ee",
+      "bytes": 5655,
+      "kind": "character",
+      "scenario": "Mercenary (jf) item section with the Reimagined 10-slot paperdoll."
+    },
+    {
+      "name": "TC57-StressTest.d2i",
+      "upstreamPath": "tests/cases/TC57/StressTest.d2i",
+      "sha256": "b804a6d761765656cb5a1d49afba065552bec73124eeb396a4d9b27e23f99c39",
+      "bytes": 583,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC57-StressTestValidate.d2i",
+      "upstreamPath": "tests/cases/TC57/StressTestValidate.d2i",
+      "sha256": "5776a058bd5d69e62916ea7d2585b2e9affc5af606a0b415bf3979fce7f34a49",
+      "bytes": 583,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC58-StressTest.d2i",
+      "upstreamPath": "tests/cases/TC58/StressTest.d2i",
+      "sha256": "9ce30a604ebadd63a8ad072560576d406bfd1a5300e1750422d03fee5d4fd483",
+      "bytes": 619,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC58-StressTestValidate.d2i",
+      "upstreamPath": "tests/cases/TC58/StressTestValidate.d2i",
+      "sha256": "f389223e554241d2f8c604df5b18b41de21a4ca23ba21b600994ed7c8d0ca22c",
+      "bytes": 619,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC59-StressTest.d2i",
+      "upstreamPath": "tests/cases/TC59/StressTest.d2i",
+      "sha256": "6ff04369a750cf2c280a74a31a1db14177cd42d327225adc7a3834c891fdbef8",
+      "bytes": 728,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC59-StressTestValidate2.d2i",
+      "upstreamPath": "tests/cases/TC59/StressTestValidate2.d2i",
+      "sha256": "d37e0ba56e24e1ca29009585cbf343fb903ee115bd28138bf2b05fb4b95cada5",
+      "bytes": 728,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC60-TestSorc.d2s",
+      "upstreamPath": "tests/cases/TC60/TestSorc.d2s",
+      "sha256": "e3f5026c3b3127c232faa36f60aac488869b1ec755afbb80717c3b6417d69ff1",
+      "bytes": 1608,
+      "kind": "character"
+    },
+    {
+      "name": "TC61-MixedSection5.d2i",
+      "upstreamPath": "tests/cases/TC61/MixedSection5.d2i",
+      "sha256": "b4cf1e576edd97c1e9c3af2cdcf092b3196aa816eb6e01a8a421d6ed2a78e2fa",
+      "bytes": 1010,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC61-MixedSection5_Modified.d2i",
+      "upstreamPath": "tests/cases/TC61/MixedSection5_Modified.d2i",
+      "sha256": "afb32a362d54590b52d26a5e8b84b9af3c27d60a2636abe9448f40d4a4c9905f",
+      "bytes": 1003,
+      "kind": "sharedStash",
+      "scenario": "The same stash after the upstream modification: a before/after pair for possession identity.",
+      "role": "transition-after"
+    },
+    {
+      "name": "TC61-MixedSection5_Modified2.d2i",
+      "upstreamPath": "tests/cases/TC61/MixedSection5_Modified2.d2i",
+      "sha256": "fdcdcd5b5010c8d9f0d690984b0389e10d5dfcbf8c509d6726911ead2e4c5a2b",
+      "bytes": 974,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC61-MixedSection5_Verified.d2i",
+      "upstreamPath": "tests/cases/TC61/MixedSection5_Verified.d2i",
+      "sha256": "82f15e7dc88521e86102267f99298cdb20a997589be6272c1dbd599054b61ffc",
+      "bytes": 974,
+      "kind": "sharedStash",
+      "scenario": "Mixed gems/materials/runes section, before the upstream writer modification.",
+      "role": "transition-before"
+    },
+    {
+      "name": "TC61-MixedSection5_Verified2.d2i",
+      "upstreamPath": "tests/cases/TC61/MixedSection5_Verified2.d2i",
+      "sha256": "ecbaec53fdeacde11c4a44e7678c96ab25b41f8fa6a2ba60989e17e110fde161",
+      "bytes": 974,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC62-SimpleItems.d2s",
+      "upstreamPath": "tests/cases/TC62/SimpleItems.d2s",
+      "sha256": "db8e44685472e10f3b333506bb7edf528c7b84fd198c97e840e67c4d6048b6db",
+      "bytes": 1166,
+      "kind": "character"
+    },
+    {
+      "name": "TC63-Knurpsi.d2s",
+      "upstreamPath": "tests/cases/TC63/Knurpsi.d2s",
+      "sha256": "ad0793c9caf707d379d8a774795d6336bd1397ebde38e9dd1410032dcaee8b94",
+      "bytes": 2162,
+      "kind": "character"
+    },
+    {
+      "name": "TC64-MercOnly.d2s",
+      "upstreamPath": "tests/cases/TC64/MercOnly.d2s",
+      "sha256": "84a24095b0f5dc446cbfd8d2563064855b27803c53fb6a42a8f1b78b443e9b82",
+      "bytes": 1337,
+      "kind": "character"
+    },
+    {
+      "name": "TC65-CubeContents.d2s",
+      "upstreamPath": "tests/cases/TC65/CubeContents.d2s",
+      "sha256": "4510d172768dfed01c655b6ca290dff3000f5382687566ff44b266323d5be71b",
+      "bytes": 1357,
+      "kind": "character"
+    },
+    {
+      "name": "TC71-HCDied.d2s",
+      "upstreamPath": "tests/cases/TC71/HCDied.d2s",
+      "sha256": "7e6080b36c2dc7b9137269db5fe9f06a8c7912223b41a3775953578752f6987b",
+      "bytes": 918,
+      "kind": "character"
+    },
+    {
+      "name": "TC71-HCLives.d2s",
+      "upstreamPath": "tests/cases/TC71/HCLives.d2s",
+      "sha256": "1b30451ca8eed083d121138df2e6e558ce33f2c472c80c2db56414226bdf4620",
+      "bytes": 922,
+      "kind": "character"
+    },
+    {
+      "name": "TC71-StraFoHdin.d2s",
+      "upstreamPath": "tests/cases/TC71/StraFoHdin.d2s",
+      "sha256": "d7a636a0adcf03a82931906117ca811b0164ec1202bb6e6bdc5501dac345f892",
+      "bytes": 5263,
+      "kind": "character"
+    },
+    {
+      "name": "TC72-VikingBarbie.d2s",
+      "upstreamPath": "tests/cases/TC72/VikingBarbie.d2s",
+      "sha256": "9f086603f0076440c436427ca220f0f51d6a2083189d41884de512315b200936",
+      "bytes": 5655,
+      "kind": "character"
+    },
+    {
+      "name": "TC73-corrupted_original.d2i",
+      "upstreamPath": "tests/cases/TC73/corrupted_original.d2i",
+      "sha256": "3fe1c7fb7eaa78c74d5af6c01244d703a1455ee852470d7da8a91338289eddca",
+      "bytes": 1579,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC73-initial_6303.d2i",
+      "upstreamPath": "tests/cases/TC73/initial_6303.d2i",
+      "sha256": "f90a2028a4f7bc60f9421c6c1f741f633070371af96820d4bf566a7d0feff70c",
+      "bytes": 6303,
+      "kind": "sharedStash",
+      "scenario": "Shared stash before the empty-tab4 corruption.",
+      "role": "transition-before"
+    },
+    {
+      "name": "TC73-pre_empty_tab4.d2i",
+      "upstreamPath": "tests/cases/TC73/pre_empty_tab4.d2i",
+      "sha256": "6aabbe051bcb9efca174ea137302eb915ce1f98398331fb44a4fd959b5fbcc6a",
+      "bytes": 1601,
+      "kind": "sharedStash",
+      "scenario": "The same stash with tab 4 emptied: items removed, identity must report removals rather than silent loss.",
+      "role": "transition-after"
+    },
+    {
+      "name": "TC76-SetThrowingWeapon.d2i",
+      "upstreamPath": "tests/cases/TC76/SetThrowingWeapon.d2i",
+      "sha256": "322099511b2d25647ff6fdf5b9b9e10b7e6175800d3cddafdafdde2983d4b18d",
+      "bytes": 619,
+      "kind": "sharedStash"
+    },
+    {
+      "name": "TC76-SetThrowingWeapon.d2s",
+      "upstreamPath": "tests/cases/TC76/SetThrowingWeapon.d2s",
+      "sha256": "b49fab6899cf072601cde0f7a0b28fac735df2ef3a84471161478aa70d8d63b6",
+      "bytes": 1025,
+      "kind": "character"
+    },
+    {
+      "name": "TC78-Laura_post_archive_BROKEN.d2s",
+      "upstreamPath": "tests/cases/TC78/Laura_post_archive_BROKEN.d2s",
+      "sha256": "ec5ebca7a58d91e7bb70d1977c8db1ae64648709602fc9d5e25d07a10c85d3fe",
+      "bytes": 2271,
+      "kind": "character"
+    },
+    {
+      "name": "TC78-Laura_pre_archive.d2s",
+      "upstreamPath": "tests/cases/TC78/Laura_pre_archive.d2s",
+      "sha256": "d5301b783d226042207a7b8abdf646e6024f0027dd2779b7820cb89c117ae5fc",
+      "bytes": 2304,
+      "kind": "character"
+    },
+    {
+      "name": "TC79-Laura.d2s",
+      "upstreamPath": "tests/cases/TC79/Laura.d2s",
+      "sha256": "d5301b783d226042207a7b8abdf646e6024f0027dd2779b7820cb89c117ae5fc",
+      "bytes": 2304,
+      "kind": "character"
+    },
+    {
+      "name": "TC80-SharedStash_with_NormalMonarch.d2i",
+      "upstreamPath": "tests/cases/TC80/SharedStash_with_NormalMonarch.d2i",
+      "sha256": "dfe1843d466fe0832bd5a9a5be621df7c22d82b15d02408b15b2b9257098664f",
+      "bytes": 9407,
+      "kind": "sharedStash",
+      "scenario": "Stash whose last grid item is a Normal Monarch, guarding the upstream shield over-read bug."
+    },
+    {
+      "name": "TC83-MrLockhart_DEFEKT_pre_fix.d2s",
+      "upstreamPath": "tests/cases/TC83/MrLockhart_DEFEKT_pre_fix.d2s",
+      "sha256": "ad587ba02de3b4c7f9410ab970ed2e48111011dadf01e844fbebad7363a6e377",
+      "bytes": 3815,
+      "kind": "character"
+    },
+    {
+      "name": "TC83-MrLockhart_WORKS.d2s",
+      "upstreamPath": "tests/cases/TC83/MrLockhart_WORKS.d2s",
+      "sha256": "e0425e0c782a5ecebb174a8a7fd4aa739db9df86c5b7085bf548bee256e02429",
+      "bytes": 3780,
+      "kind": "character"
+    },
+    {
+      "name": "TC84-ModernSharedStashSoftCoreV2.d2i",
+      "upstreamPath": "tests/cases/TC84/ModernSharedStashSoftCoreV2.d2i",
+      "sha256": "abea25ed181c1cf54efe2edd417c7be31f15c0a2a908e5e421470ecd0a1aeabf",
+      "bytes": 6377,
+      "kind": "sharedStash"
+    }
+  ]
+}

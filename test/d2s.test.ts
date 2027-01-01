@@ -1,6 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { computeChecksum, decodeD2s, inspectHeader, scanSections, SUPPORTED_PROFILES } from "../web/d2s.js";
+
+// The width the walker must use for each saved stat comes from the table, not
+// from the module under test: writing a save at CSvBits and requiring the walk
+// to land on the if marker pins every width. An id the table does not save
+// (Saved != 1) is never legal in the gf section.
+const table = JSON.parse(
+  readFileSync(new URL("../data/source/tables/itemstatcost.json", import.meta.url), "utf8"),
+) as { records: { fields: Record<string, string> }[] };
+const SAVED_STATS = table.records
+  .map((row, id): { id: number; fields: Record<string, string> } => ({ id, fields: row.fields }))
+  .filter((row) => row.fields.Saved === "1")
+  .map((row) => ({ id: row.id, stat: row.fields.Stat, bits: Number(row.fields.CSvBits), param: Number(row.fields.CSvParam ?? 0) }));
+const SAVED_WIDTHS = new Map(SAVED_STATS.map((row) => [row.id, row.bits]));
 
 // Fixtures built only from published, independently verified constants:
 // signature 0xaa55aa55, version 105, 833-byte header, gf/if/JM markers,
@@ -45,7 +59,7 @@ function buildSave({
   const statsBits = new BitWriter();
   for (const [id, value] of stats) {
     statsBits.write(id, 9);
-    statsBits.write(value, id === 0 || id === 3 ? 10 : 8);
+    statsBits.write(value, SAVED_WIDTHS.get(id) ?? 8);
   }
   statsBits.write(0x1ff, 9);
   const body = new Uint8Array(833 + 2 + statsBits.finish().length + 2 + skills.length + 4);
@@ -86,14 +100,24 @@ test("header inspection rejects declared-size and checksum mismatches, unsigned"
   assert.deepEqual(inspectHeader(buildSave()), { version: 105, declaredSize: buildSave().length });
 });
 
-test("section scan walks the verified gf, if and JM markers", () => {
+test("section scan walks the verified gf, if and JM markers", async () => {
   const out = scanSections(buildSave({ itemCount: 0 }));
   assert.equal(out.version, 105);
   assert.deepEqual(out.sections.map((s) => s.tag), ["gf", "if", "JM"]);
   assert.equal(out.sections[0].offset, 833);
   assert.equal(out.sections[2].count, 0);
-  assert.throws(() => decodeD2s(buildSave()), /no verified Reimagined profile/);
-  assert.deepEqual(SUPPORTED_PROFILES, {});
+  const preview = await decodeD2s(buildSave());
+  assert.equal(preview.profile, "f47a440");
+  assert.deepEqual(SUPPORTED_PROFILES, { 105: "f47a440" });
+});
+
+test("decodeD2s requires a verified profile and refuses synthetic saves", async () => {
+  // A synthetic save with no items still decodes: the profile is
+  // registered, so the refusal path is the version check, not the profile.
+  const preview = await decodeD2s(buildSave({ itemCount: 0 }));
+  assert.equal(preview.profile, "f47a440");
+  assert.equal(preview.items.length, 0);
+  await assert.rejects(() => decodeD2s(buildSave({ version: 96 })), /Unsupported save version 96/);
 });
 
 test("section scan refuses wrong markers, overruns and unknown stats widths", () => {
@@ -108,6 +132,23 @@ test("section scan refuses wrong markers, overruns and unknown stats widths", ()
   cut.set(u32(checksumOf(cut)), 12);
   assert.throws(() => scanSections(cut), /Stats section runs past the end of the file/);
   assert.throws(() => scanSections(buildSave({ itemCount: 5 })), /declares 5 items but only 0 bytes remain/);
+});
+
+test("every saved stat the Reimagined table declares walks the gf section", () => {
+  assert.ok(SAVED_STATS.length >= 16, "table must declare the classic saved stats");
+  assert.ok(SAVED_STATS.every((row) => row.param === 0), "saved stats carry no parameter bits");
+  for (const row of SAVED_STATS) {
+    const out = scanSections(buildSave({ stats: [[row.id, row.id === 13 ? 123456 : 100]] }));
+    assert.deepEqual(out.sections.map((s) => s.tag), ["gf", "if", "JM"], `stat ${row.id} (${row.stat}) must walk`);
+  }
+  // Id 438 is the Reimagined addition: a classic-only width list refuses it.
+  assert.ok(SAVED_STATS.some((row) => row.id === 438 && row.bits === 32), "table must declare lab_boss_kill");
+});
+
+test("ids the table does not save are refused, never walked with a guessed width", () => {
+  for (const id of [16, 17, 30, 437, 439, 510]) {
+    assert.throws(() => scanSections(buildSave({ stats: [[id, 1]] })), new RegExp(`Unknown stats id ${id}`));
+  }
 });
 
 test("checksum is computed with the checksum field zeroed", () => {

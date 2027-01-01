@@ -23,6 +23,16 @@ export interface NormalizedItem {
    *  keys; without one, identity falls back to location, item id and
    *  occurrence order. */
   key?: string;
+  /** Save-file location (spec Appendix A), when the decoder knows it.
+   *  A cell is only unique inside its container: inventory (3,1) and
+   *  stash (3,1) are different possessions. */
+  panelId?: number; // 1 inventory, 4 Horadric Cube, 5 stash
+  locationId?: number; // 0 stored, 1 equipped, 2 belt, 4 cursor, 6 socketed
+  equippedSlot?: number; // 1..12 for equipped items
+  positionX?: number;
+  positionY?: number;
+  /** For socketed children (locationId 6): the parent's cell key. */
+  socketParentKey?: string;
   /** Planner slot name (weapon, helm, ring1, ...) or "inventory". */
   location: string;
   /** Planner identity: "unique:...", "set:..." or "runeword:...". */
@@ -286,11 +296,24 @@ export interface ImportPlan {
  *  different saves. Identity therefore binds the cell to the item it holds
  *  (id, base, rolls, sockets); identical copies in different cells stay
  *  distinct, and a changed save holding a different item in the same cell
- *  is a different possession, never a silent overwrite. */
+ *  is a different possession, never a silent overwrite.
+ *
+ *  When the decoder reports the save-file location, the cell is the
+ *  Appendix A namespace (panel, location, equipped slot or grid
+ *  position, parent for socketed children), never a bare coordinate:
+ *  inventory (3,1) and stash (3,1) are different possessions. */
 export function possessionKey(pool: NormalizedItem[], index: number): string {
   const entry = pool[index]!;
   const rolls = Object.keys(entry.rolls ?? {}).sort().map(key => [key, entry.rolls![key]]);
   const content = JSON.stringify([entry.id ?? entry.code ?? "item", entry.base ?? "", rolls, entry.sockets ?? []]);
+  if (entry.panelId !== undefined && entry.locationId !== undefined) {
+    const cell = entry.locationId === 1
+      ? `p${entry.panelId}:l1:s${entry.equippedSlot ?? 0}`
+      : entry.locationId === 6
+        ? `p${entry.panelId}:l6:parent:${entry.socketParentKey ?? "?"}`
+        : `p${entry.panelId}:l${entry.locationId}:${entry.positionX ?? 0},${entry.positionY ?? 0}`;
+    return `${cell}:${content}`;
+  }
   if (entry.key) return `${entry.key}:${content}`;
   const occurrence = pool.slice(0, index).filter((e) => e.location === entry.location && e.id === entry.id).length;
   return `${entry.location}:${entry.id ?? entry.code ?? "item"}#${occurrence}:${content}`;

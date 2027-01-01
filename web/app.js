@@ -11,6 +11,7 @@ import {
   removeCopy, serializeStash, setBaseCount, setRuneCount, stashDiff, updateCopy, validateStash,
 } from "./stash.js";
 import { MAX_D2S_BYTES } from "./d2s.js";
+import { commitImport } from "./offline-import.js";
 import {
   MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare,
   projectForShare, shareFileText, shareOmissions, sharePreview, shareSizes,
@@ -1284,7 +1285,7 @@ async function showLibrary() {
       // The verdict is in: release the worker instead of leaking it for the
       // lifetime of the page.
       worker.terminate();
-      if (ev.data.ok) report.textContent = `Decoded ${ev.data.preview.version} save. Review the preview before creating a build.`;
+      if (ev.data.ok) showD2sReview(ev.data.preview);
       else refuse(ev.data.error);
     };
     worker.onerror = () => {
@@ -1293,6 +1294,74 @@ async function showLibrary() {
       refuse("the inspection worker failed.");
     };
     worker.postMessage({ seq, bytes });
+  };
+  // Review a decoded save before anything is created. The plan is built
+  // server-side (it needs the item catalog); the browser only chooses
+  // the primary skill, weapon set and level-99 projection, then commits
+  // the returned plan through the same atomic transaction as a manual
+  // import. Nothing is written until Confirm.
+  const showD2sReview = (preview) => {
+    const report = $("d2s-report");
+    report.classList.remove("bad");
+    const s = preview.stats ?? {};
+    const skillOptions = preview.skillsDecodable
+      ? Object.entries(preview.skills ?? {}).sort((a, b) => Number(a[0]) - Number(b[0]))
+          .map(([id, points]) => `<option value="${esc(id)}">skill ${esc(id)} (${esc(points)} pts)</option>`).join("")
+      : "";
+    report.innerHTML =
+      `<p><strong>${esc(preview.header.name)}</strong> · ${esc(preview.header.className)} · level ${esc(preview.header.level)} · profile ${esc(preview.profile)}</p>` +
+      `<p>Attributes: Str ${esc(s[0] ?? 0)} · Dex ${esc(s[2] ?? 0)} · Vit ${esc(s[3] ?? 0)} · Energy ${esc(s[1] ?? 0)} · unallocated ${esc(s[4] ?? 0)} · unspent skill points ${esc(s[5] ?? 0)}</p>` +
+      `<p>Equipped ${esc(preview.items.filter((i) => i.flags.locationId === 1).length)} · inventory ${esc(preview.items.filter((i) => i.flags.locationId === 0).length)} · mercenary ${esc(preview.mercItems.length)} (not imported)</p>` +
+      (preview.skillsDecodable
+        ? `<label>Primary skill<select id="d2s-skill"><option value="">(none)</option>${skillOptions}</select></label>`
+        : `<p class="bad">Skill ranks cannot be decoded for this class (unverified skill offset); the draft will have no ranks.</p>`) +
+      `<label>Weapon set<select id="d2s-weapon-set"><option value="0">Primary</option><option value="1">Alternate</option></select></label>` +
+      (preview.header.level > 99
+        ? `<label><input type="checkbox" id="d2s-projection"> Project level ${esc(preview.header.level)} onto the level-99 planner (overspending stays visible)</label>`
+        : "") +
+      `<p class="hint">Quest rewards are not decoded from the save, so the quest-budget discrepancy is reported rather than guessed. Per-copy rolls are not translated; roll mode stays avg. Nothing is written until you confirm.</p>` +
+      `<div class="actions"><button class="gold" id="d2s-plan">Review import</button></div>`;
+    $("d2s-plan").onclick = async () => {
+      report.textContent = "Building import plan…";
+      try {
+        const { plan } = await post("offline-import", {
+          decoded: preview,
+          primarySkill: $("d2s-skill")?.value || undefined,
+          selectedWeaponSet: Number($("d2s-weapon-set")?.value ?? 0),
+          level99Projection: $("d2s-projection")?.checked ?? false,
+        });
+        const r = plan.report;
+        report.innerHTML =
+          `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
+          (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
+          (r.questDiscrepancy ? `<p class="hint">${esc(r.questDiscrepancy)}</p>` : "") +
+          `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
+          (r.omissions.length ? `<p class="bad">Omitted: ${esc(r.omissions.join(" · "))}</p>` : "") +
+          (r.defaults.length ? `<p class="hint">Assumptions: ${esc(r.defaults.join(" · "))}</p>` : "") +
+          (r.unresolved
+            ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
+            : `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
+        if (r.unresolved) return;
+        $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
+        $("d2s-confirm").onclick = async () => {
+          if (!(await flushSave())) {
+            status("Your current edits could not be saved, so the import was not applied.", true);
+            return;
+          }
+          const result = await commitImport(lib, plan);
+          if (result.status === "duplicate") {
+            status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
+            return;
+          }
+          await switchTo(result.record);
+          $("modal").close();
+          status(`Imported “${displayName(result.record)}”.`);
+        };
+      } catch (err) {
+        report.textContent = err.message;
+        report.classList.add("bad");
+      }
+    };
   };
   $("library-list").onclick = async (e) => {
     const b = e.target.closest("button");

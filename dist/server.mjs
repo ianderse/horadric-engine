@@ -1480,12 +1480,12 @@ var require_applicability = __commonJS({
     }
     exports.schemaHasRulesForType = schemaHasRulesForType;
     function shouldUseGroup(schema, group) {
-      return group.rules.some((rule) => shouldUseRule(schema, rule));
+      return group.rules.some((rule2) => shouldUseRule(schema, rule2));
     }
     exports.shouldUseGroup = shouldUseGroup;
-    function shouldUseRule(schema, rule) {
+    function shouldUseRule(schema, rule2) {
       var _a3;
-      return schema[rule.keyword] !== void 0 || ((_a3 = rule.definition.implements) === null || _a3 === void 0 ? void 0 : _a3.some((kwd) => schema[kwd] !== void 0));
+      return schema[rule2.keyword] !== void 0 || ((_a3 = rule2.definition.implements) === null || _a3 === void 0 ? void 0 : _a3.some((kwd) => schema[kwd] !== void 0));
     }
     exports.shouldUseRule = shouldUseRule;
   }
@@ -2553,9 +2553,9 @@ var require_validate = __commonJS({
       if (useDefaults)
         (0, defaults_1.assignDefaults)(it, group.type);
       gen.block(() => {
-        for (const rule of group.rules) {
-          if ((0, applicability_1.shouldUseRule)(schema, rule)) {
-            keywordCode(it, rule.keyword, rule.definition, group.type);
+        for (const rule2 of group.rules) {
+          if ((0, applicability_1.shouldUseRule)(schema, rule2)) {
+            keywordCode(it, rule2.keyword, rule2.definition, group.type);
           }
         }
       });
@@ -2590,9 +2590,9 @@ var require_validate = __commonJS({
     function checkKeywordTypes(it, ts) {
       const rules = it.self.RULES.all;
       for (const keyword in rules) {
-        const rule = rules[keyword];
-        if (typeof rule == "object" && (0, applicability_1.shouldUseRule)(it.schema, rule)) {
-          const { type } = rule.definition;
+        const rule2 = rules[keyword];
+        if (typeof rule2 == "object" && (0, applicability_1.shouldUseRule)(it.schema, rule2)) {
+          const { type } = rule2.definition;
           if (type.length && !type.some((t) => hasApplicableType(ts, t))) {
             strictTypesError(it, `missing type "${type.join(",")}" for keyword "${keyword}"`);
           }
@@ -4703,8 +4703,8 @@ var require_core = __commonJS({
         return this;
       }
       getKeyword(keyword) {
-        const rule = this.RULES.all[keyword];
-        return typeof rule == "object" ? rule.definition : !!rule;
+        const rule2 = this.RULES.all[keyword];
+        return typeof rule2 == "object" ? rule2.definition : !!rule2;
       }
       // Remove keyword
       removeKeyword(keyword) {
@@ -4712,7 +4712,7 @@ var require_core = __commonJS({
         delete RULES.keywords[keyword];
         delete RULES.all[keyword];
         for (const group of RULES.rules) {
-          const i = group.rules.findIndex((rule) => rule.keyword === keyword);
+          const i = group.rules.findIndex((rule2) => rule2.keyword === keyword);
           if (i >= 0)
             group.rules.splice(i, 1);
         }
@@ -4739,10 +4739,10 @@ var require_core = __commonJS({
           for (const seg of segments)
             keywords = keywords[seg];
           for (const key in rules) {
-            const rule = rules[key];
-            if (typeof rule != "object")
+            const rule2 = rules[key];
+            if (typeof rule2 != "object")
               continue;
-            const { $data } = rule.definition;
+            const { $data } = rule2.definition;
             const schema = keywords[key];
             if ($data && schema)
               keywords[key] = schemaOrData(schema);
@@ -4906,7 +4906,7 @@ var require_core = __commonJS({
       RULES.keywords[keyword] = true;
       if (!definition)
         return;
-      const rule = {
+      const rule2 = {
         keyword,
         definition: {
           ...definition,
@@ -4915,18 +4915,18 @@ var require_core = __commonJS({
         }
       };
       if (definition.before)
-        addBeforeRule.call(this, ruleGroup, rule, definition.before);
+        addBeforeRule.call(this, ruleGroup, rule2, definition.before);
       else
-        ruleGroup.rules.push(rule);
-      RULES.all[keyword] = rule;
+        ruleGroup.rules.push(rule2);
+      RULES.all[keyword] = rule2;
       (_a3 = definition.implements) === null || _a3 === void 0 ? void 0 : _a3.forEach((kwd) => this.addKeyword(kwd));
     }
-    function addBeforeRule(ruleGroup, rule, before) {
+    function addBeforeRule(ruleGroup, rule2, before) {
       const i = ruleGroup.rules.findIndex((_rule) => _rule.keyword === before);
       if (i >= 0) {
-        ruleGroup.rules.splice(i, 0, rule);
+        ruleGroup.rules.splice(i, 0, rule2);
       } else {
-        ruleGroup.rules.push(rule);
+        ruleGroup.rules.push(rule2);
         this.logger.warn(`rule ${before} is not defined`);
       }
     }
@@ -37427,6 +37427,89 @@ function parse3(src) {
   return e;
 }
 
+// src/quest-rewards.ts
+var QUEST_DIFFICULTIES = ["normal", "nightmare", "hell"];
+var LEGACY_TIER_QUANTA = { skill: 4, attribute: 5, life: 20, resistance: 10 };
+var rule = (id, label, effect, amount) => ({
+  id,
+  label,
+  effect,
+  amount,
+  evidence: "model",
+  source: "planner legacy per-tier credit; not attested against Reimagined quest data"
+});
+var REWARD_RULES = [
+  rule("skill-1", "one earned skill point (first reward)", "skill", 1),
+  rule("skill-2", "one earned skill point (second reward)", "skill", 1),
+  rule("skill-3", "one earned skill point (third reward)", "skill", 1),
+  rule("skill-4", "one earned skill point (fourth reward)", "skill", 1),
+  rule("attribute-points", "the difficulty's attribute reward", "attribute", LEGACY_TIER_QUANTA.attribute),
+  rule("max-life", "the difficulty's life reward", "life", LEGACY_TIER_QUANTA.life),
+  rule("all-resistances", "the difficulty's resistance reward", "resistance", LEGACY_TIER_QUANTA.resistance)
+];
+var REWARD_RULE_BY_ID = new Map(REWARD_RULES.map((r) => [r.id, r]));
+var FULL_TIER_IDS = REWARD_RULES.map((r) => r.id);
+function isQuestDifficulty(value) {
+  return typeof value === "string" && QUEST_DIFFICULTIES.includes(value);
+}
+function emptyCredit() {
+  return { skillPoints: 0, attributePoints: 0, life: 0, resistances: 0, grants: [] };
+}
+var LEGACY_CREDIT = [0, 1, 2, 3].map((tiers) => Object.freeze({
+  skillPoints: LEGACY_TIER_QUANTA.skill * tiers,
+  attributePoints: LEGACY_TIER_QUANTA.attribute * tiers,
+  life: LEGACY_TIER_QUANTA.life * tiers,
+  resistances: LEGACY_TIER_QUANTA.resistance * tiers,
+  grants: Object.freeze(tiers ? QUEST_DIFFICULTIES.slice(0, tiers).flatMap((tier) => FULL_TIER_IDS.map((id) => Object.freeze({
+    tier,
+    id,
+    effect: REWARD_RULE_BY_ID.get(id).effect,
+    amount: REWARD_RULE_BY_ID.get(id).amount
+  }))) : [])
+}));
+function legacyCredit(tiers) {
+  if (!Number.isInteger(tiers) || tiers < 0 || tiers > QUEST_DIFFICULTIES.length)
+    throw new Error(`Quest tier credit must be an integer from 0 to ${QUEST_DIFFICULTIES.length}, got ${tiers}.`);
+  return LEGACY_CREDIT[tiers];
+}
+function validateTier(tier, ids) {
+  if (!isQuestDifficulty(tier)) throw new Error(`Unknown difficulty "${tier}" in the quest reward profile.`);
+  if (!Array.isArray(ids)) throw new Error(`Quest rewards for ${tier} must be a list of reward ids.`);
+  if (ids.length > REWARD_RULES.length)
+    throw new Error(`Quest rewards for ${tier} list ${ids.length} rewards; a difficulty grants at most ${REWARD_RULES.length}.`);
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of ids) {
+    if (typeof id !== "string" || !REWARD_RULE_BY_ID.has(id))
+      throw new Error(`Unknown quest reward "${String(id)}" in ${tier}; the supported rewards are ${REWARD_RULES.map((r) => r.id).join(", ")}.`);
+    if (seen.has(id)) throw new Error(`Quest reward "${id}" is claimed twice in ${tier}.`);
+    seen.add(id);
+  }
+  return { tier, ids: [...seen] };
+}
+function resolveRewards(earning) {
+  for (const key of Object.keys(earning)) if (!isQuestDifficulty(key))
+    throw new Error(`Unknown difficulty "${key}" in the quest reward profile.`);
+  const credit = emptyCredit();
+  const grants = [];
+  for (const tier of QUEST_DIFFICULTIES) {
+    const ids = earning[tier];
+    if (ids === void 0) continue;
+    const { tier: name, ids: accepted } = validateTier(tier, ids);
+    for (const id of accepted) {
+      const rule2 = REWARD_RULE_BY_ID.get(id);
+      if (rule2.effect === "skill") credit.skillPoints += rule2.amount;
+      else if (rule2.effect === "attribute") credit.attributePoints += rule2.amount;
+      else if (rule2.effect === "life") credit.life += rule2.amount;
+      else credit.resistances += rule2.amount;
+      grants.push(Object.freeze({ tier: name, id, effect: rule2.effect, amount: rule2.amount }));
+    }
+  }
+  return Object.freeze({ ...credit, grants: Object.freeze(grants) });
+}
+function questCreditOf(build) {
+  return build.rewards ?? legacyCredit(build.questTiers);
+}
+
 // src/sim.ts
 var ELEMS = ["phys", "fire", "cold", "ltng", "pois", "mag"];
 var LONG = { phys: "", fire: "fire", cold: "cold", ltng: "light", pois: "poison", mag: "magic" };
@@ -37664,7 +37747,8 @@ var Sim = class {
   }
   run(S0, w, reqStr, reqDex, trace) {
     const S = S0, b = this.b, ch = this.char, g = (s2) => S[this.k(s2)] ?? 0;
-    const pts = (b.level - 1) * num(ch.StatPerLevel) + 5 * b.questTiers;
+    const q = questCreditOf(b);
+    const pts = (b.level - 1) * num(ch.StatPerLevel) + q.attributePoints;
     const need = (req, base, gear, pct2) => Math.max(0, Math.ceil(req / (1 + pct2 / 100) - num(base) - gear));
     const aStr = need(reqStr, ch.str, g("strength"), g("item_strength_percent"));
     const aDex = need(reqDex, ch.dex, g("dexterity"), g("item_dexterity_percent"));
@@ -37804,9 +37888,9 @@ var Sim = class {
     }
     if (flock) damage *= flock.count;
     if (trace) trace.total = damage;
-    const life = (num(ch.hpadd) + num(ch.vit) + (b.level - 1) * num(ch.LifePerLevel) / 4 + (vit - num(ch.vit)) * num(ch.LifePerVitality) / 4 + get("maxhp") + 20 * b.questTiers) * (1 + get("item_maxhp_percent") / 100);
+    const life = (num(ch.hpadd) + num(ch.vit) + (b.level - 1) * num(ch.LifePerLevel) / 4 + (vit - num(ch.vit)) * num(ch.LifePerVitality) / 4 + get("maxhp") + q.life) * (1 + get("item_maxhp_percent") / 100);
     const mana = (num(ch.int) + (b.level - 1) * num(ch.ManaPerLevel) / 4 + (ene - num(ch.int)) * num(ch.ManaPerMagic) / 4 + get("maxmana")) * (1 + get("item_maxmana_percent") / 100);
-    const res = (n) => Math.min(get(n) + this.penalty + 10 * b.questTiers, Math.min(95, 75 + get("max" + n)));
+    const res = (n) => Math.min(get(n) + this.penalty + q.resistances, Math.min(95, 75 + get("max" + n)));
     return {
       damage,
       byElement: by,
@@ -37949,6 +38033,14 @@ var Optimizer = class {
     const difficulty = t?.difficulty ?? req.difficulty ?? "hell", roll = req.roll ?? "avg";
     if (!["normal", "nightmare", "hell"].includes(difficulty)) throw new Error("Invalid difficulty");
     if (req.questsDone !== void 0 && typeof req.questsDone !== "boolean") throw new Error("questsDone must be boolean");
+    let rewards;
+    if (req.questRewards !== void 0) {
+      if (req.questsDone === true) throw new Error("Quest reward modes conflict: an explicit quest reward profile cannot be combined with questsDone set to true. Set questsDone to false, or omit the profile for the legacy tier credit.");
+      if (typeof req.questRewards !== "object" || req.questRewards === null || Array.isArray(req.questRewards)) throw new Error("questRewards must be an object naming earned reward ids per difficulty.");
+      const earned = req.questRewards.earned ?? {};
+      if (typeof earned !== "object" || earned === null || Array.isArray(earned)) throw new Error("questRewards.earned must name reward ids per difficulty.");
+      rewards = resolveRewards(earned);
+    }
     const enemyRes = { ...this.typicalResists(difficulty) };
     const monsterId = t ? t.kind === "monster" ? t.id : void 0 : req.monsterId;
     if (t?.kind === "monster" && !monsterId) throw new Error("Monster target requires an id.");
@@ -37959,7 +38051,7 @@ var Optimizer = class {
       const v = overrides?.[e] ?? overrides?.all;
       if (v !== void 0) enemyRes[e] = v;
     }
-    const b = { cls, level: req.level, difficulty, points: /* @__PURE__ */ new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: t ? t.sundered ?? false : req.sundered ?? false, versus: t ? t.versus : req.versus };
+    const b = { cls, level: req.level, difficulty, points: /* @__PURE__ */ new Map(), questsDone: req.questsDone ?? true, questTiers: req.questRewards !== void 0 ? 0 : req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], rewards, spare: req.spareStats ?? "vitality", enemyRes, sundered: t ? t.sundered ?? false : req.sundered ?? false, versus: t ? t.versus : req.versus };
     const keys = new Keys();
     const sim = new Sim(d, b, keys, skill);
     if (num(skill.reqlevel) > req.level) throw new Error(`${d.skillName(skill)} needs level ${skill.reqlevel}.`);
@@ -38375,7 +38467,7 @@ var Optimizer = class {
     return stock;
   }
   budget(b) {
-    return b.level - 1 + 4 * b.questTiers;
+    return b.level - 1 + questCreditOf(b).skillPoints;
   }
   cap(b, skill) {
     return Math.max(0, Math.min(num(skill.maxlvl, 20), b.level - num(skill.reqlevel) + 1));
@@ -39699,6 +39791,13 @@ var target = {
   skill: external_exports.string().describe("Main damage skill"),
   difficulty: external_exports.enum(["normal", "nightmare", "hell"]).optional().describe("Default hell. Sets the character's resistance penalty and typical enemy resistances"),
   questsDone: external_exports.boolean().optional().describe("Credit quest rewards through the selected difficulty (default true). Set false for no quest rewards."),
+  questRewards: external_exports.object({
+    earned: external_exports.object({
+      normal: external_exports.array(external_exports.string()).max(7).optional(),
+      nightmare: external_exports.array(external_exports.string()).max(7).optional(),
+      hell: external_exports.array(external_exports.string()).max(7).optional()
+    }).strict().optional()
+  }).strict().optional().describe("Explicit quest reward profile: earned reward ids per difficulty (skill-1..skill-4, attribute-points, max-life, all-resistances). Amounts come from the engine. Cannot be combined with questsDone set to true."),
   skillPoints: ints('Hard points including prerequisites, e.g. {"Fire Bolt":1,"Fire Ball":1} at level 12. Omit for automatic allocation.'),
   monster: external_exports.string().optional().describe("Use this monster's resistances, e.g. Mephisto"),
   enemyResist: ints("Override enemy resistance by element: phys, fire, cold, ltng, pois, mag, or all"),

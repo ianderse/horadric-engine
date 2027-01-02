@@ -135,3 +135,28 @@ test("a full three-difficulty reward profile reaches the import intact", { timeo
   assert.equal(unknownTier.plan.draft, null);
   assert.match(unknownTier.plan.report.unresolved, /eternal/);
 });
+
+test("a Warlock save reports its skill pool as unreconcilable", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const fs = await import("node:fs");
+  const { decodeD2s } = await import("../web/d2s.js");
+  const decoded = await decodeD2s(new Uint8Array(fs.readFileSync("test/fixtures/d2s/real/TC03-TestWarlock.d2s")));
+  assert.equal(decoded.skillsDecodable, false, "the fixture must be a class whose ranks are not decoded");
+  const res = await fetch(root + "/offline-import", {
+    method: "POST", headers: { "content-type": "application/json", origin: root },
+    body: JSON.stringify({ decoded, questAssumption: "none" }),
+  });
+  const { plan } = await res.json();
+  assert.equal(plan.report.unresolved, null);
+  // The decoder cannot read this class's spent ranks, so the review withholds
+  // the skill reconciliation instead of showing 0 spent and a clean match.
+  assert.equal(plan.report.budgets.skill, null);
+  assert.ok(plan.report.budgets.attribute.sourceTotal > 0);
+  assert.match(plan.report.budgets.explanation, /skill pool is not reconciled/);
+  assert.doesNotMatch(plan.report.budgets.explanation, /match the projected budget exactly/);
+});

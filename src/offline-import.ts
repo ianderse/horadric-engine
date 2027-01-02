@@ -79,6 +79,10 @@ export interface NormalizedCharacter {
   level: number;
   difficulty: Difficulty;
   hardRanks: Record<string, number>;
+  /** Whether the decoder could read spent skill ranks at all. A Warlock's
+   *  skill offset is unverified upstream, so its ranks stay empty: that is
+   *  unknown, never zero, and no skill budget may be reconciled from it. */
+  skillsDecodable: boolean;
   attributes: { strength: number; dexterity: number; vitality: number; energy: number };
   unallocatedAttributes: number;
   unspentSkillPoints: number;
@@ -89,6 +93,10 @@ export interface NormalizedCharacter {
   activeWeaponSet: 0 | 1;
   weaponSets: Record<0 | 1, NormalizedItem[]>;
   inventory: NormalizedItem[];
+}
+
+interface PoolBudget {
+  sourceSpent: number; sourceUnspent: number; sourceTotal: number; projectedTotal: number; difference: number;
 }
 
 export interface OfflineReport {
@@ -115,8 +123,10 @@ export interface OfflineReport {
    *  grants under the chosen quest assumption. A difference is explained,
    *  never smoothed over. */
   budgets: {
-    skill: { sourceSpent: number; sourceUnspent: number; sourceTotal: number; projectedTotal: number; difference: number };
-    attribute: { sourceSpent: number; sourceUnspent: number; sourceTotal: number; projectedTotal: number; difference: number };
+    /** `null` when the save cannot account for the pool at all (a class
+     *  whose skill ranks are not decoded): no number is invented for it. */
+    skill: PoolBudget | null;
+    attribute: PoolBudget;
     explanation: string;
   } | null;
   attributes: NormalizedCharacter["attributes"];
@@ -472,12 +482,19 @@ function reconcileBudgets(
   if (record.level !== level) {
     notes.push(`the save is level ${record.level} and the draft is projected onto level ${level}, so one level of points is expected to differ`);
   }
-  if (skill.difference > 0) notes.push(`the save accounts for ${skill.difference} more skill point(s) than this credit grants — spent rewards or rewards the model does not credit`);
-  if (skill.difference < 0) notes.push(`this credit grants ${-skill.difference} more skill point(s) than the save accounts for — assumed rewards the save does not show`);
+  if (!record.skillsDecodable) {
+    notes.push("this class's spent skill ranks are not decoded (the skill offset is unverified upstream), so the skill pool is not reconciled: the recorded unspent balance says what is left, not what was spent");
+  } else {
+    if (skill.difference > 0) notes.push(`the save accounts for ${skill.difference} more skill point(s) than this credit grants — spent rewards or rewards the model does not credit`);
+    if (skill.difference < 0) notes.push(`this credit grants ${-skill.difference} more skill point(s) than the save accounts for — assumed rewards the save does not show`);
+  }
   if (attribute.difference > 0) notes.push(`the save accounts for ${attribute.difference} more attribute point(s) than this credit grants`);
   if (attribute.difference < 0) notes.push(`this credit grants ${-attribute.difference} more attribute point(s) than the save accounts for`);
   return {
-    skill, attribute,
+    // An undecodable pool is reported as such rather than as zero spent:
+    // a difference of 0 against unknown input is a false reconciliation.
+    skill: record.skillsDecodable ? skill : null,
+    attribute,
     explanation: notes.length
       ? `Difference explained: ${notes.join("; ")}. Hard ranks exclude gear bonuses, and unverified quest rewards are never credited automatically.`
       : "The save's own points match the projected budget exactly under this assumption.",

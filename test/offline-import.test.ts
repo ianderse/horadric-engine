@@ -36,6 +36,7 @@ function character(overrides: Partial<NormalizedCharacter> = {}): NormalizedChar
     level: 30,
     difficulty: "normal",
     hardRanks: { "Fire Ball": 12, "Fire Bolt": 1 },
+    skillsDecodable: true,
     attributes: { strength: 20, dexterity: 25, vitality: 120, energy: 30 },
     unallocatedAttributes: 5,
     unspentSkillPoints: 2,
@@ -543,8 +544,8 @@ test("equal reward credit is one import however it was written", () => {
   assert.notEqual(forward.operationId, scattered.operationId, "different tiers are different credit");
   assert.notEqual(forward.operationId, none.operationId, "credit differs from no credit");
   // Level 30 with two earned skill points: 29 + 2.
-  assert.equal(forward.report.budgets?.skill.projectedTotal, 31);
-  assert.equal(none.report.budgets?.skill.projectedTotal, 29);
+  assert.equal(forward.report.budgets?.skill!.projectedTotal, 31);
+  assert.equal(none.report.budgets?.skill!.projectedTotal, 29);
 });
 
 test("the review reconciles both point pools against the loaded tables", () => {
@@ -573,8 +574,8 @@ test("the review reconciles both point pools against the loaded tables", () => {
   assert.match(plain.explanation, /match the projected budget exactly/);
 
   const credited = mapNormalizedCharacter(items, record, { questAssumption: "legacy-all" }).report.budgets!;
-  assert.equal(credited.skill.projectedTotal, 45); // 41 + one tier of four points
-  assert.equal(credited.skill.difference, -4);
+  assert.equal(credited.skill!.projectedTotal, 45); // 41 + one tier of four points
+  assert.equal(credited.skill!.difference, -4);
   assert.equal(credited.attribute.projectedTotal, 210); // 205 + one tier of five
   assert.equal(credited.attribute.difference, -5);
   assert.match(credited.explanation, /grants 4 more skill point/);
@@ -596,4 +597,33 @@ test("the review reconciles both point pools against the loaded tables", () => {
 
   // An unresolved choice asserts no budget at all.
   assert.equal(mapNormalizedCharacter(items, record, { questAssumption: "unresolved" }).report.budgets, null);
+});
+
+test("undecodable skill ranks are never reconciled as zero spent", () => {
+  // A Warlock's skill offset is unverified upstream, so its ranks stay empty.
+  // Empty is unknown, not zero: the skill pool must be reported as
+  // unreconcilable while the attribute pool still reconciles from the tables.
+  const war = svc.data.table("charstats").find((r) => r.class === "Warlock")!;
+  const perLevel = Number(war.StatPerLevel);
+  const level = 12;
+  const warlock = character({
+    class: "Warlock", level, hardRanks: {}, skillsDecodable: false,
+    unspentSkillPoints: level - 1, unallocatedAttributes: (level - 1) * perLevel,
+    attributes: {
+      strength: Number(war.str), dexterity: Number(war.dex),
+      vitality: Number(war.vit), energy: Number(war.int),
+    },
+    questStates: { normal: [], nightmare: [], hell: [] },
+  });
+  const budgets = mapNormalizedCharacter(items, warlock).report.budgets!;
+  assert.equal(budgets.skill, null, "no skill reconciliation from unknown input");
+  assert.equal(budgets.attribute.sourceTotal, (level - 1) * perLevel);
+  assert.equal(budgets.attribute.projectedTotal, (level - 1) * perLevel);
+  assert.match(budgets.explanation, /skill pool is not reconciled/);
+  assert.doesNotMatch(budgets.explanation, /match the projected budget exactly/);
+  // Credit still changes what the planner projects; only the reconciliation
+  // of the skill side is withheld.
+  const credited = mapNormalizedCharacter(items, warlock, { questAssumption: "legacy-all" }).report.budgets!;
+  assert.equal(credited.skill, null);
+  assert.equal(credited.attribute.projectedTotal, (level - 1) * perLevel + 5);
 });

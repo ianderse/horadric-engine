@@ -220,6 +220,9 @@ export function decodedCharacterToNormalized(
     level: decoded.header.level,
     difficulty,
     hardRanks,
+    // Absent means "the decoder never said": treat it as undecodable rather
+    // than as zero spent ranks.
+    skillsDecodable: decoded.skillsDecodable === true,
     attributes: {
       strength: decoded.stats[0] ?? 0,
       dexterity: decoded.stats[2] ?? 0,

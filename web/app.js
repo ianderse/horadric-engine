@@ -203,8 +203,19 @@ async function runSave() {
     return false;
   }
   try {
-    const saved = await lib.saveActive(rec, expected);
-    if (activeRecord?.id !== id) return true;
+    // A save carries the draft of the record it was scheduled for. If the
+    // player switched builds while it was queued, it still persists that
+    // record — but never moves the active pointer onto it.
+    const saved = activeRecord?.id === id
+      ? await lib.saveActive(rec, expected)
+      : await lib.save(rec, expected);
+    if (activeRecord?.id !== id) {
+      // The build changed hands during the write itself, and `saveActive`
+      // moves the pointer inside its transaction: bring the pointer back to
+      // the build the player is actually on.
+      if (activeRecord) await lib.activate(activeRecord.id).catch(() => {});
+      return true;
+    }
     activeRecord = saved;
     conflictState = null;
     saveFailed = false;
@@ -1473,12 +1484,20 @@ async function showLibrary() {
           const explicitBoxes = QUEST_DIFFICULTIES.map((tier) =>
             `<fieldset><legend>${esc(title(tier))}</legend>${REWARD_RULES.map((rule) =>
               `<label><input type="checkbox" class="d2s-earned" data-tier="${tier}" data-id="${rule.id}" ${chosen?.has(`${tier}:${rule.id}`) ? "checked" : ""}> ${esc(rule.label)} (+${rule.amount} ${rule.effect})</label>`).join("")}</fieldset>`).join("");
+          // A pool the save cannot account for (a class whose skill ranks are
+          // not decoded) says so; no difference is computed from unknowns.
           const budgetRows = r.budgets
             ? `<table><thead><tr><th>Pool</th><th>Accounted for by the save</th><th>Planner projects</th><th>Difference</th></tr></thead><tbody>${
-                [["Skill", r.budgets.skill], ["Attribute", r.budgets.attribute]].map(([label, b]) =>
-                  `<tr><td>${label}</td><td>${esc(b.sourceSpent)} spent + ${esc(b.sourceUnspent)} unspent = ${esc(b.sourceTotal)}</td><td>${esc(b.projectedTotal)}</td><td>${b.difference > 0 ? "+" : ""}${esc(b.difference)}</td></tr>`).join("")
+                [["Skill", r.budgets.skill], ["Attribute", r.budgets.attribute]].map(([label, b]) => b
+                  ? `<tr><td>${label}</td><td>${esc(b.sourceSpent)} spent + ${esc(b.sourceUnspent)} unspent = ${esc(b.sourceTotal)}</td><td>${esc(b.projectedTotal)}</td><td>${b.difference > 0 ? "+" : ""}${esc(b.difference)}</td></tr>`
+                  : `<tr><td>${label}</td><td class="bad">spent ${esc(label.toLowerCase())} points are not decoded for this class</td><td>—</td><td>not reconcilable</td></tr>`).join("")
               }</tbody></table><p class="hint">${esc(r.budgets.explanation)}</p>`
             : "";
+          // Whatever the player ticked while this answer was in flight
+          // survives the rebuild. Restoring the request's snapshot silently
+          // dropped a transfer chosen after the click.
+          const keepStash = new Set((report.querySelector("#d2s-confirm") ? checkedStash() : stashSelection)
+            .map((s) => s.key));
           report.innerHTML =
             `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
             (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
@@ -1502,11 +1521,19 @@ async function showLibrary() {
             (r.unresolved
               ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
               : (plan.stashCandidates.length
-                  ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}" ${stashSelection.some((s) => s.key === c.key) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</fieldset>`
+                  ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}" ${keepStash.has(c.key) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</fieldset>`
                   : "") +
                 `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
           if (r.unresolved) return;
-          $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
+          $("d2s-cancel").onclick = () => {
+            // Cancel retires this review: both request tokens move, so an
+            // answer still in flight — a re-plan, or a Create build whose
+            // response arrives after this click — can neither render nor
+            // reach the commit that would write the build and its transfer.
+            planSeq += 1;
+            d2sReviewSeq += 1;
+            report.textContent = "Import cancelled.";
+          };
           const replan = () => void renderPlan(assumptionValue(
             report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none",
           ), checkedStash());
@@ -1535,6 +1562,16 @@ async function showLibrary() {
             const result = await commitImport(lib, finalPlan);
             if (result.status === "created" && finalResponse.transferred) {
               saveTransferred(preview.header.name, finalResponse.transferred);
+            }
+            if (mySeq !== d2sReviewSeq) {
+              // The write had already started when the review was cancelled
+              // or superseded: the transaction is atomic, so say the build
+              // exists instead of closing as if nothing happened.
+              const saved = result.status === "created"
+                ? displayName(result.record)
+                : displayName(records.find((x) => x.id === result.recordId) ?? { name: "an existing build" });
+              status(`The commit had already been written as “${esc(saved)}” when this review was cancelled — remove it from the list to discard it.`, true);
+              return;
             }
             if (result.status === "duplicate") {
               status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);

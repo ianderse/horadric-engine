@@ -875,3 +875,60 @@ an explicit profile was rendered, no assumption radio was marked checked
 read `none` and imported without the chosen credit. The row now matches on
 the radio value, and `partial credit ticked in the review is the credit the
 build is planned with` asserts the stored document's profile.
+
+### Owner review of `offline-quest-rewards` (third remediation)
+
+Three more issues reproduced by the owner; all fixed.
+
+1. **Cancelling could still commit.** Cancel replaced the panel text but
+   retired nothing, so a Create build response that arrived after the click
+   passed the same `mySeq !== d2sReviewSeq` check that guards rendering and
+   reached `commitImport`, writing the build and its stash transfer. Cancel
+   now advances both request tokens, which is exactly what the commit path
+   re-checks before `commitImport`. A commit whose transaction had already
+   started names the build it wrote in the status line instead of closing the
+   dialog as if nothing happened — the write is one IndexedDB transaction, so
+   there is nothing to partially un-write.
+   Browser case: `cancelling a review cannot commit a build that is still
+   being planned` (TC56, Nightwing's Veil ticked, response held, cancel,
+   release: no build, no stash copy).
+2. **A re-plan discarded a transfer tick.** The answer rebuilt the panel from
+   the `stashSelection` snapshot its request carried, so a box ticked while
+   the assumption re-plan was in flight reverted to unchecked. The rebuild
+   follows the live selection now.
+   Browser case: `a transfer ticked while the review is replanning stays
+   ticked` — the box survives, the committed plan carries `stash: 1`, and the
+   copy is in IndexedDB with the build.
+3. **Unknown Warlock ranks counted as zero spent.** The decoder already says
+   a class's skill offset is unverified (`skillsDecodable: false`) but that
+   fact stopped at the mapper, so the reconciliation table printed
+   `0 spent + 11 unspent = 11` and "match the projected budget exactly" for
+   TC03. `NormalizedCharacter` now carries `skillsDecodable`, and
+   `report.budgets.skill` is `null` for such a save: the row reads "not
+   decoded … not reconcilable" and the explanation says the recorded unspent
+   balance reports what is left, not what was spent. The attribute pool still
+   reconciles from `charstats`. Tests: `undecodable skill ranks are never
+   reconciled as zero spent` (values from the loaded table) and
+   `a Warlock save reports its skill pool as unreconcilable` (real TC03 over
+   HTTP).
+
+Two intermittent failures surfaced while gating this pass, both in the save
+path rather than in quest code:
+
+- The debounced autosave writes the active pointer in its transaction, so a
+  save scheduled for one build and still in flight when the player moved to
+  another could steal the pointer from the build they switched to. `runSave`
+  now persists a record that is no longer active without moving the pointer,
+  and if the switch happened during the write it re-points to the build the
+  player is actually on.
+- `quest settings model explicit rewards per difficulty and preserve them on
+  save and reload` reloaded the page before the 120 ms debounced save had
+  written, so it asserted the previous revision; it waits for the saved state
+  first now, like the other reload cases. Readiness waits after a load or
+  reload also carry their own budget: a cold planner scores slower than the
+  5 s action default, which is what made both symptoms intermittent.
+
+Gates after the last edit: build and typecheck clean, 299 unit tests, 59
+browser tests twice, `openspec validate --all --strict` 21/21, `git diff
+--check` clean. `dist/` untouched — the changed sources are planner-side and
+absent from both bundles.

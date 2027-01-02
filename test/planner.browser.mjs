@@ -38,6 +38,11 @@ after(async () => {
   await browser?.close();
 });
 
+// A page load has to score the active build from a cold planner process,
+// which is slower than any later round trip: readiness waits after a load or
+// reload get their own budget rather than the 5 s action default.
+const LOAD_BUDGET = 25000;
+
 async function session(t, mobile = false) {
   const ctx = await browser.newContext(mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {});
   const errors = [];
@@ -46,7 +51,10 @@ async function session(t, mobile = false) {
   ctx.setDefaultTimeout(5000);
   const p = await ctx.newPage();
   await p.goto(url);
-  await p.locator("#damage").filter({ hasText: "212.9" }).waitFor();
+  // The first score needs the planner process cold-started and the default
+  // build scored, which is slower than every later round trip: the readiness
+  // wait gets its own budget instead of the 5 s action default.
+  await p.locator("#damage").filter({ hasText: "212.9" }).waitFor({ timeout: LOAD_BUDGET });
   return p;
 }
 
@@ -425,7 +433,7 @@ for (const mobile of [false, true]) test(`charm copies, board editing and search
   await p.keyboard.press("Escape");
   await p.locator("#modal").waitFor({ state: "hidden" });
   await p.reload();
-  await p.locator("#damage").filter({ hasText: baseline }).waitFor();
+  await p.locator("#damage").filter({ hasText: baseline }).waitFor({ timeout: LOAD_BUDGET });
   await click("#stash");
   await p.locator("#stash-copies").filter({ hasText: "Gheed's Fortune" }).waitFor();
   await p.locator("#stash-copies").filter({ hasText: "1:mag%\":75" }).waitFor();
@@ -536,7 +544,7 @@ for (const mobile of [false, true]) test(`charm copies, board editing and search
 
   // The accepted board and its values survive a reload, and still score nothing.
   await p.reload();
-  await p.locator("#damage").filter({ hasText: baseline }).waitFor();
+  await p.locator("#damage").filter({ hasText: baseline }).waitFor({ timeout: LOAD_BUDGET });
   await click("#charms");
   await p.locator("#charm-list").filter({ hasText: "values accepted at apply" }).waitFor();
   await p.keyboard.press("Escape");
@@ -2246,8 +2254,11 @@ test("quest settings model explicit rewards per difficulty and preserve them on 
   await p.locator('.q-earned[data-tier="normal"][data-id="skill-1"]').check();
   await p.click('#form button.gold');
   await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
+  // The settings edit is only durable once the debounced save has written:
+  // reloading before that would test the previous revision, not the choice.
+  await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor();
   await p.reload();
-  await p.locator("#damage").filter({ hasText: /\d/ }).waitFor();
+  await p.locator("#damage").filter({ hasText: /\d/ }).waitFor({ timeout: LOAD_BUDGET });
   await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
 });
 
@@ -2391,4 +2402,90 @@ test("a failed assumption re-plan cannot overwrite a newer character selection",
   assert.ok(text.includes("StraFoHdin"), "the newer selection must survive the stale failure");
   assert.doesNotMatch(text, /Failed to fetch|net::ERR/, "a lost answer may not surface as the new character's error");
   await p.route("**/offline-import", (route) => route.continue());
+});
+
+test("cancelling a review cannot commit a build that is still being planned", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC56-VikingBarbie.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let seen = 0;
+  await p.route("**/offline-import", async (route) => {
+    seen += 1;
+    if (seen > 1) await gate; // the Create build request hangs
+    await route.continue();
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC56-VikingBarbie.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "VikingBarbie" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-projection").check();
+  await p.locator("#d2s-plan").click();
+  await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+  await p.locator(".d2s-stash").nth(2).check(); // Nightwing's Veil
+  await p.locator("#d2s-confirm").click();
+  await p.waitForTimeout(300);            // the request is in flight
+  await p.locator("#d2s-cancel").click();
+  await p.locator("#d2s-report").filter({ hasText: "Import cancelled." }).waitFor();
+  release();
+  await p.waitForTimeout(1500);
+  assert.match(await p.locator("#d2s-report").textContent(), /Import cancelled\./, "cancel must not be overwritten");
+  const state = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    return { names: (await lib.list()).map((r) => r.name), stashCopies: (await lib.loadStash())?.copies.length ?? 0 };
+  });
+  assert.ok(!state.names.includes("VikingBarbie"), `cancelled import must write no build: ${JSON.stringify(state.names)}`);
+  assert.equal(state.stashCopies, 0, "and no stash transfer");
+  await p.route("**/offline-import", (route) => route.continue());
+});
+
+test("a transfer ticked while the review is replanning stays ticked", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC56-VikingBarbie.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t);
+  const plans = [];
+  p.on("request", (req) => {
+    if (!req.url().endsWith("/offline-import")) return;
+    const body = JSON.parse(req.postData());
+    plans.push({ assumption: body.questAssumption, stash: (body.stashSelection ?? []).length });
+  });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let seen = 0;
+  await p.route("**/offline-import", async (route) => {
+    seen += 1;
+    if (seen === 2) await gate; // the assumption re-plan hangs
+    await route.continue();
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC56-VikingBarbie.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "VikingBarbie" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-projection").check();
+  await p.locator("#d2s-plan").click();
+  await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').check();
+  // The re-plan is in flight; choose a transfer while waiting.
+  await p.locator(".d2s-stash").nth(2).check(); // Nightwing's Veil
+  const chosen = await p.locator(".d2s-stash").nth(2).getAttribute("data-key");
+  release();
+  await p.locator("#d2s-report").filter({ hasText: /legacy credit/ }).waitFor({ timeout: 10000 });
+  const checkedKeys = await p.$$eval(".d2s-stash", (els) => els.filter((e) => e.checked).map((e) => e.dataset.key));
+  assert.deepEqual(checkedKeys, [chosen], "the answer must not restore an older transfer snapshot");
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  const stored = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    const rec = await lib.loadActive();
+    return { name: rec?.name, stash: (await lib.loadStash())?.copies.map((c) => c.name) ?? null, raw: JSON.stringify(await lib.backend.get("stash", "stash"))?.slice(0, 120) };
+  });
+  assert.equal(stored.stash.length, 1, "the ticked transfer is committed with the build");
+  assert.deepEqual(plans.at(-1), { assumption: "legacy-all", stash: 1 }, "the committed plan carried both");
 });

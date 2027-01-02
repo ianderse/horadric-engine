@@ -92,6 +92,17 @@ verdicts and bounds inspection time.
 - Quest credit covers each difficulty through the selected one. Each tier
   must have four skill points from distinct rewards. Partial credit is
   reported and the planner uses its no-quest budget.
+- Cancel retires the review: the panel's request token and the review's both
+  advance, so a plan still in flight — a re-plan, or a Create build whose
+  answer arrives after the click — can neither render nor reach the commit.
+  The build, its transferred copies and the receipt land in one transaction,
+  so cancelling before it starts writes nothing; a commit whose transaction
+  had already started is named in the status line rather than closed over in
+  silence.
+- The transfer checkboxes follow the player. A box ticked while a re-plan is
+  in flight stays ticked when that answer rebuilds the panel — the rebuild
+  follows the live selection, not the snapshot the request carried — and the
+  final plan is re-planned with that selection before the commit.
 - The commit helper in `web/offline-import.js` writes the build, active
   pointer, selected stash copies and local receipt in one transaction.
   Receipts stay in local metadata. Stash IDs use the container, cell
@@ -156,6 +167,12 @@ plus recorded unallocated points — against the budget the chosen credit
 projects, and explains any difference instead of hiding it. The receipt
 identity names the canonical profile, so the same credit written in a
 different order is the same import.
+
+Where the decoder cannot read spent skill ranks — a class whose skill offset
+is unverified upstream — the skill pool is reported as **not reconcilable**
+rather than as zero spent: the recorded unspent balance says what is left,
+not what was spent, so a difference computed from it would be an invention.
+The attribute pool still reconciles from the tables.
 
 A claimed state will be credited only when a mapping is attested with an
 independently recorded before/after game value; see task 1.2 in

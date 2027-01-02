@@ -493,13 +493,16 @@ function speedTiers() {
 }
 function pointSummary() {
   const balance = total() - sum(d.ranks);
+  // Unresolved rewards assert no budget, so none is shown: a number here
+  // would be an assumption the player never chose.
+  const unresolved = d.questRewards?.mode === "unresolved";
   $("priorities").innerHTML = Object.entries(d.keep)
     .map(([id, n]) => `<button data-jump="${esc(id)}">◆ ${esc(showName(id))} ≥ ${n}</button>`)
     .join("");
   $("focus").textContent = showName(d.skill) || "Select a primary";
-  $("budget").textContent = balance + " free · " + (reservation?.reserved ?? "—") + " reserved";
-  $("spent").textContent = sum(d.ranks) + " / " + total() + " spent";
-  $("spent").classList.toggle("bad", sum(d.ranks) > total());
+  $("budget").textContent = unresolved ? "quest rewards unresolved" : balance + " free · " + (reservation?.reserved ?? "—") + " reserved";
+  $("spent").textContent = unresolved ? sum(d.ranks) + " spent · budget not chosen" : sum(d.ranks) + " / " + total() + " spent";
+  $("spent").classList.toggle("bad", !unresolved && sum(d.ranks) > total());
 }
 /** Owned copies are identified by uuid in the document; the player knows them
  *  by the number the stash editor gave them. */
@@ -1029,15 +1032,6 @@ function questStateTable(quests) {
   }).join("");
   return `<table><thead><tr><th>Difficulty</th><th>Quest states</th><th>Named quests</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
-function applyQuestAssumption(draft, assumption) {
-  if (!draft) return;
-  delete draft.questRewards;
-  if (assumption === "legacy-all") draft.questsDone = true;
-  else if (assumption === "unresolved") {
-    draft.questsDone = false;
-    draft.questRewards = { mode: "unresolved" };
-  } else draft.questsDone = false;
-}
 // Quest credit: legacy tier switch, an explicit modeled profile, or
 // unresolved. Explicit rewards are modeled assumptions (labeled as such),
 // never save-proven facts; the save review reports what was decoded.
@@ -1418,23 +1412,36 @@ async function showLibrary() {
         selectedWeaponSet: Number($("d2s-weapon-set")?.value ?? 0),
         level99Projection: $("d2s-projection")?.checked ?? false,
       };
-      report.textContent = "Building import plan…";
-      try {
+      const planChoices = async (questAssumption, stashSelection) => {
+        report.textContent = "Building import plan…";
         const { plan, transferred } = await post("offline-import", {
-          decoded: preview, ...choices,
+          decoded: preview, ...choices, questAssumption,
+          ...(stashSelection.length ? { stashSelection } : {}),
           previousPool: loadTransferred(preview.header.name),
         });
-        if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
+        return { plan, transferred };
+      };
+      let current = null;
+      let planSeq = 0;
+      const checkedStash = () => [...report.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
+      const renderPlan = async (questAssumption, stashSelection) => {
+        const seq = ++planSeq;
+        const { plan, transferred } = await planChoices(questAssumption, stashSelection);
+        if (seq !== planSeq || mySeq !== d2sReviewSeq) return; // a newer answer won
+        current = { plan, transferred, questAssumption };
         const r = plan.report;
+        const assumptionRow = (value, label) =>
+          `<label><input type="radio" name="d2s-assumption" value="${value}" ${value === questAssumption ? "checked" : ""}> ${esc(label)}</label>`;
         report.innerHTML =
           `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
           (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
           (r.questDiscrepancy ? `<p class="hint">${esc(r.questDiscrepancy)}</p>` : "") +
           (r.questReview ? `<p>Quest states by difficulty (recorded unspent skill points ${esc(r.questReview.recordedUnspentSkillPoints)} · unallocated attribute points ${esc(r.questReview.recordedUnallocatedAttributes)}): ${r.questReview.tiers.map((t) => `${esc(t.difficulty)}: ${t.incomplete} incomplete, ${t.claimed} claimed, ${t.unclaimed} unclaimed, ${t.unknown} unknown`).join(" · ")}</p>` : "") +
           `<fieldset><legend>Quest credit assumption</legend>
-            <label><input type="radio" name="d2s-assumption" value="none" checked> No quest credit (default — the save proves nothing)</label>
-            <label><input type="radio" name="d2s-assumption" value="legacy-all"> Full legacy credit through ${esc(plan.draft.difficulty)} (disclosed assumption)</label>
-            <label><input type="radio" name="d2s-assumption" value="unresolved"> Leave unresolved — do not score</label>
+            ${assumptionRow("none", "No quest credit (default — the save proves nothing)")}
+            ${assumptionRow("legacy-all", `Full legacy credit through ${plan.draft.difficulty} (disclosed assumption)`)}
+            ${assumptionRow("unresolved", "Leave unresolved — do not score")}
+            <p class="hint">The numbers above are for the chosen assumption; changing it re-plans before anything is written.</p>
           </fieldset>` +
           `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
           (r.omissions.length ? `<p class="bad">Omitted: ${esc(r.omissions.join(" · "))}</p>` : "") +
@@ -1442,28 +1449,26 @@ async function showLibrary() {
           (r.unresolved
             ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
             : (plan.stashCandidates.length
-                ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c, i) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}"> ${esc(c.name)}</label>`).join("")}</fieldset>`
+                ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}" ${stashSelection.some((s) => s.key === c.key) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</fieldset>`
                 : "") +
               `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
         if (r.unresolved) return;
         $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
+        for (const radio of report.querySelectorAll('input[name="d2s-assumption"]'))
+          radio.onchange = () => void renderPlan(radio.value, checkedStash()).catch(showPlanError);
         $("d2s-confirm").onclick = async () => {
           if (!(await flushSave())) {
             status("Your current edits could not be saved, so the import was not applied.", true);
             return;
           }
-          // The transfer selection and the quest assumption are part of
-          // the plan, so re-plan with them before committing; the
-          // operation id covers both.
-          const stashSelection = [...document.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
-          const questAssumption = document.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none";
-          const finalResponse = (stashSelection.length || questAssumption !== "none")
-            ? await post("offline-import", {
-                decoded: preview, ...choices, stashSelection, questAssumption,
-                previousPool: loadTransferred(preview.header.name),
-              })
-            : { plan, transferred };
-          applyQuestAssumption(finalResponse.plan.draft, questAssumption);
+          // The transfer selection and the quest assumption are part of the
+          // plan, so the displayed plan is re-planned with the final choice
+          // before committing; the operation id covers both.
+          const stashSelection = checkedStash();
+          const questAssumption = report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none";
+          const finalResponse = (stashSelection.length || questAssumption !== current.questAssumption)
+            ? await planChoices(questAssumption, stashSelection)
+            : current;
           if (mySeq !== d2sReviewSeq) return; // superseded while planning
           const finalPlan = finalResponse.plan;
           const result = await commitImport(lib, finalPlan);
@@ -1478,10 +1483,16 @@ async function showLibrary() {
           $("modal").close();
           status(`Imported “${displayName(result.record)}”.`);
         };
-      } catch (err) {
-        if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
+      };
+      const showPlanError = (err) => {
         report.textContent = err.message;
         report.classList.add("bad");
+      };
+      try {
+        await renderPlan("none", []);
+      } catch (err) {
+        if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
+        showPlanError(err);
       }
     };
   };

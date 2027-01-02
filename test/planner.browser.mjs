@@ -2228,15 +2228,19 @@ test("an explicit quest reward makes twelve hard points legal at level 12, unres
   await p.click("#options");
   await p.locator('input[name="qmode"][value="unresolved"]').check();
   await p.click('#form button.gold');
-  await p.waitForFunction(() => /unresolved/i.test(document.getElementById("status")?.textContent ?? document.querySelector(".bad")?.textContent ?? ""), null, { timeout: 10000 }).catch(async () => {
-    await p.locator("#status").filter({ hasText: /unresolved/i }).waitFor({ timeout: 10000 });
-  });
+  await p.locator("#status").filter({ hasText: /unresolved/i }).waitFor({ timeout: 10000 });
+  // An unresolved draft asserts no budget at all: the point summary stops
+  // publishing the eleven-point total it computed a moment ago.
+  await p.locator("#spent").filter({ hasText: "budget not chosen" }).waitFor();
+  await p.locator("#spent.bad").waitFor({ state: "detached" });
 });
 
 test("quest settings model explicit rewards per difficulty and preserve them on save and reload", async t => {
   const p = await session(t);
   await install(p, { level: 12, difficulty: "normal", questsDone: false, ranks: { "Fire Bolt": 11, "Fire Ball": 1 } });
-  await p.locator("#spent").filter({ hasText: "bad" }).waitFor().catch(() => {});
+  // Twelve hard points against an eleven-point budget is shown as overspent.
+  await p.locator("#spent").filter({ hasText: "12 / 11 spent" }).waitFor();
+  await p.locator("#spent.bad").waitFor();
   await p.click("#options");
   await p.locator('input[name="qmode"][value="explicit"]').check();
   await p.locator('.q-earned[data-tier="normal"][data-id="skill-1"]').check();
@@ -2245,6 +2249,41 @@ test("quest settings model explicit rewards per difficulty and preserve them on 
   await p.reload();
   await p.locator("#damage").filter({ hasText: /\d/ }).waitFor();
   await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
+});
+
+test("choosing the legacy-credit assumption re-plans the review before anything is written", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC02-TestABC.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t);
+  const plans = [];
+  p.on("request", (req) => { if (req.url().endsWith("/offline-import")) plans.push(JSON.parse(req.postData())); });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC02-TestABC.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "TestABC" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  const report = p.locator("#d2s-report");
+  // The default review states the save proves nothing.
+  await report.filter({ hasText: "No quest reward is attested" }).waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').check();
+  // The numbers follow the assumption: the same panel now names the chosen
+  // disclosed assumption instead of the no-credit budget.
+  await report.filter({ hasText: /disclosed assumption you chose/ }).waitFor({ timeout: 10000 });
+  assert.deepEqual(plans.map(q => q.questAssumption), ["none", "legacy-all"], "changing the assumption re-plans on the server");
+  await p.locator('input[name="d2s-assumption"][value="unresolved"]').check();
+  await report.filter({ hasText: /left unresolved by choice/ }).waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').check();
+  await report.filter({ hasText: /disclosed assumption you chose/ }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  // The committed build carries the assumption that was displayed.
+  const stored = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    return (await new Library(indexedDBBackend()).loadActive())?.document.draft;
+  });
+  assert.equal(stored.questsDone, true, "the imported draft keeps the chosen assumption");
 });
 
 for (const mobile of [false, true]) test(`quest review shows decoded states and an assumption choice at ${mobile ? "phone" : "desktop"} width`, async t => {

@@ -23,6 +23,30 @@ function synthetic(words: Record<number, number> = {}) {
   return bytes;
 }
 
+/** The reader must hand out only its documented shape. A numeric `value`
+ *  field — the realistic way a raw save word could leak — fails this
+ *  whatever number it holds, which an output-text search cannot promise. */
+const STATE_KEYS: Record<string, true> = {
+  slot: true, quest: true, state: true, evidence: true, tier: true, slots: true, unknown: true, total: true,
+};
+function keyViolation(value: unknown, path = "$"): string | null {
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const bad = keyViolation(item, `${path}[${index}]`);
+      if (bad) return bad;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      if (!(key in STATE_KEYS)) return `${path}.${key}`;
+      const bad = keyViolation(item, `${path}.${key}`);
+      if (bad) return bad;
+    }
+  }
+  return null;
+}
+
 test("a fresh synthetic section reads as incomplete everywhere", () => {
   const states = decodeQuestStates(synthetic());
   assert.equal(states.length, 3);
@@ -49,8 +73,7 @@ test("any other nonzero value stays unknown and leaks no raw value", () => {
   assert.equal(s1.state, "unknown", "0x1001 is not the documented started pattern");
   assert.equal(s2.state, "unknown");
   assert.equal(states[0].unknown, 3);
-  assert.ok(!JSON.stringify(states).includes("4660"), "raw word values must not leave the reader");
-  assert.ok(!JSON.stringify(states).includes("0x"), "no hex word values on the wire");
+  assert.equal(keyViolation(states), null, "only the documented state shape may leave the reader");
 });
 
 test("malformed sections fail closed with a specific reason", () => {
@@ -85,7 +108,7 @@ test("every real fixture bounds-checks and decodes into states only", async () =
       assert.equal(tier.total, 48, file);
       if (tier.unknown) unknownTiers++;
     }
-    assert.ok(!JSON.stringify(preview.quests).includes("0x"), `${file}: raw hex values leaked`);
+    assert.equal(keyViolation(preview.quests), null, `${file}: undocumented field in the decoded states`);
   }
   assert.ok(unknownTiers > 0, "endgame fixtures must have unknown states, not guesses");
 });

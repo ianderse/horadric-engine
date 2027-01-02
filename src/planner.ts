@@ -15,7 +15,7 @@ import {
   type CharmCopy, type CharmEvidence, type CharmLayout, type CharmMod, type ContributionReport,
 } from "./charms.ts";
 import { isModeledStat } from "./sim.ts";
-import { resolveRewards } from "./quest-rewards.ts";
+import { legacyCredit, QUEST_DIFFICULTIES, resolveRewards, skillPointBudget, type QuestRewardEarning } from "./quest-rewards.ts";
 import {
   mercenaryAttributes, mercenaryAuraMods, mercenaryEligibility, mercenaryEvidence, mercenarySkills,
   mercenaryVariants, validateMercenaryGear, weaponFamily,
@@ -205,26 +205,34 @@ function charmLayout(input: Draft): CharmLayout {
  *  points, charms and hireling resolved against the current stash. Shared by the
  *  inspection route and the on-demand resistance trace so the two can never
  *  describe different builds. */
-/** An unresolved reward profile keeps the draft unscored until the player
- *  explicitly chooses an assumption; scoring surfaces refuse it outright. */
-function questModeError(input: Draft): string | undefined {
-  if (input.questRewards?.mode === "unresolved")
-    return "Quest rewards are unresolved: the save does not prove which rewards were claimed. Choose a disclosed assumption (no quest credit, full legacy credit, or an explicit earned-reward profile) before scoring.";
-  return undefined;
+/** The engine-shaped reward profile a draft implies, or the reason the draft
+ *  must not be scored. Every scoring surface routes through here: a draft with
+ *  no chosen assumption can never be scored under a silently picked one, and
+ *  the planner-only `mode` and private `note` fields never reach the engine. */
+function questProfile(input: Draft): { fields: { questRewards?: { earned: QuestRewardEarning } } } | { error: string } {
+  if (input.questRewards?.mode === "unresolved") {
+    return {
+      error: "Quest rewards are unresolved: the save does not prove which rewards were claimed. Choose a disclosed assumption (no quest credit, full legacy credit, or an explicit earned-reward profile) before scoring.",
+    };
+  }
+  return {
+    fields: input.questRewards?.mode === "explicit"
+      ? { questRewards: { earned: input.questRewards.earned ?? {} } }
+      : {},
+  };
 }
 
 function engineRequest(input: Draft): { request: Request; mercenaryInfo?: Record<string, unknown>; charmReport?: unknown } | { error: string } {
-  const unresolved = questModeError(input);
-  if (unresolved) return { error: unresolved };
-  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, questRewards, ...settings } = input;
+  const profile = questProfile(input);
+  if ("error" in profile) return { error: profile.error };
+  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, questRewards: _questRewards, ...settings } = input;
   const charms = resolveCharms(input);
   if (charms.error) return { error: charms.error };
   const resolved = resolveMercenary(input);
   if ("error" in resolved) return resolved;
   const { info: mercenaryInfo, auras: mercenaryAuras } = resolved;
   const request: Request = {
-    ...settings,
-    ...(questRewards?.mode === "explicit" ? { questRewards: { earned: questRewards.earned ?? {} } } : {}),
+    ...settings, ...profile.fields,
     timing: scoringTiming(input), inventory: resolveInventory(input), exactGear: equipment, skillPoints: ranks, trace: true,
     ...(charms.mods ? { charmMods: charms.mods } : {}),
     ...(input.mercenary ? { mercenary: input.mercenary } : {}),
@@ -439,9 +447,9 @@ function mercenaryCheck(input: {
 }
 
 function optimize(input: Draft) {
-  const unresolved = questModeError(input);
-  if (unresolved) throw new Error(unresolved);
-  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, questRewards, ...settings } = input;
+  const profile = questProfile(input);
+  if ("error" in profile) throw new Error(profile.error);
+  const { equipment, ranks, locks, keep, stash: _stash, ownership: _ownership, questRewards: _questRewards, ...settings } = input;
   settings.inventory = resolveInventory(input);
   const charms = resolveCharms(input);
   if (charms.error) throw new Error(charms.error);
@@ -453,7 +461,7 @@ function optimize(input: Draft) {
     if (equipment[slot]) exactGear[slot] = equipment[slot];
     else locked[slot] = "empty";
   }
-  const request = { ...settings, ...(questRewards?.mode === "explicit" ? { questRewards: { earned: questRewards.earned ?? {} } } : {}), timing: scoringTiming(input), ...(charms.mods ? { charmMods: charms.mods } : {}), minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
+  const request = { ...settings, ...profile.fields, timing: scoringTiming(input), ...(charms.mods ? { charmMods: charms.mods } : {}), minimumSkillPoints: keep, exactGear, locked, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}) };
   const cls = service.optimizer.prepare(request).cls;
   const { points } = service.optimizer.reservation(request);
   const currentInspect = inspect(input);
@@ -494,11 +502,13 @@ function optimize(input: Draft) {
 
 function charms(input: { draft: Draft; minimums?: { code: string; count: number }[] }) {
   const { draft, minimums } = input;
+  const profile = questProfile(draft);
+  if ("error" in profile) throw new Error(profile.error);
   const resolved = resolveMercenary(draft);
   if ("error" in resolved) throw new Error(resolved.error);
   const current = resolveCharms(draft);
   if (current.error) throw new Error(current.error);
-  const { equipment, ranks, stash: _stash, ownership: _ownership, ...settings } = draft;
+  const { equipment, ranks, stash: _stash, ownership: _ownership, questRewards: _questRewards, ...settings } = draft;
   const evidence = charmEvidenceFor();
   const copies = charmCopies(draft);
   const start: CharmLayout = draft.charms
@@ -520,7 +530,7 @@ function charms(input: { draft: Draft; minimums?: { code: string; count: number 
     let value: number;
     try {
       const r = service.evaluate({
-        ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
+        ...settings, ...profile.fields, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
         skillPoints: ranks, ...(resolved.auras ? { mercenaryAuras: resolved.auras } : {}),
         ...(report.mods.length ? { charmMods: report.mods } : {}),
       });
@@ -592,13 +602,15 @@ function charmApply(input: { draft: Draft; layout: Draft["charms"] }) {
 
 function upgrades(input: { draft: Draft; slots?: SlotName[]; prices?: Record<string, number>; budget?: number; limit?: number; source?: "owned" | "craft" | "catalog" | "all" }) {
   const { draft, slots, prices, budget, limit, source } = input;
-  const { equipment, ranks, locks, stash: _stash, ownership: _ownership, ...settings } = draft;
+  const profile = questProfile(draft);
+  if ("error" in profile) throw new Error(profile.error);
+  const { equipment, ranks, locks, stash: _stash, ownership: _ownership, questRewards: _questRewards, ...settings } = draft;
   const resolved = resolveMercenary(draft);
   if ("error" in resolved) throw new Error(resolved.error);
   const charms = resolveCharms(draft);
   if (charms.error) throw new Error(charms.error);
   const request = {
-    ...settings, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
+    ...settings, ...profile.fields, timing: scoringTiming(draft), inventory: resolveInventory(draft), exactGear: equipment,
     ...(charms.mods ? { charmMods: charms.mods } : {}), mercenaryAuras: resolved.auras,
     skillPoints: ranks, locks,
     upgradeOptions: { slots, prices, budget, limit, source },
@@ -684,12 +696,15 @@ if (!isMainThread) {
         const input = draft.parse(draftInput);
         const skillRow = service.data.findSkill(previewSkill, parseClass(input.class));
         const cap = Math.max(0, Math.min(num(skillRow.maxlvl, 20), input.level - num(skillRow.reqlevel, 1) + 1));
-        const unresolved = questModeError(input);
-        if (unresolved) return send({ error: unresolved }, 400);
+        const profile = questProfile(input);
+        if ("error" in profile) return send({ error: profile.error }, 400);
         const spent = Object.values(input.ranks).reduce((a, b) => a + b, 0);
-        const total = input.level - 1 + (input.questRewards?.mode === "explicit"
-          ? resolveRewards(input.questRewards.earned ?? {}).skillPoints
-          : input.questsDone ? { normal: 4, nightmare: 8, hell: 12 }[input.difficulty] : 0);
+        // The same central accounting as every other scoring surface: an
+        // explicit profile resolves through the reward table, the legacy
+        // switch through the tier quanta, both in quest-rewards.ts.
+        const total = skillPointBudget(input.level, profile.fields.questRewards
+          ? resolveRewards(profile.fields.questRewards.earned)
+          : legacyCredit(input.questsDone ? QUEST_DIFFICULTIES.indexOf(input.difficulty) + 1 : 0));
         const hard = input.ranks[skillRow.skill!] ?? 0;
         const missingPrereq = [skillRow.reqskill1, skillRow.reqskill2, skillRow.reqskill3].filter(Boolean)
           .find((n) => !(input.ranks[service.data.skill(n)!.skill!] ?? 0));
@@ -936,9 +951,12 @@ if (!isMainThread) {
         const target = input.target;
         const targetInfo = target ? safe(() => service.targetPreview(target, input.difficulty)) : undefined;
         try {
+          const profile = questProfile(input);
+          const reservation = "error" in profile ? undefined
+            : service.optimizer.reservation({ ...input, ...profile.fields, minimumSkillPoints: input.keep });
           return send({
             ...manual, ...(targetInfo ? { target: targetInfo } : {}),
-            reservation: service.optimizer.reservation({ ...input, minimumSkillPoints: input.keep }),
+            ...(reservation ? { reservation } : {}),
           });
         } catch (e) {
           return send({ ...manual, ...(targetInfo ? { target: targetInfo } : {}), conflict: (e as Error).message });

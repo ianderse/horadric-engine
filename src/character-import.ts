@@ -4,6 +4,7 @@
  *  without a table identity is reported, never guessed. */
 import { z } from "zod";
 import { Data, type Row } from "./data.ts";
+import { legacyCredit, skillPointBudget } from "./quest-rewards.ts";
 import type { Items } from "./items.ts";
 
 export function parseCharacterId(input: unknown): string | null {
@@ -87,7 +88,9 @@ export function mapCharacter(data: Data, items: Items, payload: unknown): Import
     .find((r) => r.passive !== "1" && r.aura !== "1");
   // A level-100 save can hold more points than a level-99 draft allows.
   // Keep the primary at full rank and trim the largest other ranks first.
-  const budget = level - 1 + 4;
+  // The draft below is normal-difficulty with legacy quest credit, so the
+  // budget is exactly one tier of the central reward accounting.
+  const budget = skillPointBudget(level, legacyCredit(1));
   const spent = () => Object.values(ranks).reduce((a, b) => a + b, 0);
   const originalSpent = spent();
   if (originalSpent > budget) {

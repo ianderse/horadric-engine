@@ -60,3 +60,39 @@ test("explicit quest profiles score through real HTTP routes", { timeout: 30000 
   });
   assert.equal(preview.body.freeBefore, 0, JSON.stringify(preview.body));
 });
+
+test("search surfaces refuse an unresolved draft instead of choosing zero credit", { timeout: 60000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const call = async (url: string, body: unknown) => {
+    const res = await fetch(root + url, {
+      method: "POST", headers: { "Content-Type": "application/json", origin: root }, body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const unresolved = { ...base, ranks: { "Fire Bolt": 1, "Fire Ball": 1 }, questRewards: { mode: "unresolved" } };
+  const plain = { ...base, ranks: { "Fire Bolt": 1, "Fire Ball": 1 } };
+
+  const upgrades = await call("/upgrades", { draft: unresolved });
+  assert.match(String(upgrades.body.error), /unresolved/i, "the upgrade search must refuse, not score");
+  const charms = await call("/charms", { draft: unresolved });
+  assert.match(String(charms.body.error ?? charms.body.message), /unresolved/i, "the charm search must refuse, not score");
+  // An unresolved draft publishes no reservation and no scored result.
+  const inspect = await call("/inspect", unresolved);
+  assert.match(String(inspect.body.error), /unresolved/i);
+  assert.equal(inspect.body.reservation, undefined, "no budget number may accompany an unscored draft");
+  // The same drafts without the unresolved marker do score, so the refusal
+  // is about the assumption and not about the request shape.
+  const scored = await call("/upgrades", { draft: plain });
+  assert.equal(scored.body.error, undefined, JSON.stringify(scored.body).slice(0, 200));
+  // Explicit credit reaches the search surfaces too.
+  const explicit = await call("/skill-preview", {
+    ...base, previewSkill: "Fire Bolt", ranks: { "Fire Bolt": 11, "Fire Ball": 1 },
+    questRewards: { mode: "explicit", earned: { normal: ["skill-1"] } },
+  });
+  assert.equal(explicit.body.freeBefore, 0, JSON.stringify(explicit.body));
+});

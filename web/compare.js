@@ -41,7 +41,9 @@ export function assumptionsMatch(a, b) {
 // switch through a difficulty, an explicit profile, or unresolved.
 function questCreditKey(d) {
   if (d.questRewards?.mode === "unresolved") return "unresolved";
-  if (d.questRewards?.mode === "explicit") return { explicit: d.questRewards.earned ?? {} };
+  // stable(): the same credit written in a different key order is the same
+  // assumption, and a comparison must not be suppressed over it.
+  if (d.questRewards?.mode === "explicit") return { explicit: stable(d.questRewards.earned ?? {}) };
   return { legacy: d.questsDone ? d.difficulty : null };
 }
 

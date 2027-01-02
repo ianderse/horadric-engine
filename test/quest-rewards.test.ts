@@ -137,3 +137,27 @@ test("life and resistance rewards are independent of skill credit", () => {
   assert.equal(credit.attributePoints, 0);
   assert.equal(skillPointBudget(12, credit), 11);
 });
+
+test("the automatic search spends earned reward points and never invents them", () => {
+  const request = { ...sor, questsDone: false, objective: "hit" as const, restarts: 1 };
+  const spent = (r: { skillPoints: Record<string, number> }) => Object.values(r.skillPoints).reduce((a, b) => a + b, 0);
+  // Level 12: 11 points with no credit, 13 with two earned skill rewards.
+  const plain = svc.optimize(request);
+  assert.equal(spent(plain), 11);
+  assert.equal(plain.unspentSkillPoints, 0);
+  const earned = svc.optimize({ ...request, questRewards: { earned: { normal: ["skill-1", "skill-2"] } } });
+  assert.equal(spent(earned), 13);
+  assert.equal(earned.unspentSkillPoints, 0);
+  // The reservation budget follows the same credit.
+  const reserve = (extra: Record<string, unknown> = {}) =>
+    svc.optimizer.reservation({ ...request, ...extra, minimumSkillPoints: {} }).total;
+  assert.equal(reserve(), 11);
+  assert.equal(reserve({ questRewards: { earned: { normal: ["skill-1"] } } }), 12);
+});
+
+test("a search rejects a profile that conflicts with the legacy switch", () => {
+  assert.throws(
+    () => svc.optimize({ ...sor, questsDone: true, objective: "hit" as const, questRewards: { earned: { normal: ["skill-1"] } } }),
+    /conflict|cannot be combined/,
+  );
+});

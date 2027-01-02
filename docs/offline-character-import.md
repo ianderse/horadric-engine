@@ -139,7 +139,11 @@ the local profile (`f47a440`) or the Reimagined mod repository describes
 quest rewards. Therefore no save state is credited: nonzero words that are
 not the documented pattern decode to `unknown`, and the planner requires
 an explicit assumption (legacy tier credit, an explicit modeled profile,
-or unresolved) before scoring. A claimed state will be credited only when
+or unresolved) before scoring. The import review applies the chosen
+assumption server-side — the budget, overspend and discrepancy lines shown
+are the ones the committed build gets, and every scoring surface
+(`/inspect`, `/optimize`, `/skill-preview`, `/upgrades`, `/charms`) refuses
+an unresolved draft instead of quietly assuming no credit. A claimed state will be credited only when
 a mapping is attested with an independently recorded before/after game
 value; see task 1.2 in `openspec/changes/offline-quest-rewards/tasks.md`.
 

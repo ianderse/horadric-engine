@@ -783,3 +783,52 @@ revision `e059a6c` (`tormod23/d2rr-toolkit`, MIT).
   (synthetic + all 68 real fixtures), `test/quest-http.test.ts`,
   `test/quest-persistence.test.ts`, 4 new browser tests (explicit
   profile, unresolved, settings persistence, review at both widths).
+
+### Independent review of `offline-quest-rewards` (remediation)
+
+An independent reviewer on the code model audited `ae9609b..overnight/
+offline-quest-rewards` verdict *fix-then-ship*. Its independent checks: a
+base-vs-branch differential engine run in a detached worktree (identical
+sheet, resistances, stat points, unspent skill points, gear and damage for
+`questsDone` true/false at levels 12/24/60/99 — only timing fields
+differed), byte forensics on the 68 fixtures (`Woo!` 403, preamble, length
+298, `WS` 701 all 68/68; TC01→TC02 differs at exactly byte 415), and live
+HTTP probes of every scoring route.
+
+Findings fixed in this pass:
+
+- **Major:** `/upgrades` and `/charms` spread the draft-shaped
+  `questRewards` into the engine request, so an `unresolved` draft scored
+  under a silently chosen zero-credit assumption (and could be applied from
+  either panel). Both now route through one `questProfile` helper that
+  refuses unresolved and maps only `explicit → { earned }`, matching
+  `/inspect` and `/optimize`. The planner-only `mode` and private `note`
+  fields can no longer reach a `Request` at all.
+- `/inspect` published a scored `reservation` beside its own "not scored"
+  refusal; it now publishes none, and the browser point summary shows
+  "budget not chosen" instead of an eleven-point overspend.
+- The import review's numbers now come from the chosen assumption:
+  `mapNormalizedCharacter` consumes `options.questAssumption` (no credit,
+  full legacy credit, unresolved, or an explicit profile validated by
+  `resolveRewards`), so the reviewed budget/overspend is the committed one;
+  the client-side draft patch is gone, the review re-plans when the
+  assumption changes, and `"none"` still hashes to the empty receipt token
+  so older receipts keep deduplicating.
+- Two remaining legacy budget copies (`/skill-preview`, the public URL
+  importer) now call `skillPointBudget`/`legacyCredit`; the dead
+  `QUEST_POINT_TOTALS` export was deleted.
+- `web/compare.js` keys explicit profiles through its own `stable()`, so
+  equal credit in a different key order no longer suppresses a delta.
+- Tests: the `"0x"` leak tripwire (unable to fire on a numeric leak) is
+  replaced by a structural key allowlist over the reader's output; the
+  no-op browser wait was replaced by an explicit overspend assertion; and
+  the search path is now pinned — the automatic optimizer spends exactly 11
+  hard points at level 12 with no credit and 13 with two earned skill
+  rewards, and the reservation total follows the credit.
+
+Reviewer's confirmations worth recording: legacy behavior is numerically
+unchanged, no path credits an unknown or unverified state (a client-forged
+`claimed`/`attested` observation credits nothing because the mapper
+hardcodes empty rewards), and no test asserts on the implementation's own
+output except the two intentional parity tests, themselves pinned by
+literal quanta.

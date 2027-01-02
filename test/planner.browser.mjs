@@ -2302,3 +2302,93 @@ for (const mobile of [false, true]) test(`quest review shows decoded states and 
   await p.locator("#d2s-confirm").click();
   await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
 });
+
+test("an unprojected level-100 save gets its own reason, not a rendering failure", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC56-VikingBarbie.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t);
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC56-VikingBarbie.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "level 100" }).waitFor({ timeout: 10000 });
+  // Deliberately do not tick the projection: the review must explain the
+  // level limit and offer no quest-credit choice for a build it cannot make.
+  await p.locator("#d2s-plan").click();
+  const report = p.locator("#d2s-report");
+  await report.filter({ hasText: /level-99 planner limit/ }).waitFor({ timeout: 10000 });
+  assert.match(await report.textContent(), /No build was created/);
+  assert.doesNotMatch(await report.textContent(), /Cannot read properties|undefined/, "the review must not touch an absent draft");
+  assert.equal(await p.locator('input[name="d2s-assumption"]').count(), 0, "no credit choice without a draft");
+});
+
+test("partial credit ticked in the review is the credit the build is planned with", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC02-TestABC.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t);
+  const plans = [];
+  p.on("request", (req) => { if (req.url().endsWith("/offline-import")) plans.push(JSON.parse(req.postData()).questAssumption); });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC02-TestABC.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "TestABC" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  const report = p.locator("#d2s-report");
+  // The fresh level-42 Barbarian reconciles exactly with no credit.
+  await report.filter({ hasText: /match the projected budget exactly/ }).waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="explicit"]').check();
+  await p.locator('.d2s-earned[data-tier="normal"][data-id="skill-1"]').check();
+  await report.filter({ hasText: /reward profile you chose \(normal:skill-1\)/ }).waitFor({ timeout: 10000 });
+  // Projected skill budget follows the one earned point: 41 + 1.
+  await report.locator("table tbody tr").filter({ hasText: "Skill" }).filter({ hasText: "42" }).waitFor();
+  // Choosing "explicit" with nothing ticked is itself a choice (no credit),
+  // then the ticked point re-plans: the server saw exactly these profiles.
+  assert.deepEqual(plans, ["none", "{}", '{"normal":["skill-1"]}'], "the ticked credit is what the server planned");
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
+  const stored = await p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    return (await new Library(indexedDBBackend()).loadActive())?.document.draft;
+  });
+  assert.deepEqual(stored.questRewards, { mode: "explicit", earned: { normal: ["skill-1"] } });
+  assert.equal(stored.questsDone, false);
+});
+
+test("a failed assumption re-plan cannot overwrite a newer character selection", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const laura = new URL("../test/fixtures/d2s/real/TC79-Laura.d2s", import.meta.url);
+  const stra = new URL("../test/fixtures/d2s/real/TC71-StraFoHdin.d2s", import.meta.url);
+  if (!existsSync(laura) || !existsSync(stra)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let seen = 0;
+  await p.route("**/offline-import", async (route) => {
+    seen += 1;
+    if (seen === 2) { await gate; return route.abort(); } // the assumption re-plan dies
+    await route.continue();
+  });
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC79-Laura.d2s", mimeType: "application/octet-stream", buffer: await readFile(laura) });
+  await p.locator("#d2s-report").filter({ hasText: "Laura" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').check();
+  // Laura's assumption request is in flight. Pick a different character.
+  await p.setInputFiles("#d2s-file", { name: "TC71-StraFoHdin.d2s", mimeType: "application/octet-stream", buffer: await readFile(stra) });
+  await p.locator("#d2s-report").filter({ hasText: "StraFoHdin" }).waitFor({ timeout: 10000 });
+  release();
+  await p.waitForTimeout(1200);
+  const text = await p.locator("#d2s-report").textContent();
+  assert.ok(text.includes("StraFoHdin"), "the newer selection must survive the stale failure");
+  assert.doesNotMatch(text, /Failed to fetch|net::ERR/, "a lost answer may not surface as the new character's error");
+  await p.route("**/offline-import", (route) => route.continue());
+});

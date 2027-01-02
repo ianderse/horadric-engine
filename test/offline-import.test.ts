@@ -514,3 +514,86 @@ test("an installed Ort cannot become a loose rune when replacing imported gear",
   assert.throws(() => craft(inventory.runes), /Invalid item or base|Insufficient inventory/);
   assert.doesNotThrow(() => craft([...inventory.runes, "Ort Rune"]));
 });
+
+test("an unreadable or invalid reward profile is refused, never silently zeroed", () => {
+  const fresh = character({ questStates: { normal: [], nightmare: [], hell: [] } });
+  const cases: [string, RegExp][] = [
+    ["{not json", /not readable JSON/],
+    ['["skill-1"]', /must map difficulties/],
+    ['{"eternal":["skill-1"]}', /unknown difficulty "eternal"/],
+    ['{"normal":["skill-1","skill-1"]}', /invalid/],
+    ['{"normal":["izual"]}', /invalid/],
+    ['{"normal":"skill-1"}', /must be a list/],
+  ];
+  for (const [value, expected] of cases) {
+    const { draft, report } = mapNormalizedCharacter(items, fresh, { questAssumption: value });
+    assert.equal(draft, null, `${value} must not produce a build`);
+    assert.match(report.unresolved ?? "", expected, value);
+    assert.match(report.unresolved ?? "", /No build was created/, value);
+  }
+});
+
+test("equal reward credit is one import however it was written", () => {
+  const fresh = character({ questStates: { normal: [], nightmare: [], hell: [] } });
+  const forward = planImport(items, fresh, { questAssumption: '{"normal":["skill-1","skill-2"]}' });
+  const reversed = planImport(items, fresh, { questAssumption: '{"normal":["skill-2","skill-1"]}' });
+  const scattered = planImport(items, fresh, { questAssumption: '{"hell":["skill-2"],"normal":["skill-1"]}' });
+  const none = planImport(items, fresh, {});
+  assert.equal(forward.operationId, reversed.operationId, "id order must not change the receipt");
+  assert.notEqual(forward.operationId, scattered.operationId, "different tiers are different credit");
+  assert.notEqual(forward.operationId, none.operationId, "credit differs from no credit");
+  // Level 30 with two earned skill points: 29 + 2.
+  assert.equal(forward.report.budgets?.skill.projectedTotal, 31);
+  assert.equal(none.report.budgets?.skill.projectedTotal, 29);
+});
+
+test("the review reconciles both point pools against the loaded tables", () => {
+  // Expected values come from the charstats rows read back through the
+  // loader, not from the mapper: a fresh level-42 Barbarian has base
+  // attributes, 41 skill points and 205 attribute points with no credit.
+  const base = svc.data.table("charstats").find((r) => r.class === "Barbarian")!;
+  const perLevel = Number(base.StatPerLevel);
+  const level = 42;
+  const record = character({
+    class: "Barbarian", level, difficulty: "normal", hardRanks: {},
+    unspentSkillPoints: level - 1,
+    unallocatedAttributes: (level - 1) * perLevel,
+    attributes: {
+      strength: Number(base.str), dexterity: Number(base.dex),
+      vitality: Number(base.vit), energy: Number(base.int),
+    },
+    questStates: { normal: [], nightmare: [], hell: [] },
+  });
+  const plain = mapNormalizedCharacter(items, record).report.budgets!;
+  assert.deepEqual(plain.skill, { sourceSpent: 0, sourceUnspent: 41, sourceTotal: 41, projectedTotal: 41, difference: 0 });
+  assert.equal(plain.attribute.sourceSpent, 0);
+  assert.equal(plain.attribute.sourceTotal, 205);
+  assert.equal(plain.attribute.projectedTotal, 205);
+  assert.equal(plain.attribute.difference, 0);
+  assert.match(plain.explanation, /match the projected budget exactly/);
+
+  const credited = mapNormalizedCharacter(items, record, { questAssumption: "legacy-all" }).report.budgets!;
+  assert.equal(credited.skill.projectedTotal, 45); // 41 + one tier of four points
+  assert.equal(credited.skill.difference, -4);
+  assert.equal(credited.attribute.projectedTotal, 210); // 205 + one tier of five
+  assert.equal(credited.attribute.difference, -5);
+  assert.match(credited.explanation, /grants 4 more skill point/);
+  assert.match(credited.explanation, /grants 5 more attribute point/);
+
+  // A save that accounts for more than the model grants is reported as such.
+  const spent = mapNormalizedCharacter(items, {
+    ...record,
+    attributes: {
+      strength: Number(base.str) + 10, dexterity: Number(base.dex),
+      vitality: Number(base.vit), energy: Number(base.int),
+    },
+    unallocatedAttributes: (level - 1) * perLevel - 10,
+  }).report.budgets!;
+  assert.equal(spent.attribute.sourceTotal, 205);
+  assert.equal(spent.attribute.projectedTotal, 205);
+  assert.equal(spent.attribute.sourceSpent, 10);
+  assert.equal(spent.attribute.difference, 0);
+
+  // An unresolved choice asserts no budget at all.
+  assert.equal(mapNormalizedCharacter(items, record, { questAssumption: "unresolved" }).report.budgets, null);
+});

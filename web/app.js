@@ -1413,7 +1413,6 @@ async function showLibrary() {
         level99Projection: $("d2s-projection")?.checked ?? false,
       };
       const planChoices = async (questAssumption, stashSelection) => {
-        report.textContent = "Building import plan…";
         const { plan, transferred } = await post("offline-import", {
           decoded: preview, ...choices, questAssumption,
           ...(stashSelection.length ? { stashSelection } : {}),
@@ -1424,76 +1423,136 @@ async function showLibrary() {
       let current = null;
       let planSeq = 0;
       const checkedStash = () => [...report.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
+      // The explicit-profile value is built from the fixed vocabulary in a
+      // fixed order, so the same credit always produces the same text — and
+      // the same import identity — however the boxes were ticked.
+      const explicitValue = () => {
+        const chosen = new Set([...report.querySelectorAll(".d2s-earned:checked")].map((el) => `${el.dataset.tier}:${el.dataset.id}`));
+        const earned = {};
+        for (const tier of QUEST_DIFFICULTIES) {
+          const ids = REWARD_RULES.map((rule) => rule.id).filter((id) => chosen.has(`${tier}:${id}`));
+          if (ids.length) earned[tier] = ids;
+        }
+        return JSON.stringify(earned);
+      };
+      const assumptionValue = (radio) => (radio === "explicit" ? explicitValue() : radio);
       const renderPlan = async (questAssumption, stashSelection) => {
         const seq = ++planSeq;
-        const { plan, transferred } = await planChoices(questAssumption, stashSelection);
-        if (seq !== planSeq || mySeq !== d2sReviewSeq) return; // a newer answer won
-        current = { plan, transferred, questAssumption };
-        const r = plan.report;
-        const assumptionRow = (value, label) =>
-          `<label><input type="radio" name="d2s-assumption" value="${value}" ${value === questAssumption ? "checked" : ""}> ${esc(label)}</label>`;
-        report.innerHTML =
-          `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
-          (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
-          (r.questDiscrepancy ? `<p class="hint">${esc(r.questDiscrepancy)}</p>` : "") +
-          (r.questReview ? `<p>Quest states by difficulty (recorded unspent skill points ${esc(r.questReview.recordedUnspentSkillPoints)} · unallocated attribute points ${esc(r.questReview.recordedUnallocatedAttributes)}): ${r.questReview.tiers.map((t) => `${esc(t.difficulty)}: ${t.incomplete} incomplete, ${t.claimed} claimed, ${t.unclaimed} unclaimed, ${t.unknown} unknown`).join(" · ")}</p>` : "") +
-          `<fieldset><legend>Quest credit assumption</legend>
-            ${assumptionRow("none", "No quest credit (default — the save proves nothing)")}
-            ${assumptionRow("legacy-all", `Full legacy credit through ${plan.draft.difficulty} (disclosed assumption)`)}
-            ${assumptionRow("unresolved", "Leave unresolved — do not score")}
-            <p class="hint">The numbers above are for the chosen assumption; changing it re-plans before anything is written.</p>
-          </fieldset>` +
-          `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
-          (r.omissions.length ? `<p class="bad">Omitted: ${esc(r.omissions.join(" · "))}</p>` : "") +
-          (r.defaults.length ? `<p class="hint">Assumptions: ${esc(r.defaults.join(" · "))}</p>` : "") +
-          (r.unresolved
-            ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
-            : (plan.stashCandidates.length
-                ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}" ${stashSelection.some((s) => s.key === c.key) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</fieldset>`
-                : "") +
-              `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
-        if (r.unresolved) return;
-        $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
-        for (const radio of report.querySelectorAll('input[name="d2s-assumption"]'))
-          radio.onchange = () => void renderPlan(radio.value, checkedStash()).catch(showPlanError);
-        $("d2s-confirm").onclick = async () => {
-          if (!(await flushSave())) {
-            status("Your current edits could not be saved, so the import was not applied.", true);
-            return;
+        // Reflect the choice the moment it is made. The panel is rebuilt from
+        // the answer, and a control that snapped back to the old assumption
+        // while the answer was in flight would read as a refusal of it.
+        const radioValue = questAssumption.trim().startsWith("{") ? "explicit" : questAssumption;
+        const pending = report.querySelector(`input[name="d2s-assumption"][value="${radioValue}"]`);
+        if (!pending) {
+          report.textContent = "Building import plan…";
+        } else {
+          // The previous numbers stay on screen with a note instead of
+          // vanishing, so a slow answer never looks like a refusal.
+          pending.checked = true;
+          const box = report.querySelector(".d2s-explicit");
+          if (box) box.hidden = radioValue !== "explicit";
+          const state = report.querySelector(".d2s-plan-state");
+          if (state) state.textContent = "Replanning with this assumption…";
+        }
+        try {
+          const { plan, transferred } = await planChoices(questAssumption, stashSelection);
+          if (seq !== planSeq || mySeq !== d2sReviewSeq) return; // a newer answer won
+          current = { plan, transferred, questAssumption };
+          const r = plan.report;
+          // radioValue, not the raw assumption text: an explicit profile's
+          // submitted value is the profile itself, and the row it belongs to
+          // is "explicit" — comparing raw text left no row checked, so the
+          // next read fell back to "none" and dropped the chosen credit.
+          const assumptionRow = (value, label) =>
+            `<label><input type="radio" name="d2s-assumption" value="${value}" ${value === radioValue ? "checked" : ""}> ${esc(label)}</label>`;
+          let chosen = null;
+          const isExplicit = questAssumption.trim().startsWith("{");
+          if (isExplicit) {
+            try { chosen = new Set(Object.entries(JSON.parse(questAssumption)).flatMap(([tier, ids]) => (ids ?? []).map((id) => `${tier}:${id}`))); } catch { chosen = null; }
           }
-          // The transfer selection and the quest assumption are part of the
-          // plan, so the displayed plan is re-planned with the final choice
-          // before committing; the operation id covers both.
-          const stashSelection = checkedStash();
-          const questAssumption = report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none";
-          const finalResponse = (stashSelection.length || questAssumption !== current.questAssumption)
-            ? await planChoices(questAssumption, stashSelection)
-            : current;
-          if (mySeq !== d2sReviewSeq) return; // superseded while planning
-          const finalPlan = finalResponse.plan;
-          const result = await commitImport(lib, finalPlan);
-          if (result.status === "created" && finalResponse.transferred) {
-            saveTransferred(preview.header.name, finalResponse.transferred);
-          }
-          if (result.status === "duplicate") {
-            status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
-            return;
-          }
-          await switchTo(result.record);
-          $("modal").close();
-          status(`Imported “${displayName(result.record)}”.`);
-        };
+          const explicitBoxes = QUEST_DIFFICULTIES.map((tier) =>
+            `<fieldset><legend>${esc(title(tier))}</legend>${REWARD_RULES.map((rule) =>
+              `<label><input type="checkbox" class="d2s-earned" data-tier="${tier}" data-id="${rule.id}" ${chosen?.has(`${tier}:${rule.id}`) ? "checked" : ""}> ${esc(rule.label)} (+${rule.amount} ${rule.effect})</label>`).join("")}</fieldset>`).join("");
+          const budgetRows = r.budgets
+            ? `<table><thead><tr><th>Pool</th><th>Accounted for by the save</th><th>Planner projects</th><th>Difference</th></tr></thead><tbody>${
+                [["Skill", r.budgets.skill], ["Attribute", r.budgets.attribute]].map(([label, b]) =>
+                  `<tr><td>${label}</td><td>${esc(b.sourceSpent)} spent + ${esc(b.sourceUnspent)} unspent = ${esc(b.sourceTotal)}</td><td>${esc(b.projectedTotal)}</td><td>${b.difference > 0 ? "+" : ""}${esc(b.difference)}</td></tr>`).join("")
+              }</tbody></table><p class="hint">${esc(r.budgets.explanation)}</p>`
+            : "";
+          report.innerHTML =
+            `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
+            (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
+            (r.questDiscrepancy ? `<p class="hint">${esc(r.questDiscrepancy)}</p>` : "") +
+            (r.questReview ? `<p>Quest states by difficulty (recorded unspent skill points ${esc(r.questReview.recordedUnspentSkillPoints)} · unallocated attribute points ${esc(r.questReview.recordedUnallocatedAttributes)}): ${r.questReview.tiers.map((t) => `${esc(t.difficulty)}: ${t.incomplete} incomplete, ${t.claimed} claimed, ${t.unclaimed} unclaimed, ${t.unknown} unknown`).join(" · ")}</p>` : "") +
+            budgetRows +
+            // A review with no draft (unsupported class, unprojected level)
+            // has nothing to assume about: no credit choice is offered, and
+            // nothing here reads the absent draft.
+            (r.unresolved ? "" : `<fieldset><legend>Quest credit assumption</legend>
+              ${assumptionRow("none", "No quest credit (default — the save proves nothing)")}
+              ${assumptionRow("legacy-all", `Full legacy credit through ${r.difficulty} (disclosed assumption)`)}
+              ${assumptionRow("explicit", "Explicit earned rewards (modeled assumption)")}
+              ${assumptionRow("unresolved", "Leave unresolved — do not score")}
+              <div class="d2s-explicit" ${isExplicit ? "" : "hidden"}>${explicitBoxes}<p class="hint">Amounts are the planner's per-tier reward model, not verified Reimagined quest data.</p></div>
+              <p class="hint d2s-plan-state">The numbers above are for the chosen assumption; changing it re-plans before anything is written.</p>
+            </fieldset>`) +
+            `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
+            (r.omissions.length ? `<p class="bad">Omitted: ${esc(r.omissions.join(" · "))}</p>` : "") +
+            (r.defaults.length ? `<p class="hint">Assumptions: ${esc(r.defaults.join(" · "))}</p>` : "") +
+            (r.unresolved
+              ? `<p class="bad">Unresolved: ${esc(r.unresolved)} No build was created.</p>`
+              : (plan.stashCandidates.length
+                  ? `<fieldset><legend>Transfer from shared stash</legend>${plan.stashCandidates.map((c) => `<label><input type="checkbox" class="d2s-stash" data-key="${esc(c.key)}" ${stashSelection.some((s) => s.key === c.key) ? "checked" : ""}> ${esc(c.name)}</label>`).join("")}</fieldset>`
+                  : "") +
+                `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
+          if (r.unresolved) return;
+          $("d2s-cancel").onclick = () => { report.textContent = "Import cancelled."; };
+          const replan = () => void renderPlan(assumptionValue(
+            report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none",
+          ), checkedStash());
+          for (const control of report.querySelectorAll('input[name="d2s-assumption"], .d2s-earned'))
+            control.onchange = () => {
+              const explicit = report.querySelector('input[name="d2s-assumption"][value="explicit"]');
+              if (control.classList.contains("d2s-earned") && control.checked) explicit.checked = true;
+              report.querySelector(".d2s-explicit").hidden = !report.querySelector('input[name="d2s-assumption"][value="explicit"]')?.checked;
+              replan();
+            };
+          $("d2s-confirm").onclick = async () => {
+            if (!(await flushSave())) {
+              status("Your current edits could not be saved, so the import was not applied.", true);
+              return;
+            }
+            // The transfer selection and the quest assumption are part of the
+            // plan, so the displayed plan is re-planned with the final choice
+            // before committing; the operation id covers both.
+            const stashSelection = checkedStash();
+            const questAssumption = assumptionValue(report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none");
+            const finalResponse = (stashSelection.length || questAssumption !== current.questAssumption)
+              ? await planChoices(questAssumption, stashSelection)
+              : current;
+            if (mySeq !== d2sReviewSeq) return; // superseded while planning
+            const finalPlan = finalResponse.plan;
+            const result = await commitImport(lib, finalPlan);
+            if (result.status === "created" && finalResponse.transferred) {
+              saveTransferred(preview.header.name, finalResponse.transferred);
+            }
+            if (result.status === "duplicate") {
+              status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
+              return;
+            }
+            await switchTo(result.record);
+            $("modal").close();
+            status(`Imported “${displayName(result.record)}”.`);
+          };
+          // An answer that lost the race — including an error — may not
+          // overwrite a newer character selection or its own preview.
+          } catch (err) {
+          if (seq !== planSeq || mySeq !== d2sReviewSeq) return;
+          report.textContent = err.message;
+          report.classList.add("bad");
+        }
       };
-      const showPlanError = (err) => {
-        report.textContent = err.message;
-        report.classList.add("bad");
-      };
-      try {
-        await renderPlan("none", []);
-      } catch (err) {
-        if (mySeq !== d2sReviewSeq) return; // a newer selection replaced this review
-        showPlanError(err);
-      }
+      await renderPlan("none", []);
     };
   };
   $("library-list").onclick = async (e) => {

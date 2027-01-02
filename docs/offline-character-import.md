@@ -137,15 +137,29 @@ What the evidence does **not** prove: which word belongs to which quest
 claimed, and which quest grants which reward in Reimagined. No table in
 the local profile (`f47a440`) or the Reimagined mod repository describes
 quest rewards. Therefore no save state is credited: nonzero words that are
-not the documented pattern decode to `unknown`, and the planner requires
-an explicit assumption (legacy tier credit, an explicit modeled profile,
-or unresolved) before scoring. The import review applies the chosen
-assumption server-side — the budget, overspend and discrepancy lines shown
-are the ones the committed build gets, and every scoring surface
-(`/inspect`, `/optimize`, `/skill-preview`, `/upgrades`, `/charms`) refuses
-an unresolved draft instead of quietly assuming no credit. A claimed state will be credited only when
-a mapping is attested with an independently recorded before/after game
-value; see task 1.2 in `openspec/changes/offline-quest-rewards/tasks.md`.
+not the documented pattern decode to `unknown`, and the planner requires an
+explicit assumption before scoring: no credit, full legacy credit, an
+explicit earned-reward profile (chosen with per-difficulty boxes in the
+review, or a profile object), or unresolved.
+
+The chosen assumption is applied server-side, so the review's numbers are
+the committed build's numbers; changing it re-plans before anything is
+written, and an answer that loses that race cannot overwrite a newer
+selection. Every scoring surface (`/inspect`, `/optimize`,
+`/skill-preview`, `/upgrades`, `/charms`) refuses an unresolved draft
+rather than quietly assuming no credit, and an unreadable or invalid profile
+(unknown difficulty, duplicate reward, unknown reward id) is refused with no
+build created instead of degrading to zero credit. The review also
+reconciles both point pools completely — decoded hard ranks plus recorded
+unspent skill points, and attributes above the class base from the tables
+plus recorded unallocated points — against the budget the chosen credit
+projects, and explains any difference instead of hiding it. The receipt
+identity names the canonical profile, so the same credit written in a
+different order is the same import.
+
+A claimed state will be credited only when a mapping is attested with an
+independently recorded before/after game value; see task 1.2 in
+`openspec/changes/offline-quest-rewards/tasks.md`.
 
 Recorded balances **are** attested facts: the `gf` stats section stores
 `statpts` (unspent attribute points) and `newskills` (unspent skill

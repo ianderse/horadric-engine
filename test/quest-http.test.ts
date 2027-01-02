@@ -96,3 +96,42 @@ test("search surfaces refuse an unresolved draft instead of choosing zero credit
   });
   assert.equal(explicit.body.freeBefore, 0, JSON.stringify(explicit.body));
 });
+
+test("a full three-difficulty reward profile reaches the import intact", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const fs = await import("node:fs");
+  const { decodeD2s } = await import("../web/d2s.js");
+  const decoded = await decodeD2s(new Uint8Array(fs.readFileSync("test/fixtures/d2s/real/TC02-TestABC.d2s")));
+  const post = async (body: Record<string, unknown>) => (await fetch(root + "/offline-import", {
+    method: "POST", headers: { "content-type": "application/json", origin: root }, body: JSON.stringify({ decoded, ...body }),
+  })).json();
+
+  const { FULL_TIER_IDS } = await import("../src/quest-rewards.ts");
+  const full = JSON.stringify({
+    normal: [...FULL_TIER_IDS], nightmare: [...FULL_TIER_IDS], hell: [...FULL_TIER_IDS],
+  });
+  assert.ok(full.length > 120, `the profile must be long enough to catch truncation (${full.length})`);
+  const plan = await post({ questAssumption: full });
+  assert.equal(plan.plan.report.unresolved, null, JSON.stringify(plan.plan.report));
+  const earned = plan.plan.draft.questRewards.earned;
+  assert.equal(earned.normal.length, 7);
+  assert.equal(earned.nightmare.length, 7);
+  assert.equal(earned.hell.length, 7);
+  // A level-42 character with three claimed tiers: 41 + 12 quest skill points.
+  assert.equal(plan.plan.report.budgets.skill.projectedTotal, 53);
+  assert.equal(plan.plan.report.budgets.attribute.projectedTotal, 220);
+
+  // A duplicate inside one tier is refused outright, not dropped or zeroed.
+  const duplicate = await post({ questAssumption: JSON.stringify({ normal: ["skill-1", "skill-1"] }) });
+  assert.equal(duplicate.plan.draft, null);
+  assert.match(duplicate.plan.report.unresolved, /invalid/i);
+  // An unknown difficulty is named, never accepted as empty credit.
+  const unknownTier = await post({ questAssumption: JSON.stringify({ eternal: ["skill-1"] }) });
+  assert.equal(unknownTier.plan.draft, null);
+  assert.match(unknownTier.plan.report.unresolved, /eternal/);
+});

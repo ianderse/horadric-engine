@@ -832,3 +832,46 @@ unchanged, no path credits an unknown or unverified state (a client-forged
 hardcodes empty rewards), and no test asserts on the implementation's own
 output except the two intentional parity tests, themselves pinned by
 literal quanta.
+
+### Owner review of `offline-quest-rewards` (second remediation)
+
+Owner reproduced five issues in `3b4b7f4`; all five are fixed here.
+
+1. **Level-100 import crash.** The review panel read `plan.draft.difficulty`
+   before handling an unresolved draft, so an unprojected level-100 save
+   rendered "Cannot read properties of null". The report now carries its own
+   `difficulty`, and no credit choice is offered when no draft exists.
+   Browser case: `an unprojected level-100 save gets its own reason, not a
+   rendering failure` (TC56-VikingBarbie).
+2. **Silent truncation of valid profiles.** `/offline-import` sliced the
+   assumption at 120 characters, so a legitimate three-difficulty profile
+   (283 chars) became less credit than chosen, and unreadable or invalid
+   profiles degraded to zero credit while still naming the receipt. The
+   route now length-checks at 4000 and refuses; `readQuestAssumption`
+   validates strictly (unknown difficulty, non-list, duplicate id, unknown
+   id, malformed JSON) and returns "no build was created" instead. A
+   review-side per-difficulty reward picker replaced text entry.
+3. **Stale errors.** An assumption re-plan that failed after a newer
+   character was selected overwrote the new preview; the failure path now
+   checks the same request token as success. The panel also keeps its
+   numbers with a "Replanning…" note instead of blanking, and the explicit
+   row stays selected while the answer is in flight.
+4. **Incomplete reconciliation (task 2.2).** `report.budgets` now accounts
+   for both pools completely — hard ranks plus recorded unspent skill
+   points, attributes above the class base from `charstats` plus recorded
+   unallocated points — against the projected budget, with the difference
+   explained; the review renders it as a table. Level-99 projection,
+   conflicting balances and unresolved (no budget asserted) are covered by
+   `the review reconciles both point pools against the loaded tables`.
+5. **Noncanonical identities.** Reward order changed the receipt
+   (`skill-1,skill-2` ≠ `skill-2,skill-1`). The receipt now hashes a
+   canonical token (tiers by difficulty, ids by vocabulary), and
+   `web/compare.js` canonicalizes the same credit so equal profiles no
+   longer suppress a damage delta.
+
+A defect found while testing the picker, not reported by the owner: after
+an explicit profile was rendered, no assumption radio was marked checked
+(the row is `explicit`, the submitted text is the profile), so committing
+read `none` and imported without the chosen credit. The row now matches on
+the radio value, and `partial credit ticked in the review is the credit the
+build is planned with` asserts the stored document's profile.

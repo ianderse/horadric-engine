@@ -7,8 +7,11 @@
  *  report; a draft is produced only when every rank fits the planner's
  *  limits, or when the player explicitly asks for a level-99 projection of
  *  a higher-level character (overspending stays visible, never trimmed). */
-import { parseClass } from "./data.ts";
-import { FULL_TIER_IDS, legacyCredit, resolveRewards, REWARD_RULE_BY_ID, type QuestRewardEarning } from "./quest-rewards.ts";
+import { CLASS_NAMES, parseClass } from "./data.ts";
+import {
+  attributePointBudget, describeRewards, FULL_TIER_IDS, isQuestDifficulty, legacyCredit,
+  resolveRewards, REWARD_RULE_BY_ID, skillPointBudget, type QuestRewardEarning, type RewardCredit,
+} from "./quest-rewards.ts";
 import { applyRolls } from "./exact.ts";
 import { inventoryFromCopies, type InventoryCopy } from "./inventory.ts";
 import { matchPossessions } from "./possession.ts";
@@ -92,6 +95,7 @@ export interface OfflineReport {
   name: string;
   class: string;
   level: number;
+  difficulty: Difficulty;
   level99Projection: boolean;
   /** Hard points spent beyond the planner budget; never trimmed away. */
   overspend: { spent: number; budget: number } | null;
@@ -104,6 +108,17 @@ export interface OfflineReport {
     recordedUnspentSkillPoints: number;
     recordedUnallocatedAttributes: number;
   };
+  /** Complete source-versus-projected point budgets for both pools, so the
+   *  review reconciles them instead of only showing one side. `source` is
+   *  what the save accounts for (decoded ranks plus recorded unspent
+   *  balances, both attested); `projected` is what the planner's model
+   *  grants under the chosen quest assumption. A difference is explained,
+   *  never smoothed over. */
+  budgets: {
+    skill: { sourceSpent: number; sourceUnspent: number; sourceTotal: number; projectedTotal: number; difference: number };
+    attribute: { sourceSpent: number; sourceUnspent: number; sourceTotal: number; projectedTotal: number; difference: number };
+    explanation: string;
+  } | null;
   attributes: NormalizedCharacter["attributes"];
   unallocatedAttributes: number;
   unspentSkillPoints: number;
@@ -187,6 +202,7 @@ export function mapNormalizedCharacter(
     name: record.name || "Imported character",
     class: record.class,
     level: record.level,
+    difficulty: record.difficulty,
     level99Projection: false,
     overspend: null,
     questDiscrepancy: null,
@@ -197,6 +213,7 @@ export function mapNormalizedCharacter(
     unresolved: null,
     alternateWeaponSet: null,
     questReview: { tiers: [], recordedUnspentSkillPoints: record.unspentSkillPoints, recordedUnallocatedAttributes: record.unallocatedAttributes },
+    budgets: null,
   };
   try {
     parseClass(record.class);
@@ -258,34 +275,25 @@ export function mapNormalizedCharacter(
   // A save never proves a claimed reward, so the assumption the player chose
   // in the review decides the credit. It is applied here — before the budget
   // below and before the receipt identity — so the numbers the player
-  // reviews are the numbers the committed build gets.
-  const assumption = (options.questAssumption ?? "none").trim();
+  // reviews are the numbers the committed build gets. A profile that cannot
+  // be read is refused outright: silently zeroing it would import a build
+  // whose numbers the player never chose.
+  const assumption = readQuestAssumption(options.questAssumption);
+  if (assumption.error) {
+    report.unresolved = `${assumption.error} No build was created.`;
+    return { draft: null, report };
+  }
   let creditSwitch = questsDone;
   let creditProfile: { mode: "explicit"; earned: QuestRewardEarning } | { mode: "unresolved" } | undefined = questRewards;
-  if (assumption === "legacy-all") {
+  if (assumption.legacy === true) {
     creditSwitch = true;
     creditProfile = undefined;
-  } else if (assumption === "unresolved") {
+  } else if (assumption.unresolved === true) {
     creditSwitch = false;
     creditProfile = { mode: "unresolved" };
-  } else if (assumption !== "none" && assumption !== "") {
-    // An explicit profile chosen in the review: {"normal":["skill-1"], ...}.
-    try {
-      const parsed = JSON.parse(assumption) as Record<string, unknown>;
-      if (typeof parsed !== "object" || parsed === null) throw new Error("not an object");
-      const earned: QuestRewardEarning = {};
-      for (const tier of DIFFICULTIES) {
-        const ids = parsed[tier];
-        if (ids === undefined) continue;
-        if (!Array.isArray(ids) || !ids.every((id): id is string => typeof id === "string")) throw new Error(`bad ${tier} list`);
-        earned[tier] = ids;
-      }
-      resolveRewards(earned); // vocabulary, duplicates and tier size stay the engine's rules
-      creditSwitch = false;
-      creditProfile = { mode: "explicit", earned };
-    } catch {
-      report.omissions.push("The chosen quest reward assumption could not be read, so the save's own evidence was used instead.");
-    }
+  } else if (assumption.earned) {
+    creditSwitch = false;
+    creditProfile = { mode: "explicit", earned: assumption.earned };
   }
   const unresolvedCredit = creditProfile?.mode === "unresolved";
   const credit = unresolvedCredit ? legacyCredit(0)
@@ -295,10 +303,10 @@ export function mapNormalizedCharacter(
   const earnedPoints = credit.skillPoints;
   if (unresolvedCredit) {
     report.questDiscrepancy = `Quest rewards were left unresolved by choice: nothing is credited and the planner will not score this build until an assumption is chosen. The save records ${record.unspentSkillPoints} unspent skill points and ${record.unallocatedAttributes} unallocated attribute points.`;
-  } else if (assumption === "legacy-all") {
+  } else if (assumption.token === "legacy-all") {
     report.questDiscrepancy = `Full legacy credit through ${record.difficulty} (${earnedPoints} quest skill points) is the disclosed assumption you chose, not a fact of the save.`;
-  } else if (assumption !== "none" && assumption !== "" && creditProfile?.mode === "explicit") {
-    report.questDiscrepancy = `The reward profile you chose credits ${earnedPoints} quest skill point(s); amounts come from the planner's reward model, not from the save.`;
+  } else if (assumption.token.startsWith("explicit:")) {
+    report.questDiscrepancy = `The reward profile you chose (${describeRewards(assumption.earned!)}) credits ${earnedPoints} quest skill point(s); amounts come from the planner's reward model, not from the save.`;
   } else if (!creditSwitch && !anyEarned) {
     report.questDiscrepancy = `No quest reward is attested in this save, so the planner uses the no-quest budget. The save records ${record.unspentSkillPoints} unspent skill points and ${record.unallocatedAttributes} unallocated attribute points; those recorded balances are facts, but the save does not prove which rewards were claimed.`;
   } else if (!creditSwitch) {
@@ -309,6 +317,7 @@ export function mapNormalizedCharacter(
   // An unresolved choice asserts no budget at all: reporting one would
   // present a number the player never chose as an overspend.
   if (!unresolvedCredit && spent > budget) report.overspend = { spent, budget };
+  report.budgets = reconcileBudgets(items, record, level, credit, spent, unresolvedCredit);
   report.questReview = {
     tiers: DIFFICULTIES.map(difficulty => {
       const observations = record.questStates?.[difficulty] ?? [];
@@ -381,6 +390,98 @@ export function mapNormalizedCharacter(
     draft.inventory = { ...inventoryFromCopies(copies, items), runes: inventoryRunes };
   }
   return { draft, report };
+}
+
+/** The review's quest-credit choice in canonical form.
+ *  - `"none"`/empty: keep whatever the save itself attests (today: nothing).
+ *  - `"legacy-all"`: the disclosed full-tier assumption.
+ *  - `"unresolved"`: leave it uncredited and unscored.
+ *  - a JSON object of difficulty to reward ids: an explicit profile,
+ *    validated by the same engine rules as any other reward input.
+ *  `token` is the canonical identity text: equal credit in any written
+ *  order produces the same token, so it can name a receipt. Anything
+ *  unreadable or invalid reports an error instead of degrading to zero —
+ *  a silently zeroed profile would import a build the player did not ask
+ *  for and label the receipt as if they had. */
+function readQuestAssumption(raw: string | undefined): {
+  token: string; legacy?: true; unresolved?: true; earned?: QuestRewardEarning; error?: string;
+} {
+  const text = (raw ?? "none").trim();
+  if (text === "" || text === "none") return { token: "" };
+  if (text === "legacy-all") return { token: text, legacy: true };
+  if (text === "unresolved") return { token: text, unresolved: true };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { token: "", error: "The chosen quest reward profile is not readable JSON." };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { token: "", error: "The chosen quest reward profile must map difficulties to reward ids." };
+  }
+  const earned: QuestRewardEarning = {};
+  for (const [tier, ids] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!isQuestDifficulty(tier)) return { token: "", error: `The chosen reward profile names an unknown difficulty "${tier}".` };
+    if (!Array.isArray(ids) || !ids.every((id): id is string => typeof id === "string")) {
+      return { token: "", error: `The chosen ${tier} reward list must be a list of reward ids.` };
+    }
+    earned[tier] = ids;
+  }
+  try {
+    resolveRewards(earned); // vocabulary, duplicates and tier size stay the engine's rules
+  } catch (e) {
+    return { token: "", error: `The chosen reward profile is invalid: ${(e as Error).message}` };
+  }
+  return { token: `explicit:${describeRewards(earned)}`, earned };
+}
+
+/** Reconcile the complete point budgets of both pools: what the save
+ *  accounts for (decoded hard ranks and recorded unspent balances, both
+ *  attested facts) against what the planner's model grants under the chosen
+ *  credit. The class's base attributes and `StatPerLevel` come from the
+ *  loaded tables, not from the save. */
+function reconcileBudgets(
+  items: Items,
+  record: NormalizedCharacter,
+  level: number,
+  credit: RewardCredit,
+  hardRanksSpent: number,
+  unscored: boolean,
+): OfflineReport["budgets"] {
+  if (unscored) return null;
+  const char = items.d.table("charstats").find((r) => r.class === CLASS_NAMES[parseClass(record.class)]);
+  const perLevel = Number(char?.StatPerLevel ?? 5);
+  const base = ["str", "dex", "vit", "int"].reduce((sum, key) => sum + Number(char?.[key] ?? 0), 0);
+  const allocated = record.attributes.strength + record.attributes.dexterity + record.attributes.vitality + record.attributes.energy;
+  const sourceAttributeSpent = Math.max(0, allocated - base);
+  const skill = {
+    sourceSpent: hardRanksSpent,
+    sourceUnspent: record.unspentSkillPoints,
+    sourceTotal: hardRanksSpent + record.unspentSkillPoints,
+    projectedTotal: skillPointBudget(level, credit),
+    difference: hardRanksSpent + record.unspentSkillPoints - skillPointBudget(level, credit),
+  };
+  const attribute = {
+    sourceSpent: sourceAttributeSpent,
+    sourceUnspent: record.unallocatedAttributes,
+    sourceTotal: sourceAttributeSpent + record.unallocatedAttributes,
+    projectedTotal: attributePointBudget(level, perLevel, credit),
+    difference: sourceAttributeSpent + record.unallocatedAttributes - attributePointBudget(level, perLevel, credit),
+  };
+  const notes: string[] = [];
+  if (record.level !== level) {
+    notes.push(`the save is level ${record.level} and the draft is projected onto level ${level}, so one level of points is expected to differ`);
+  }
+  if (skill.difference > 0) notes.push(`the save accounts for ${skill.difference} more skill point(s) than this credit grants — spent rewards or rewards the model does not credit`);
+  if (skill.difference < 0) notes.push(`this credit grants ${-skill.difference} more skill point(s) than the save accounts for — assumed rewards the save does not show`);
+  if (attribute.difference > 0) notes.push(`the save accounts for ${attribute.difference} more attribute point(s) than this credit grants`);
+  if (attribute.difference < 0) notes.push(`this credit grants ${-attribute.difference} more attribute point(s) than the save accounts for`);
+  return {
+    skill, attribute,
+    explanation: notes.length
+      ? `Difference explained: ${notes.join("; ")}. Hard ranks exclude gear bonuses, and unverified quest rewards are never credited automatically.`
+      : "The save's own points match the projected budget exactly under this assumption.",
+  };
 }
 
 function fnv1a(text: string): string {
@@ -496,10 +597,11 @@ export function planImport(
   // selection all change the result, so all of them are part of the
   // receipt identity. A reward-only revision (new digest or new
   // assumption) is a new import, never a duplicate of the previous one.
-  // "none" is the assumption every import had before reward profiles
-  // existed, so it hashes as the empty token: receipts written by an older
-  // build still recognize a re-import of the same save.
-  const assumptionToken = options.questAssumption && options.questAssumption !== "none" ? options.questAssumption : "";
+  // The canonical token, not the submitted text, names the receipt: the
+  // same credit written in a different order is the same import. "none" is
+  // the assumption every import had before reward profiles existed, so it
+  // hashes as the empty token and older receipts keep deduplicating.
+  const assumptionToken = readQuestAssumption(options.questAssumption).token;
   const operationId = fnv1a(`${record.digest}|${options.primarySkill ?? ""}|${options.selectedWeaponSet ?? record.activeWeaponSet}|${options.level99Projection ? 1 : 0}|${assumptionToken}|${[...seen].sort().join(",")}`);
   return { operationId, draft, report, stashAdditions, transferred, stashCandidates };
 }

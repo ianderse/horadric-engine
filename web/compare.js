@@ -41,9 +41,17 @@ export function assumptionsMatch(a, b) {
 // switch through a difficulty, an explicit profile, or unresolved.
 function questCreditKey(d) {
   if (d.questRewards?.mode === "unresolved") return "unresolved";
-  // stable(): the same credit written in a different key order is the same
-  // assumption, and a comparison must not be suppressed over it.
-  if (d.questRewards?.mode === "explicit") return { explicit: stable(d.questRewards.earned ?? {}) };
+  // stable() sorts object keys but not list order, and reward ids inside a
+  // tier are an unordered set: sort them too, so equal credit in any
+  // written order compares equal instead of suppressing a damage delta.
+  if (d.questRewards?.mode === "explicit") {
+    const earned = d.questRewards.earned ?? {};
+    return {
+      explicit: stable(Object.fromEntries(
+        Object.entries(earned).map(([tier, ids]) => [tier, [...new Set(ids ?? [])].sort()])),
+      ),
+    };
+  }
   return { legacy: d.questsDone ? d.difficulty : null };
 }
 

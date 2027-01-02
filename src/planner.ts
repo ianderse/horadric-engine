@@ -766,11 +766,19 @@ if (!isMainThread) {
             ? service.data.skill(data.primarySkill)?.skill ?? data.primarySkill
             : undefined;
           const previousPool = Array.isArray(data?.previousPool) ? data.previousPool : undefined;
+          // A full three-difficulty profile is well over a hundred
+          // characters, so the text is length-checked and refused rather
+          // than truncated: a cut profile would silently mean less credit
+          // than the player chose. Its contents are validated by the mapper.
+          const questAssumption = typeof data?.questAssumption === "string" && data.questAssumption ? data.questAssumption : undefined;
+          if (questAssumption !== undefined && questAssumption.length > 4000) {
+            return send({ error: "The chosen quest reward profile is too long to be a reward profile." }, 400);
+          }
           const plan = planImport(service.items, record, {
             primarySkill,
             selectedWeaponSet: data?.selectedWeaponSet === 1 ? 1 : 0,
             level99Projection: data?.level99Projection === true,
-            questAssumption: typeof data?.questAssumption === "string" && data.questAssumption ? data.questAssumption.slice(0, 120) : undefined,
+            questAssumption,
             stashSelection: Array.isArray(data?.stashSelection) ? data.stashSelection : undefined,
             previousPool,
           });

@@ -57,3 +57,20 @@ test("shares preserve modeled credit but never private notes", () => {
   (tampered.draft.questRewards as Record<string, unknown>).note = "private";
   assert.throws(() => decodeShare(JSON.stringify(tampered)), /questRewards/);
 });
+
+test("equal credit is one comparison assumption whatever the written order", async () => {
+  const { assumptionsMatch } = await import("../web/compare.js");
+  const withCredit = (earned: Record<string, string[]>) => ({ ...base, questRewards: { mode: "explicit", earned } });
+  assert.equal(assumptionsMatch(
+    withCredit({ normal: ["skill-1", "skill-2"] }),
+    withCredit({ normal: ["skill-2", "skill-1"] }),
+  ), true, "reward order must not suppress a damage delta");
+  assert.equal(assumptionsMatch(
+    withCredit({ normal: ["skill-1"], hell: ["max-life"] }),
+    withCredit({ hell: ["max-life"], normal: ["skill-1"] }),
+  ), true, "difficulty order must not either");
+  assert.equal(assumptionsMatch(
+    withCredit({ normal: ["skill-1"] }),
+    withCredit({ normal: ["skill-1", "skill-2"] }),
+  ), false, "different credit is still a different assumption");
+});

@@ -10,7 +10,7 @@
 import { parseClass } from "./data.ts";
 import { applyRolls } from "./exact.ts";
 import { inventoryFromCopies, type InventoryCopy } from "./inventory.ts";
-import { fingerprint, matchPossessions } from "./possession.ts";
+import { matchPossessions } from "./possession.ts";
 import type { Items } from "./items.ts";
 
 export type Difficulty = "normal" | "nightmare" | "hell";
@@ -344,18 +344,13 @@ export function planImport(
   const pool = [...(record.weaponSets[0] ?? []), ...(record.weaponSets[1] ?? []), ...record.inventory];
   const byKey = new Map<string, number>();
   pool.forEach((entry, i) => byKey.set(possessionKey(pool, i), i));
-  // Stash copy ids derive from the fingerprint plus the copy's rank
-  // among identical fingerprints, never from the cell: moving an
-  // item between saves keeps its stash id, so commitImport's held
-  // check dedupes a re-import instead of adding a second copy.
-  const fingerprintRank = new Map<string, number>();
-  const stashIdFor = (index: number): string => {
-    const key = fingerprint(pool[index]);
-    const rank = fingerprintRank.get(key) ?? 0;
-    fingerprintRank.set(key, rank + 1);
-    return `import-${fnv1a(key)}-${rank}`;
-  };
-  const stashIds = pool.map((_, i) => stashIdFor(i));
+  // Stash copy ids derive from the possession key (container, cell and
+  // content), never from pool order: identical copies in different
+  // cells get distinct ids, and a re-import of the same save reuses
+  // the same ids so commitImport's held check dedupes it. A moved
+  // item gets a new id, but the matcher below skips it via
+  // previousPool before it can reach commitImport.
+  const stashIds = pool.map((_, i) => `import-${fnv1a(possessionKey(pool, i))}`);
   const stashCandidates: StashCandidate[] = pool
     .map((entry, i) => ({ entry, i }))
     .filter(({ entry }) => entry.panelId === 5 && entry.locationId === 0)

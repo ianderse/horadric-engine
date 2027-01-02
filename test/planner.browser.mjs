@@ -2118,6 +2118,47 @@ test("identical transferred copies are remembered as a multiset", async t => {
   assert.equal(replan.plan.stashAdditions.length, 0, "no duplicate transfer");
 });
 
+test("a genuinely new third identical copy imports after two are held", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC55-FrozenOrbHydra.d2s", import.meta.url);
+  if (!existsSync(fixture)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  const importSave = async (pickIndices) => {
+    await p.evaluate(() => document.querySelector("#modal")?.close?.());
+    await p.click("#builds");
+    await p.locator("#d2s-file").waitFor();
+    await p.setInputFiles("#d2s-file", { name: "TC55-FrozenOrbHydra.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+    await p.locator("#d2s-report").filter({ hasText: "FrozenOrbHydra" }).waitFor({ timeout: 10000 });
+    await p.locator("#d2s-projection").check();
+    await p.locator("#d2s-plan").click();
+    await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+    for (const i of pickIndices) await p.locator(".d2s-stash").nth(i).check();
+    const before = await p.locator("#status").textContent();
+    await p.locator("#d2s-confirm").click();
+    await p.waitForFunction((prev) => document.querySelector("#status")?.textContent !== prev, before, { timeout: 10000 });
+  };
+  const stashCopies = () => p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const stash = await new Library(indexedDBBackend()).loadStash();
+    return (stash?.copies ?? []).filter((c) => c.name === "Guillaume's Face");
+  });
+  // Transfer two identical copies (candidate indices 1 and 2).
+  await importSave([1, 2]);
+  assert.equal((await stashCopies()).length, 2, "two copies held");
+  // Re-import without selections, then reselect both: still two.
+  await importSave([]);
+  await importSave([1, 2]);
+  assert.equal((await stashCopies()).length, 2, "reselection must not duplicate");
+  // A genuinely new third copy (index 5) must import: its id must
+  // not collide with the held copies after pool reordering.
+  await importSave([5]);
+  assert.equal((await stashCopies()).length, 3, "the third copy imports with a fresh id");
+});
+
 test("a delayed HTTP error cannot overwrite a newer selection", async t => {
   const { existsSync } = await import("node:fs");
   const { readFile } = await import("node:fs/promises");

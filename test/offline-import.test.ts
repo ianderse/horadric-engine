@@ -59,22 +59,37 @@ function character(overrides: Partial<NormalizedCharacter> = {}): NormalizedChar
   };
 }
 
-test("stash copy ids are fingerprint-based: a moved item keeps its id", () => {
-  const inInventory = character({
+test("stash copy ids are cell-based: stable per possession, distinct per copy", () => {
+  const twoCopies = character({
     weaponSets: { 0: [], 1: [] },
-    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 1, locationId: 0, positionX: 2, positionY: 1 }],
+    inventory: [
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 2, positionY: 1 },
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 3, positionY: 1 },
+    ],
   });
-  const inStash = character({
+  const first = planImport(items, twoCopies, { stashSelection: select(twoCopies, 0, 1) });
+  assert.equal(first.stashAdditions.length, 2);
+  assert.notEqual(first.stashAdditions[0].id, first.stashAdditions[1].id,
+    "identical copies in different cells get distinct ids");
+  // Reordering the pool must not reassign ids: the third copy stays
+  // distinct from both held copies instead of colliding with one.
+  // The new copy comes first: pool-order ranks would hand it a held
+  // id and commitImport would silently skip it.
+  const reordered = character({
     weaponSets: { 0: [], 1: [] },
-    inventory: [{ location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 2, positionY: 1 }],
+    inventory: [
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 4, positionY: 1 },
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 3, positionY: 1 },
+      { location: "inventory", id: "unique:Magefist", base: "tgl", panelId: 5, locationId: 0, positionX: 2, positionY: 1 },
+    ],
   });
-  const first = planImport(items, inInventory, { stashSelection: select(inInventory, 0) });
-  const second = planImport(items, inStash, { stashSelection: select(inStash, 0) });
-  assert.equal(first.stashAdditions.length, 1);
-  assert.equal(second.stashAdditions.length, 1);
-  assert.equal(first.stashAdditions[0].id, second.stashAdditions[0].id,
-    "moving inventory->stash must not mint a second stash copy");
-  assert.equal(second.stashCandidates.length, 1, "stash items are offered as transfer candidates");
+  const second = planImport(items, reordered, { stashSelection: select(reordered, 0, 1, 2) });
+  assert.equal(second.stashAdditions.length, 3);
+  const held = new Set(first.stashAdditions.map((a) => a.id));
+  assert.equal(second.stashAdditions.filter((a) => held.has(a.id)).length, 2,
+    "the two held copies keep their ids after reordering");
+  assert.equal(second.stashAdditions.filter((a) => !held.has(a.id)).length, 1,
+    "the genuinely new third copy gets a fresh id");
 });
 
 test("previousPool skips possessions already transferred from a prior save", () => {

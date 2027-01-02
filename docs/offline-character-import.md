@@ -103,6 +103,56 @@ verdicts and bounds inspection time.
   name or moving indistinguishable items can make identity uncertain.
   History is separate from the atomic receipt and can be lost.
 
+## Quest section ("Woo!")
+
+The quest data is a 298-byte section inside the fixed header. It was
+inventoried across all 68 upstream fixtures (pinned upstream revision
+`e059a6c`, hash-checked against `test/fixtures/d2s/MANIFEST.json`); every
+fixture agrees on the bounds, and the two documented single-byte case
+pairs below fix one state mapping. This is the evidence behind
+`web/quests.js`; `test/quest-decode.test.ts` pins it.
+
+| Offset | Width | Content | Evidence |
+|---|---|---|---|
+| 403 | 4 | `"Woo!"` magic | 68/68 fixtures; upstream spec §3.2 [VERIFIED] for structure |
+| 407 | u32 LE | constant `6` | 68/68 fixtures |
+| 411 | u16 LE | section length `298` | 68/68 fixtures; the `WS` waypoint tag follows at 701 in all 68 |
+| 413 + 96·tier | 96 bytes | tier block: 48 little-endian uint16 words | upstream spec §3.2; tier order Normal/Nightmare/Hell is corroborated by fixtures: higher tiers stay all-zero whenever the progression byte is below Hell and are populated only on Hell characters (8/68) |
+
+State evidence, from upstream case READMEs (in-game observations by the
+case authors, not this project's attestation):
+
+- **Value 0 = no recorded progress.** Every character whose case notes say
+  "None started" (TC08, TC09, TC10, TC12) has all-zero words in every tier;
+  TC03 ("Quests: None started (Fresh character)") has only one nonzero word
+  and it is slot 0, which is not a quest-progress state.
+- **Slot 1 = `0x0004` = Den of Evil started, not completed.** TC01 → TC02
+  differs by exactly one byte in the quest section (415: `0x00` → `0x04`),
+  and TC02's notes say Den of Evil was started. TC07, an independent
+  character, holds the same value with the same documented state. No other
+  word or bit is mapped.
+
+What the evidence does **not** prove: which word belongs to which quest
+(beyond slot 1), which bit means completed, which bit means a reward was
+claimed, and which quest grants which reward in Reimagined. No table in
+the local profile (`f47a440`) or the Reimagined mod repository describes
+quest rewards. Therefore no save state is credited: nonzero words that are
+not the documented pattern decode to `unknown`, and the planner requires
+an explicit assumption (legacy tier credit, an explicit modeled profile,
+or unresolved) before scoring. A claimed state will be credited only when
+a mapping is attested with an independently recorded before/after game
+value; see task 1.2 in `openspec/changes/offline-quest-rewards/tasks.md`.
+
+Recorded balances **are** attested facts: the `gf` stats section stores
+`statpts` (unspent attribute points) and `newskills` (unspent skill
+points). TC01's stored values (205 / 41) and TC03's (55 / 11) match the
+case authors' in-game character-screen readings exactly, and TC01's life
+(137 = 35072 / 256) matches the fixed-point rule. The review screen shows
+these recorded balances beside the calculated budget and explains any
+difference instead of manufacturing credit. A level-12 character with
+zero quest credit therefore has a budget of 11 — TC03/TC11 are real
+examples (11 skill points remaining, 55 stat points = 5 per level).
+
 ## JM count semantics
 
 The JM count is advisory: the decoder validates the item stream
@@ -123,8 +173,10 @@ extras region with no socketed parent are rejected outright.
 1. Owner-attested in-game values (class, level, hard ranks, attributes,
    rewards, inventory locations, exact item values) for one character, to
    promote the profile from corroborated to attested.
-2. Quest-reward bit decoding (the `Woo!` quest bitfields) and per-copy
-   roll translation (ISC stat names to catalog mod stats), both currently
-   reported as assumptions.
+2. Quest-reward bit decoding beyond the one corroborated state (slot 1 =
+   Den of Evil started) and per-copy roll translation (ISC stat names to
+   catalog mod stats), both currently reported as assumptions. The quest
+   section structure is decoded (`web/quests.js`); claimed-reward
+   mappings stay unknown until attested in-game.
 3. Warlock skill offsets and the Iron Golem item structure (spec §8
    unverified fields); Warlock imports decode with no hard ranks.

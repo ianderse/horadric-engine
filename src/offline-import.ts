@@ -8,6 +8,7 @@
  *  limits, or when the player explicitly asks for a level-99 projection of
  *  a higher-level character (overspending stays visible, never trimmed). */
 import { parseClass } from "./data.ts";
+import { FULL_TIER_IDS, legacyCredit, resolveRewards, REWARD_RULE_BY_ID } from "./quest-rewards.ts";
 import { applyRolls } from "./exact.ts";
 import { inventoryFromCopies, type InventoryCopy } from "./inventory.ts";
 import { matchPossessions } from "./possession.ts";
@@ -17,6 +18,23 @@ export type Difficulty = "normal" | "nightmare" | "hell";
 export const DIFFICULTIES: Difficulty[] = ["normal", "nightmare", "hell"];
 /** Cumulative quest skill points the planner grants for questsDone. */
 export const QUEST_POINT_TOTALS: Record<Difficulty, number> = { normal: 4, nightmare: 8, hell: 12 };
+
+/** One quest record as the decoder classified it. Never a raw save value:
+ *  only a slot index for provenance, a state and the reward identities the
+ *  profile attests for that state. */
+export type QuestState = "incomplete" | "unclaimed" | "claimed" | "unknown";
+export interface QuestObservation {
+  /** Decoder slot inside the difficulty's quest block; provenance only. */
+  slot: number;
+  /** Stable quest identity when the profile maps this slot. */
+  quest?: string;
+  state: QuestState;
+  /** Reward identities credited when the state is `claimed`; the amounts
+   *  come from the engine's rule table, never from the save. */
+  rewards: string[];
+  /** How the state mapping was established. Only `attested` states credit. */
+  evidence: "attested" | "corroborated" | "unverified";
+}
 
 export interface NormalizedItem {
   /** Unique key for this possession (for example an inventory cell), when the
@@ -63,9 +81,10 @@ export interface NormalizedCharacter {
   attributes: { strength: number; dexterity: number; vitality: number; energy: number };
   unallocatedAttributes: number;
   unspentSkillPoints: number;
-  /** Earned quest rewards, per difficulty, each with the skill points the
-   *  reward actually grants. Identifiers alone do not determine the budget. */
-  questRewards: Record<Difficulty, { id: string; points: number }[]>;
+  /** Quest states as classified from the save, per difficulty. Reward
+   *  identities and amounts are resolved centrally, never carried by the
+   *  decoder. */
+  questStates: Record<Difficulty, QuestObservation[]>;
   activeWeaponSet: 0 | 1;
   weaponSets: Record<0 | 1, NormalizedItem[]>;
   inventory: NormalizedItem[];
@@ -79,6 +98,14 @@ export interface OfflineReport {
   /** Hard points spent beyond the planner budget; never trimmed away. */
   overspend: { spent: number; budget: number } | null;
   questDiscrepancy: string | null;
+  /** Per-difficulty state counts for the review screen, plus the recorded
+   *  (save-stored) unspent balances the calculated budget is checked
+   *  against. Recorded balances are facts; calculated ones are models. */
+  questReview: {
+    tiers: { difficulty: Difficulty; incomplete: number; unclaimed: number; claimed: number; unknown: number }[];
+    recordedUnspentSkillPoints: number;
+    recordedUnallocatedAttributes: number;
+  };
   attributes: NormalizedCharacter["attributes"];
   unallocatedAttributes: number;
   unspentSkillPoints: number;
@@ -99,6 +126,11 @@ export interface MapOptions {
   selectedWeaponSet?: 0 | 1;
   /** Explicitly project a level above 99 onto the level-99 planner. */
   level99Projection?: boolean;
+  /** The quest-credit assumption the player chose in the review
+   *  (for example "legacy-all" or "unresolved"). Names part of the
+   *  receipt identity: the same save under a different assumption is
+   *  a different import. */
+  questAssumption?: string;
 }
 
 const EQUIP_SLOTS: Record<string, true> = {
@@ -166,6 +198,7 @@ export function mapNormalizedCharacter(
     imported: [], omissions: [], defaults: [],
     unresolved: null,
     alternateWeaponSet: null,
+    questReview: { tiers: [], recordedUnspentSkillPoints: record.unspentSkillPoints, recordedUnallocatedAttributes: record.unallocatedAttributes },
   };
   try {
     parseClass(record.class);
@@ -186,30 +219,63 @@ export function mapNormalizedCharacter(
   for (const [skill, points] of Object.entries(record.hardRanks)) {
     if (Number.isInteger(points) && points > 0) ranks[skill] = points;
   }
-  // The engine grants four points per tier only when all applicable
-  // rewards are complete. One tier cannot make up for another's deficit.
+  // Only attested `claimed` states credit, and only through the engine's
+  // rule table: amounts are never taken from the save. A difficulty is
+  // fully credited when its claimed rewards equal the legacy quanta, which
+  // preserves the legacy all-or-none switch for exactly that case; partial
+  // credit becomes an explicit profile, and no evidence stays a disclosed
+  // assumption (questsDone false).
   const tiers = DIFFICULTIES.slice(0, DIFFICULTIES.indexOf(record.difficulty) + 1);
-  const credits = tiers.map(tier => {
+  const earnedByTier = new Map<Difficulty, string[]>();
+  for (const tier of tiers) {
     const seen = new Set<string>();
-    let points = 0;
-    for (const reward of record.questRewards[tier] ?? []) {
-      if (seen.has(reward.id) || !Number.isSafeInteger(reward.points) || reward.points < 0) {
-        report.omissions.push(`Ignored duplicate or invalid ${tier} reward ${reward.id}.`);
-        continue;
+    const ids: string[] = [];
+    for (const observation of record.questStates?.[tier] ?? []) {
+      if (observation.state !== "claimed" || observation.evidence !== "attested") continue;
+      for (const id of observation.rewards) {
+        if (!REWARD_RULE_BY_ID.has(id)) {
+          report.omissions.push(`Ignored unrecognized ${tier} reward "${id}" on slot ${observation.slot}.`);
+          continue;
+        }
+        if (seen.has(id)) {
+          report.omissions.push(`Ignored duplicate ${tier} reward ${id} on slot ${observation.slot}.`);
+          continue;
+        }
+        seen.add(id);
+        ids.push(id);
       }
-      seen.add(reward.id);
-      points += reward.points;
     }
-    return points;
-  });
-  const earnedPoints = credits.reduce((a, b) => a + b, 0);
-  const questsDone = credits.every(points => points === 4);
-  if (!questsDone) {
-    report.questDiscrepancy = `${earnedPoints} of ${QUEST_POINT_TOTALS[record.difficulty]} cumulative quest skill points earned through ${record.difficulty}; the planner models quests as all-or-none, so questsDone is false and the earned points are not scored.`;
+    earnedByTier.set(tier, ids);
+  }
+  const fullTier = (ids: string[]) => FULL_TIER_IDS.every(id => ids.includes(id));
+  const allFull = tiers.length > 0 && tiers.every(tier => fullTier(earnedByTier.get(tier) ?? []));
+  const anyEarned = [...earnedByTier.values()].some(ids => ids.length > 0);
+  const questsDone = allFull;
+  const earning: Partial<Record<Difficulty, string[]>> = {};
+  for (const tier of tiers) {
+    const ids = earnedByTier.get(tier) ?? [];
+    if (ids.length) earning[tier] = ids;
+  }
+  const questRewards = !questsDone && anyEarned ? { mode: "explicit" as const, earned: earning } : undefined;
+  const credit = questsDone ? legacyCredit(tiers.length) : questRewards ? resolveRewards(earning) : legacyCredit(0);
+  const earnedPoints = credit.skillPoints;
+  if (!questsDone && !anyEarned) {
+    report.questDiscrepancy = `No quest reward is attested in this save, so the planner uses the no-quest budget. The save records ${record.unspentSkillPoints} unspent skill points and ${record.unallocatedAttributes} unallocated attribute points; those recorded balances are facts, but the save does not prove which rewards were claimed.`;
+  } else if (!questsDone) {
+    report.questDiscrepancy = `${earnedPoints} quest skill points are earned through ${record.difficulty}; the draft credits only the attested rewards and nothing else.`;
   }
   const spent = Object.values(ranks).reduce((a, b) => a + b, 0);
-  const budget = level - 1 + (questsDone ? QUEST_POINT_TOTALS[record.difficulty] : 0);
+  const budget = level - 1 + credit.skillPoints;
   if (spent > budget) report.overspend = { spent, budget };
+  report.questReview = {
+    tiers: DIFFICULTIES.map(difficulty => {
+      const observations = record.questStates?.[difficulty] ?? [];
+      const count = (state: QuestState) => observations.filter(o => o.state === state).length;
+      return { difficulty, incomplete: count("incomplete"), unclaimed: count("unclaimed"), claimed: count("claimed"), unknown: count("unknown") };
+    }),
+    recordedUnspentSkillPoints: record.unspentSkillPoints,
+    recordedUnallocatedAttributes: record.unallocatedAttributes,
+  };
 
   const selectedSet = options.selectedWeaponSet ?? record.activeWeaponSet;
   report.alternateWeaponSet = selectedSet === 0 ? 1 : 0;
@@ -264,6 +330,7 @@ export function mapNormalizedCharacter(
 
   const draft: Record<string, unknown> = {
     class: record.class, level, difficulty: record.difficulty, questsDone,
+    ...(questRewards ? { questRewards } : {}),
     spareStats: "vitality", roll: "avg", objective: "hit", constraints: {},
     equipment, locks: [], ranks, keep: {},
     skill: options.primarySkill ?? "",
@@ -383,8 +450,10 @@ export function planImport(
     if (copy) { stashAdditions.push(copy); transferred.push(pool[index]); }
   }
   // The operation id names the exact draft the player reviewed:
-  // primary skill, weapon set, projection and selection all change
-  // the result, so all of them are part of the receipt identity.
-  const operationId = fnv1a(`${record.digest}|${options.primarySkill ?? ""}|${options.selectedWeaponSet ?? record.activeWeaponSet}|${options.level99Projection ? 1 : 0}|${[...seen].sort().join(",")}`);
+  // primary skill, weapon set, projection, quest assumption and
+  // selection all change the result, so all of them are part of the
+  // receipt identity. A reward-only revision (new digest or new
+  // assumption) is a new import, never a duplicate of the previous one.
+  const operationId = fnv1a(`${record.digest}|${options.primarySkill ?? ""}|${options.selectedWeaponSet ?? record.activeWeaponSet}|${options.level99Projection ? 1 : 0}|${options.questAssumption ?? ""}|${[...seen].sort().join(",")}`);
   return { operationId, draft, report, stashAdditions, transferred, stashCandidates };
 }

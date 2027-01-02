@@ -1,0 +1,139 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Service } from "../src/service.ts";
+import { legacyCredit, resolveRewards, skillPointBudget, FULL_TIER_IDS, QUEST_DIFFICULTIES, attributePointBudget } from "../src/quest-rewards.ts";
+
+const svc = new Service();
+const sor = { class: "Sorceress", level: 12, difficulty: "normal" as const, skill: "Fire Ball", roll: "avg" as const };
+
+test("legacy credit reproduces the historical quanta exactly", () => {
+  assert.deepEqual(legacyCredit(0), { skillPoints: 0, attributePoints: 0, life: 0, resistances: 0, grants: [] });
+  assert.deepEqual(legacyCredit(1), {
+    skillPoints: 4, attributePoints: 5, life: 20, resistances: 10,
+    grants: [
+      { tier: "normal", id: "skill-1", effect: "skill", amount: 1 },
+      { tier: "normal", id: "skill-2", effect: "skill", amount: 1 },
+      { tier: "normal", id: "skill-3", effect: "skill", amount: 1 },
+      { tier: "normal", id: "skill-4", effect: "skill", amount: 1 },
+      { tier: "normal", id: "attribute-points", effect: "attribute", amount: 5 },
+      { tier: "normal", id: "max-life", effect: "life", amount: 20 },
+      { tier: "normal", id: "all-resistances", effect: "resistance", amount: 10 },
+    ],
+  });
+  assert.equal(legacyCredit(3).skillPoints, 12);
+});
+
+test("explicit full tiers resolve to the same credit as legacy", () => {
+  const earned = Object.fromEntries(QUEST_DIFFICULTIES.slice(0, 2).map(t => [t, [...FULL_TIER_IDS]]));
+  const credit = resolveRewards(earned as Parameters<typeof resolveRewards>[0]);
+  assert.equal(credit.skillPoints, legacyCredit(2).skillPoints);
+  assert.equal(credit.attributePoints, legacyCredit(2).attributePoints);
+  assert.equal(credit.life, legacyCredit(2).life);
+  assert.equal(credit.resistances, legacyCredit(2).resistances);
+});
+
+test("case 1: level 12 with zero rewards rejects 12 spent against 11 available", () => {
+  assert.throws(
+    () => svc.evaluate({ ...sor, questsDone: false, skillPoints: { "Fire Bolt": 11, "Fire Ball": 1 } }),
+    /12.*11/,
+  );
+});
+
+test("case 2: one earned skill point makes 12 spent legal with zero remaining", () => {
+  const r = svc.evaluate({
+    ...sor, questsDone: false,
+    questRewards: { earned: { normal: ["skill-1"] } },
+    skillPoints: { "Fire Bolt": 11, "Fire Ball": 1 },
+  });
+  assert.equal(r.unspentSkillPoints, 0);
+  assert.throws(
+    () => svc.evaluate({
+      ...sor, questsDone: false,
+      questRewards: { earned: { normal: ["skill-1"] } },
+      skillPoints: { "Fire Bolt": 12, "Fire Ball": 1 },
+    }),
+    /13.*12/,
+  );
+});
+
+test("case 3: an attribute reward changes only the attribute budget", () => {
+  const withAttr = resolveRewards({ normal: ["attribute-points"] });
+  const none = resolveRewards({});
+  assert.equal(withAttr.attributePoints, 5);
+  assert.equal(withAttr.skillPoints, none.skillPoints);
+  assert.equal(withAttr.life, none.life);
+  assert.equal(withAttr.resistances, none.resistances);
+  assert.equal(attributePointBudget(12, 5, withAttr) - attributePointBudget(12, 5, none), 5);
+  assert.equal(skillPointBudget(12, withAttr), skillPointBudget(12, none));
+  // evaluation: the attribute reward must not create skill room
+  assert.throws(
+    () => svc.evaluate({
+      ...sor, questsDone: false,
+      questRewards: { earned: { normal: ["attribute-points"] } },
+      skillPoints: { "Fire Bolt": 11, "Fire Ball": 1 },
+    }),
+    /12.*11/,
+  );
+});
+
+test("case 4: the same reward in two difficulties counts twice, not once", () => {
+  const credit = resolveRewards({ normal: ["skill-1"], nightmare: ["skill-1"] });
+  assert.equal(credit.skillPoints, 2);
+  assert.equal(credit.grants.length, 2);
+  const r = svc.evaluate({
+    ...sor, difficulty: "nightmare", questsDone: false,
+    questRewards: { earned: { normal: ["skill-1"], nightmare: ["skill-1"] } },
+    skillPoints: { "Fire Bolt": 11, "Fire Ball": 1 },
+  });
+  assert.equal(r.unspentSkillPoints, 1); // 11 + 2 = 13 available
+});
+
+test("case 5: a duplicate reward in one difficulty is rejected before scoring", () => {
+  assert.throws(() => resolveRewards({ normal: ["skill-1", "skill-1"] }), /twice/);
+  assert.throws(
+    () => svc.evaluate({
+      ...sor, questsDone: false,
+      questRewards: { earned: { normal: ["skill-1", "skill-1"] } },
+    }),
+    /twice/,
+  );
+});
+
+test("unknown ids, forged totals and mixed modes are rejected", () => {
+  assert.throws(() => resolveRewards({ normal: ["izual-skill"] }), /Unknown quest reward/);
+  assert.throws(() => resolveRewards({ normal: ["skill-9"] }), /Unknown quest reward/);
+  assert.throws(
+    () => svc.evaluate({ ...sor, questsDone: true, questRewards: { earned: { normal: ["skill-1"] } } }),
+    /conflict/i,
+  );
+  assert.throws(() => resolveRewards({ normal: ["skill-1", 2 as never] }), /Unknown quest reward/);
+  assert.throws(() => resolveRewards({ normal: "skill-1" as never }), /must be a list/);
+  assert.throws(() => resolveRewards({ hell: ["skill-1", "skill-2", "skill-3", "skill-4", "attribute-points", "max-life", "all-resistances", "skill-1"] }), /at most 7/);
+});
+
+test("case 9: gear bonuses never become hard points", () => {
+  const r = svc.evaluate({
+    ...sor, questsDone: false,
+    skillPoints: { "Fire Bolt": 1, "Fire Ball": 1 },
+    extraStats: { item_allskills: 3 },
+  });
+  assert.equal(r.unspentSkillPoints, 9); // 11 - 2 hard; +3 gear skills are not hard points
+});
+
+test("case 13: legacy questsDone defaults are unchanged", () => {
+  const withQuests = svc.evaluate({ ...sor, skillPoints: { "Fire Bolt": 1, "Fire Ball": 1 } });
+  assert.equal(withQuests.unspentSkillPoints, 13); // 11 + 4 default
+  const without = svc.evaluate({ ...sor, questsDone: false, skillPoints: { "Fire Bolt": 1, "Fire Ball": 1 } });
+  assert.equal(without.unspentSkillPoints, 9);
+  const hell = svc.evaluate({ ...sor, difficulty: "hell", skillPoints: { "Fire Bolt": 1, "Fire Ball": 1 } });
+  assert.equal(hell.unspentSkillPoints, 21); // 11 + 12
+});
+
+test("life and resistance rewards are independent of skill credit", () => {
+  const credit = resolveRewards({ normal: ["max-life", "all-resistances"] });
+  assert.equal(credit.life, 20);
+  assert.equal(credit.resistances, 10);
+  assert.equal(credit.skillPoints, 0);
+  assert.equal(credit.attributePoints, 0);
+  assert.equal(skillPointBudget(12, credit), 11);
+});

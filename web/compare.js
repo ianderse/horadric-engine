@@ -1,6 +1,7 @@
 // Pure A/B comparison model: rows, deltas and comparability rules.
 // Inputs are evaluation snapshots {draft, result, error} plus gear labels
 // resolved by the caller. No DOM, no storage, no evaluation here.
+import { skillPointTotal } from "./quest-rewards.js";
 export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"];
 const PCT_POINT_KEYS = new Set(["fireRes", "coldRes", "lightRes", "poisonRes", "fcr", "ias", "fhr", "frw", "mf"]);
 function stable(value) {
@@ -31,8 +32,17 @@ export function assumptionsMatch(a, b) {
     a.class === b.class &&
     a.skill === b.skill &&
     a.objective === b.objective &&
-    JSON.stringify(comparisonTarget(a)) === JSON.stringify(comparisonTarget(b))
+    JSON.stringify(comparisonTarget(a)) === JSON.stringify(comparisonTarget(b)) &&
+    JSON.stringify(questCreditKey(a)) === JSON.stringify(questCreditKey(b))
   );
+}
+
+// The modeled quest credit a comparison must not mix silently: legacy
+// switch through a difficulty, an explicit profile, or unresolved.
+function questCreditKey(d) {
+  if (d.questRewards?.mode === "unresolved") return "unresolved";
+  if (d.questRewards?.mode === "explicit") return { explicit: d.questRewards.earned ?? {} };
+  return { legacy: d.questsDone ? d.difficulty : null };
 }
 
 export function damageComparable(a, b) {
@@ -88,8 +98,9 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
   const comparable = damageComparable(a.draft, b.draft);
   const label = (slot, eq) => gearLabels[slot]?.(eq) ?? (eq ? `${eq.id} · ${eq.base}` : "Empty");
   // Identity / assumptions
-  for (const [k, name] of [["class", "Class"], ["level", "Level"], ["difficulty", "Difficulty"], ["skill", "Primary skill"], ["objective", "Objective"], ["roll", "Rolls"], ["questsDone", "Quest rewards"]])
+  for (const [k, name] of [["class", "Class"], ["level", "Level"], ["difficulty", "Difficulty"], ["skill", "Primary skill"], ["objective", "Objective"], ["roll", "Rolls"]])
     rows.push(row("Assumptions", name, a.draft[k], b.draft[k], "text"));
+  rows.push(row("Assumptions", "Quest rewards", JSON.stringify(questCreditKey(a.draft)), JSON.stringify(questCreditKey(b.draft)), "text"));
   const targetA = comparisonTarget(a.draft), targetB = comparisonTarget(b.draft);
   rows.push(row("Assumptions", "Target", targetA.id ?? targetA.kind, targetB.id ?? targetB.kind, "text"));
   for (const k of ["enemyResist", "sundered", "versus"])
@@ -126,7 +137,7 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
   }
   // Points
   const spent = (d) => Object.values(d.ranks ?? {}).reduce((x, y) => x + y, 0);
-  const total = (d) => d.level - 1 + (d.questsDone ? { normal: 4, nightmare: 8, hell: 12 }[d.difficulty] ?? 0 : 0);
+  const total = (d) => skillPointTotal(d);
   rows.push(row("Points", "Spent", spent(a.draft), spent(b.draft)));
   rows.push(row("Points", "Total available", total(a.draft), total(b.draft)));
   rows.push(row("Points", "Free", total(a.draft) - spent(a.draft), total(b.draft) - spent(b.draft)));

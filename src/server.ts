@@ -25,6 +25,13 @@ const target = {
   level: z.number().int().min(1).max(99), skill: z.string().describe("Main damage skill"),
   difficulty: z.enum(["normal", "nightmare", "hell"]).optional().describe("Default hell. Sets the character's resistance penalty and typical enemy resistances"),
   questsDone: z.boolean().optional().describe("Credit quest rewards through the selected difficulty (default true). Set false for no quest rewards."),
+  questRewards: z.object({
+    earned: z.object({
+      normal: z.array(z.string()).max(7).optional(),
+      nightmare: z.array(z.string()).max(7).optional(),
+      hell: z.array(z.string()).max(7).optional(),
+    }).strict().optional(),
+  }).strict().optional().describe("Explicit quest reward profile: earned reward ids per difficulty (skill-1..skill-4, attribute-points, max-life, all-resistances). Amounts come from the engine. Cannot be combined with questsDone set to true."),
   skillPoints: ints('Hard points including prerequisites, e.g. {"Fire Bolt":1,"Fire Ball":1} at level 12. Omit for automatic allocation.'),
   monster: z.string().optional().describe("Use this monster's resistances, e.g. Mephisto"),
   enemyResist: ints("Override enemy resistance by element: phys, fire, cold, ltng, pois, mag, or all"),

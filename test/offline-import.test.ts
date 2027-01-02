@@ -6,6 +6,7 @@ import { Library, MemoryBackend } from "../web/library.js";
 import { cancelImport, commitImport } from "../web/offline-import.js";
 import { parseDocument, serializeDocument } from "../web/builddoc.js";
 import { Stock, stashToInventory } from "../src/inventory.ts";
+import { FULL_TIER_IDS } from "../src/quest-rewards.ts";
 
 const svc = new Service();
 const items = svc.items;
@@ -21,6 +22,10 @@ const poolOf = (c: NormalizedCharacter) => [...c.weaponSets[0], ...c.weaponSets[
 const keyOf = (c: NormalizedCharacter, i: number) => possessionKey(poolOf(c), i);
 const select = (c: NormalizedCharacter, ...indexes: number[]) => indexes.map((i) => ({ key: keyOf(c, i) }));
 
+// Attested claimed observations for a set of reward ids, one per slot.
+function claimedTier(ids: string[], start = 0) {
+  return ids.map((id, i) => ({ slot: start + i, state: "claimed" as const, rewards: [id], evidence: "attested" as const }));
+}
 // A synthetic normalized record, clearly labelled: it exercises the mapping
 // only and proves nothing about binary save decoding.
 function character(overrides: Partial<NormalizedCharacter> = {}): NormalizedCharacter {
@@ -34,11 +39,8 @@ function character(overrides: Partial<NormalizedCharacter> = {}): NormalizedChar
     attributes: { strength: 20, dexterity: 25, vitality: 120, energy: 30 },
     unallocatedAttributes: 5,
     unspentSkillPoints: 2,
-    questRewards: {
-      normal: [
-        { id: "Countess", points: 1 }, { id: "Andariel", points: 1 },
-        { id: "Duriel", points: 1 }, { id: "Mephisto", points: 1 },
-      ],
+    questStates: {
+      normal: claimedTier([...FULL_TIER_IDS]),
       nightmare: [], hell: [],
     },
     activeWeaponSet: 0,
@@ -168,20 +170,40 @@ test("level 100 is preserved and unresolved until explicitly projected", () => {
   assert.deepEqual(projected.report.overspend, { spent: 110, budget: 102 }, "overspend stays visible");
 });
 
-test("partial quest rewards map to questsDone false with the discrepancy named", () => {
-  const partial = character({ questRewards: { normal: [{ id: "Countess", points: 1 }, { id: "Andariel", points: 1 }], nightmare: [], hell: [] } });
+test("partial quest rewards map to an explicit profile with the discrepancy named", () => {
+  const partial = character({ questStates: { normal: claimedTier(["skill-1", "skill-2"]), nightmare: [], hell: [] } });
   const { draft, report } = mapNormalizedCharacter(items, partial);
   assert.equal(d(draft).questsDone, false);
-  assert.match(report.questDiscrepancy!, /2 of 4 cumulative quest skill points/);
+  assert.deepEqual((draft as Record<string, unknown>).questRewards, { mode: "explicit", earned: { normal: ["skill-1", "skill-2"] } });
+  assert.match(report.questDiscrepancy!, /2 quest skill points are earned/);
+  assert.equal(report.questReview.tiers[0].claimed, 2);
   const full = mapNormalizedCharacter(items, character());
   assert.equal(d(full.draft).questsDone, true);
+  assert.equal((full.draft as Record<string, unknown>).questRewards, undefined);
   assert.equal(full.report.questDiscrepancy, null);
+});
+
+test("unattested states never credit, even when they look like rewards", () => {
+  const noisy = character({
+    questStates: {
+      normal: [
+        { slot: 0, state: "unknown", rewards: ["skill-1", "attribute-points", "max-life", "all-resistances"], evidence: "unverified" },
+        { slot: 1, state: "claimed", rewards: ["skill-1"], evidence: "corroborated" },
+        { slot: 2, state: "incomplete", rewards: [], evidence: "corroborated" },
+      ],
+      nightmare: [], hell: [],
+    },
+  });
+  const { draft, report } = mapNormalizedCharacter(items, noisy);
+  assert.equal(d(draft).questsDone, false);
+  assert.equal((draft as Record<string, unknown>).questRewards, undefined);
+  assert.match(report.questDiscrepancy!, /No quest reward is attested/);
 });
 
 test("quest budget matches the engine when questsDone is false", () => {
   // Level 12 with 12 hard points and no quest rewards: the mapper must flag
   // overspend against level - 1, exactly as the engine would refuse it.
-  const bare = character({ level: 12, hardRanks: { "Fire Ball": 12 }, questRewards: { normal: [], nightmare: [], hell: [] } });
+  const bare = character({ level: 12, hardRanks: { "Fire Ball": 12 }, questStates: { normal: [], nightmare: [], hell: [] } });
   const { report } = mapNormalizedCharacter(items, bare);
   assert.deepEqual(report.overspend, { spent: 12, budget: 11 });
   const funded = character({ level: 12, hardRanks: { "Fire Ball": 12 } });
@@ -244,18 +266,29 @@ test("the complete mapped draft is accepted by the real engine", async () => {
 });
 
 test("quest credit is cumulative across difficulties", () => {
-  const rewards = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `quest-${i}`, points: 1 }));
-  const nightmare = character({ difficulty: "nightmare", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: [] } });
-  const nm = mapNormalizedCharacter(items, nightmare);
-  assert.equal(d(nm.draft).questsDone, true, "4 normal + 4 nightmare = 8 cumulative");
-  const hell = character({ difficulty: "hell", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: rewards(4) } });
-  assert.equal(d(mapNormalizedCharacter(items, hell).draft).questsDone, true, "12 cumulative through Hell");
-  const short = character({ difficulty: "hell", questRewards: { normal: rewards(4), nightmare: rewards(4), hell: rewards(3) } });
+  const nightmare = character({ difficulty: "nightmare", questStates: { normal: claimedTier([...FULL_TIER_IDS]), nightmare: claimedTier([...FULL_TIER_IDS], 10), hell: [] } });
+  assert.equal(d(mapNormalizedCharacter(items, nightmare).draft).questsDone, true, "full Normal + full Nightmare");
+  const hell = character({ difficulty: "hell", questStates: { normal: claimedTier([...FULL_TIER_IDS]), nightmare: claimedTier([...FULL_TIER_IDS], 10), hell: claimedTier([...FULL_TIER_IDS], 20) } });
+  assert.equal(d(mapNormalizedCharacter(items, hell).draft).questsDone, true, "full credit through Hell");
+  const short = character({
+    difficulty: "hell",
+    questStates: {
+      normal: claimedTier([...FULL_TIER_IDS]),
+      nightmare: claimedTier([...FULL_TIER_IDS], 10),
+      hell: claimedTier([...FULL_TIER_IDS].slice(0, 6), 20), // missing the resistance reward
+    },
+  });
   const out = mapNormalizedCharacter(items, short);
   assert.equal(d(out.draft).questsDone, false);
-  assert.match(out.report.questDiscrepancy!, /11 of 12 cumulative/);
-  short.questRewards.hell.push(short.questRewards.hell[0]);
-  assert.equal(d(mapNormalizedCharacter(items, short).draft).questsDone, false, "duplicate rewards do not grant credit twice");
+  assert.deepEqual((out.draft as Record<string, unknown>).questRewards, { mode: "explicit", earned: { normal: [...FULL_TIER_IDS], nightmare: [...FULL_TIER_IDS], hell: [...FULL_TIER_IDS].slice(0, 6) } });
+  // A duplicate reward identity in one difficulty does not grant credit twice.
+  const dup = character({
+    difficulty: "normal",
+    questStates: { normal: [...claimedTier(["skill-1"]), { slot: 9, state: "claimed" as const, rewards: ["skill-1"], evidence: "attested" as const }], nightmare: [], hell: [] },
+  });
+  const dupOut = mapNormalizedCharacter(items, dup);
+  assert.deepEqual((dupOut.draft as Record<string, unknown>).questRewards, { mode: "explicit", earned: { normal: ["skill-1"] } });
+  assert.match(dupOut.report.omissions.join(" "), /duplicate normal reward skill-1/);
 });
 
 test("stash transfers validate rolls and bind identity to content", async () => {
@@ -433,9 +466,8 @@ test("imported private copies keep installed fillers and runewords through HTTP 
   })).json();
   const { library } = await seededLibrary();
   for (const difficulty of ["normal", "nightmare", "hell"] as const) {
-    const rewards = character().questRewards.normal;
     const plan = planImport(items, character({ digest: difficulty, level: 50, difficulty,
-      questRewards: { normal: rewards, nightmare: rewards, hell: rewards },
+      questStates: { normal: claimedTier([...FULL_TIER_IDS]), nightmare: claimedTier([...FULL_TIER_IDS], 10), hell: claimedTier([...FULL_TIER_IDS], 20) },
     }), { primarySkill: "Fire Ball" });
     await commitImport(library, plan, { dataRevision: "f47a440" });
     const draft = (await library.loadActive())!.document.draft;

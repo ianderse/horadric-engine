@@ -6,6 +6,7 @@ import { throughput, type Timing } from "./throughput.ts";
 import { compile } from "./calc.ts";
 import { num, parseClass, type Cls, type Data, type Row } from "./data.ts";
 import { Items, type Item, type Slot, type Mod } from "./items.ts";
+import { questCreditOf, resolveRewards, type RewardCredit } from "./quest-rewards.ts";
 import { ELEMS, Keys, Sim, toVec, type Build, type DamageTrace, type Difficulty, type Elem, type Result, type Roll, type Vec, type Weapon } from "./sim.ts";
 
 export const SLOTS = ["helm", "armor", "weapon", "offhand", "gloves", "belt", "boots", "amulet", "ring1", "ring2"] as const;
@@ -42,6 +43,9 @@ export interface Request {
   /** One validated encounter model; takes precedence over the flat fields. */
   target?: { kind: "average" | "monster"; id?: string; difficulty?: Difficulty; enemyResist?: Partial<Record<Elem | "all", number>>; versus?: "demon" | "undead"; sundered?: boolean };
   spareStats?: Build["spare"]; questsDone?: boolean;
+  /** Explicit reward profile: claimed reward ids per difficulty. Mutually
+   *  exclusive with the legacy `questsDone` switch set to true. */
+  questRewards?: { earned?: Partial<Record<Difficulty, string[]>> };
   /** flat extra stats from charms, jewels or buffs, by itemstatcost name */
   extraStats?: Record<string, number>;
   /** Supported mods from active charm placements, applied once. */
@@ -165,6 +169,14 @@ export class Optimizer {
     const difficulty = t?.difficulty ?? req.difficulty ?? "hell", roll = req.roll ?? "avg";
     if (!["normal", "nightmare", "hell"].includes(difficulty)) throw new Error("Invalid difficulty");
     if (req.questsDone !== undefined && typeof req.questsDone !== "boolean") throw new Error("questsDone must be boolean");
+    let rewards: RewardCredit | undefined;
+    if (req.questRewards !== undefined) {
+      if (req.questsDone === true) throw new Error("Quest reward modes conflict: an explicit quest reward profile cannot be combined with questsDone set to true. Set questsDone to false, or omit the profile for the legacy tier credit.");
+      if (typeof req.questRewards !== "object" || req.questRewards === null || Array.isArray(req.questRewards)) throw new Error("questRewards must be an object naming earned reward ids per difficulty.");
+      const earned = req.questRewards.earned ?? {};
+      if (typeof earned !== "object" || earned === null || Array.isArray(earned)) throw new Error("questRewards.earned must name reward ids per difficulty.");
+      rewards = resolveRewards(earned);
+    }
     const enemyRes: Partial<Record<Elem, number>> = { ...this.typicalResists(difficulty) };
     const monsterId = t ? (t.kind === "monster" ? t.id : undefined) : req.monsterId;
     if (t?.kind === "monster" && !monsterId) throw new Error("Monster target requires an id.");
@@ -172,7 +184,7 @@ export class Optimizer {
     else if (!t && req.monster) Object.assign(enemyRes, this.monsterResists(req.monster, difficulty).resists);
     const overrides = t ? t.enemyResist : req.enemyResist;
     for (const e of ELEMS) { const v = overrides?.[e] ?? overrides?.all; if (v !== undefined) enemyRes[e] = v; }
-    const b: Build = { cls, level: req.level, difficulty, points: new Map(), questsDone: req.questsDone ?? true, questTiers: req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], spare: req.spareStats ?? "vitality", enemyRes, sundered: t ? t.sundered ?? false : req.sundered ?? false, versus: t ? t.versus : req.versus };
+    const b: Build = { cls, level: req.level, difficulty, points: new Map(), questsDone: req.questsDone ?? true, questTiers: req.questRewards !== undefined ? 0 : req.questsDone === false ? 0 : { normal: 1, nightmare: 2, hell: 3 }[difficulty], rewards, spare: req.spareStats ?? "vitality", enemyRes, sundered: t ? t.sundered ?? false : req.sundered ?? false, versus: t ? t.versus : req.versus };
     const keys = new Keys();
     const sim = new Sim(d, b, keys, skill);
     if (num(skill.reqlevel) > req.level) throw new Error(`${d.skillName(skill)} needs level ${skill.reqlevel}.`);
@@ -562,7 +574,7 @@ export class Optimizer {
     return stock;
   }
 
-  private budget(b: Build) { return b.level - 1 + 4 * b.questTiers; }
+  private budget(b: Build) { return b.level - 1 + questCreditOf(b).skillPoints; }
 
   private cap(b: Build, skill: Row) {
     return Math.max(0, Math.min(num(skill.maxlvl, 20), b.level - num(skill.reqlevel) + 1));

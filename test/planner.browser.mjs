@@ -1860,6 +1860,10 @@ for (const mobile of [false, true]) test(`offline save picker refuses safely at 
     body.set(u32(signature), 0);
     body.set(u32(version), 4);
     body.set(u32(declared ?? body.length), 8);
+    // The verified Woo! quest section lives inside the fixed header.
+    body.set([0x57, 0x6f, 0x6f, 0x21], 403);
+    body.set([6, 0, 0, 0, 0x2a, 0x01], 407);
+    body.set([0x57, 0x53], 701);
     body.set([0x67, 0x66], 833);
     body.set(stats, 835);
     body.set([0x69, 0x66], 835 + stats.length);
@@ -2209,4 +2213,53 @@ test("a superseded read failure cannot replace the current save verdict", async 
   await report.filter({ hasText: "the file is empty" }).waitFor();
   await p.evaluate(() => window.rejectRead());
   assert.match(await report.textContent(), /the file is empty/);
+});
+
+test("an explicit quest reward makes twelve hard points legal at level 12, unresolved stays unscored", async t => {
+  const p = await session(t);
+  await install(p, {
+    level: 12, difficulty: "normal", questsDone: false,
+    ranks: { "Fire Bolt": 11, "Fire Ball": 1 },
+    questRewards: { mode: "explicit", earned: { normal: ["skill-1"] } },
+  });
+  await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
+  await p.locator("#damage").filter({ hasText: /\d/ }).waitFor();
+  // Same draft as unresolved: the planner refuses to score it.
+  await p.click("#options");
+  await p.locator('input[name="qmode"][value="unresolved"]').check();
+  await p.click('#form button.gold');
+  await p.waitForFunction(() => /unresolved/i.test(document.getElementById("status")?.textContent ?? document.querySelector(".bad")?.textContent ?? ""), null, { timeout: 10000 }).catch(async () => {
+    await p.locator("#status").filter({ hasText: /unresolved/i }).waitFor({ timeout: 10000 });
+  });
+});
+
+test("quest settings model explicit rewards per difficulty and preserve them on save and reload", async t => {
+  const p = await session(t);
+  await install(p, { level: 12, difficulty: "normal", questsDone: false, ranks: { "Fire Bolt": 11, "Fire Ball": 1 } });
+  await p.locator("#spent").filter({ hasText: "bad" }).waitFor().catch(() => {});
+  await p.click("#options");
+  await p.locator('input[name="qmode"][value="explicit"]').check();
+  await p.locator('.q-earned[data-tier="normal"][data-id="skill-1"]').check();
+  await p.click('#form button.gold');
+  await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
+  await p.reload();
+  await p.locator("#damage").filter({ hasText: /\d/ }).waitFor();
+  await p.locator("#spent").filter({ hasText: "12 / 12" }).waitFor();
+});
+
+for (const mobile of [false, true]) test(`quest review shows decoded states and an assumption choice at ${mobile ? "phone" : "desktop"} width`, async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC02-TestABC.d2s", import.meta.url);
+  if (!existsSync(fixture)) { console.log("skipped: run `npm run fetch-fixtures` to install real saves"); return; }
+  const p = await session(t, mobile);
+  await p.click("#builds");
+  await p.locator("#d2s-file").waitFor();
+  await p.setInputFiles("#d2s-file", { name: "TC02-TestABC.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+  await p.locator("#d2s-report").filter({ hasText: "Den of Evil" }).waitFor({ timeout: 10000 });
+  await p.locator("#d2s-plan").click();
+  await p.locator("#d2s-report").filter({ hasText: "Quest credit assumption" }).waitFor({ timeout: 10000 });
+  await p.locator('input[name="d2s-assumption"][value="legacy-all"]').check();
+  await p.locator("#d2s-confirm").click();
+  await p.locator("#status").filter({ hasText: "Imported" }).waitFor({ timeout: 10000 });
 });

@@ -1,4 +1,5 @@
 import { compile, type Ctx } from "./calc.ts";
+import { questCreditOf, type RewardCredit } from "./quest-rewards.ts";
 import { CLASS_NAMES, CLASSES, num, type Cls, type Data, type Row } from "./data.ts";
 import type { Mod } from "./items.ts";
 
@@ -40,7 +41,10 @@ export interface Build {
   points: Map<string, number>;
   questsDone: boolean;
   /** how many difficulties' worth of quest rewards: 1 normal, 2 nightmare, 3 hell */
-  questTiers: number; spare: "vitality" | "energy" | "strength" | "dexterity";
+  questTiers: number;
+  /** Explicit reward profile, pre-resolved. When present it replaces the
+   *  legacy tier credit entirely; absent, questTiers models it. */
+  rewards?: RewardCredit; spare: "vitality" | "energy" | "strength" | "dexterity";
   enemyRes: Partial<Record<Elem, number>>; sundered: boolean; versus?: "demon" | "undead";
 }
 export interface Weapon { base: Row; types: Set<string>; twoHanded: boolean; ed: number; maxEd: number; ethereal: boolean }
@@ -227,7 +231,8 @@ export class Sim {
   run(S0: Float64Array, w: Weapon | undefined, reqStr: number, reqDex: number, trace?: DamageTrace): Result {
     const S = S0, b = this.b, ch = this.char, g = (s: string) => S[this.k(s)] ?? 0;
     // Attributes first: spend just enough on requirements, the rest goes to the chosen stat.
-    const pts = (b.level - 1) * num(ch.StatPerLevel) + 5 * b.questTiers;
+    const q = questCreditOf(b);
+    const pts = (b.level - 1) * num(ch.StatPerLevel) + q.attributePoints;
     const need = (req: number, base: string | undefined, gear: number, pct: number) => Math.max(0, Math.ceil(req / (1 + pct / 100) - num(base) - gear));
     const aStr = need(reqStr, ch.str, g("strength"), g("item_strength_percent"));
     const aDex = need(reqDex, ch.dex, g("dexterity"), g("item_dexterity_percent"));
@@ -360,9 +365,9 @@ export class Sim {
 
     if (flock) damage *= flock.count;
     if (trace) trace.total = damage;
-    const life = (num(ch.hpadd) + num(ch.vit) + ((b.level - 1) * num(ch.LifePerLevel)) / 4 + ((vit - num(ch.vit)) * num(ch.LifePerVitality)) / 4 + get("maxhp") + 20 * b.questTiers) * (1 + get("item_maxhp_percent") / 100);
+    const life = (num(ch.hpadd) + num(ch.vit) + ((b.level - 1) * num(ch.LifePerLevel)) / 4 + ((vit - num(ch.vit)) * num(ch.LifePerVitality)) / 4 + get("maxhp") + q.life) * (1 + get("item_maxhp_percent") / 100);
     const mana = (num(ch.int) + ((b.level - 1) * num(ch.ManaPerLevel)) / 4 + ((ene - num(ch.int)) * num(ch.ManaPerMagic)) / 4 + get("maxmana")) * (1 + get("item_maxmana_percent") / 100);
-    const res = (n: string) => Math.min(get(n) + this.penalty + 10 * b.questTiers, Math.min(95, 75 + get("max" + n)));
+    const res = (n: string) => Math.min(get(n) + this.penalty + q.resistances, Math.min(95, 75 + get("max" + n)));
     return {
       damage, byElement: by, skillLevel: l, crit, ...(flock ? { flock } : {}),
       statPoints: { strength: aStr, dexterity: aDex, spare: sp, short: Math.max(0, -spare) },

@@ -15,6 +15,7 @@ export interface Draft {
   ownership?: "unrestricted" | "private" | "stash"; stashRevision?: number;
   monsterId?: string; target?: Record<string, unknown>; recovery?: Record<string, unknown>;
   charms?: Record<string, unknown>; mercenary?: Record<string, unknown>;
+  questRewards?: { mode: "explicit" | "unresolved"; earned?: Partial<Record<string, string[]>>; note?: string };
 }
 export interface Document {
   format: string; version: number; name: string; dataRevision?: string; draft: Draft;

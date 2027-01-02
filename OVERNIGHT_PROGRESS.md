@@ -729,3 +729,57 @@ for moves. A labeled pair of saves would improve evidence for ambiguous moves.
 Offline character import remains active. Version 105 matches upstream
 fixtures. Independent in-game confirmation, quest credit, exact roll
 translation and Warlock skill offsets remain open.
+
+## 2027-01-01 — offline-quest-rewards (this run)
+
+Branch `overnight/offline-quest-rewards` from `ae9609b` on
+`spec/offline-quest-rewards`. Table revision `f47a440`; upstream fixture
+revision `e059a6c` (`tormod23/d2rr-toolkit`, MIT).
+
+### Evidence (what is proven, what is not)
+
+- **Structure (verified, 68/68 fixtures):** the `Woo!` quest section is
+  298 bytes inside the 833-byte header at offset 403: 6-byte constant
+  preamble (`06 00 00 00 2A 01`, length word 298), three 96-byte tier
+  blocks of 48 little-endian uint16 words, followed by the `WS` waypoint
+  tag at 701. Tier order corroborated: higher tiers stay all-zero below
+  Hell progression and are populated only on Hell characters.
+- **One state mapping (corroborated, not attested):** slot 1 = `0x0004` is
+  Den of Evil started, not completed — TC01 → TC02 differs by exactly
+  that byte and TC07 independently agrees. Value 0 = no recorded progress
+  (all "None started" case notes have all-zero words).
+- **Recorded balances (attested by upstream case authors):** `statpts`
+  and `newskills` stored in the `gf` section match the in-game readings
+  (TC01: 205/41, TC03: 55/11). Zero-credit level-12 characters (TC03,
+  TC11) have 11 skill points — the budget regression case is a real save.
+- **Not proven:** which word/bit means completed or reward-claimed, which
+  quest each word is (beyond slot 1), and Reimagined quest reward
+  identities/amounts. No table in the local profile or the Reimagined mod
+  repository describes quest rewards. Therefore no save state is credited;
+  unknown states are disclosed and require an explicit assumption. Tasks
+  1.2 and 4.2 remain open.
+
+### Implementation
+
+- `web/quests.js` — bounded quest-section reader returning normalized
+  states only (no raw word values leave the worker); wired into
+  `decodeD2s`. `src/d2s-mapper.ts` and `src/offline-import.ts` carry
+  typed `QuestObservation`s; only attested `claimed` states credit.
+- `src/quest-rewards.ts` — single source of truth: a bounded 7-id
+  vocabulary (4 skill points, 5 attributes, 20 life, 10 resistances per
+  difficulty), legacy quanta reproduced exactly, `resolveRewards`
+  rejects unknown ids, duplicates, and oversized tiers.
+- `src/sim.ts` / `src/optimize.ts` — all quest credit flows through
+  `questCreditOf`; explicit profiles replace legacy tier credit, never
+  add to it. `src/planner.ts` draft schema, `/inspect` `/optimize`
+  `/skill-preview` guards (unresolved stays unscored), MCP
+  `questRewards` parameter, CLI inherits via `prepare()`.
+- Browser: `web/quest-rewards.js` parity module, quest settings with
+  legacy/explicit/unresolved modes, import review with per-difficulty
+  state counts and an assumption choice (folded into the receipt
+  identity via `questAssumption`), builddoc/share/compare carry the
+  profile; shares drop private notes and refuse tampered payloads.
+- Tests: `test/quest-rewards.test.ts` (engine), `test/quest-decode.test.ts`
+  (synthetic + all 68 real fixtures), `test/quest-http.test.ts`,
+  `test/quest-persistence.test.ts`, 4 new browser tests (explicit
+  profile, unresolved, settings persistence, review at both widths).

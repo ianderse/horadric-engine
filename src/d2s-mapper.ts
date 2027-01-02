@@ -19,7 +19,7 @@
  *    upstream); hardRanks stays empty and the review screen flags it.
  */
 import { CLASSES, CLASS_NAMES, type Data } from "./data.ts";
-import type { NormalizedCharacter, NormalizedItem } from "./offline-import.ts";
+import type { NormalizedCharacter, NormalizedItem, QuestObservation } from "./offline-import.ts";
 
 export interface DecodedFlags {
   identified: boolean; socketed: boolean; simple: boolean; ethereal: boolean;
@@ -37,6 +37,13 @@ export interface DecodedItemRecord {
   quantity?: number; throwQuantity?: number;
   [key: string]: unknown;
 }
+/** Normalized quest state from web/quests.js. Never a raw word value. */
+export interface DecodedQuestTier {
+  tier: "normal" | "nightmare" | "hell";
+  slots: { slot: number; quest?: string; state: "incomplete" | "unknown"; evidence: "corroborated" | "unverified" }[];
+  unknown: number;
+  total: number;
+}
 export interface DecodedCharacterRecord {
   header: { version: number; name: string; classId: number; level: number; progression: number; statusByte: number };
   stats: Record<number, number>;
@@ -44,6 +51,7 @@ export interface DecodedCharacterRecord {
   skillsDecodable: boolean;
   items: DecodedItemRecord[];
   mercItems: DecodedItemRecord[];
+  quests?: DecodedQuestTier[];
   [key: string]: unknown;
 }
 
@@ -128,6 +136,25 @@ function toNormalizedItem(data: Data, item: DecodedItemRecord): NormalizedItem |
   };
 }
 
+/** Normalized quest states from the decoder's bounded quest-section read.
+ *  Only the profile's attested mappings credit rewards; the decoder ships
+ *  no claimed states until one is attested, so every observation here is
+ *  `incomplete` or `unknown` with no rewards. */
+function questStatesFromDecoded(quests: DecodedQuestTier[] | undefined): Record<"normal" | "nightmare" | "hell", QuestObservation[]> {
+  const states: Record<"normal" | "nightmare" | "hell", QuestObservation[]> = { normal: [], nightmare: [], hell: [] };
+  for (const tier of quests ?? []) {
+    if (!(tier.tier in states)) continue;
+    states[tier.tier] = tier.slots.map(s => ({
+      slot: s.slot,
+      ...(s.quest ? { quest: s.quest } : {}),
+      state: s.state,
+      rewards: [],
+      evidence: s.evidence,
+    }));
+  }
+  return states;
+}
+
 /** Map a decoded save into a NormalizedCharacter. Throws on a record
  *  whose shape is not a decoded v105 save. Item omissions are returned
  *  separately so the caller can attach them to the import report. */
@@ -201,7 +228,7 @@ export function decodedCharacterToNormalized(
     },
     unallocatedAttributes: decoded.stats[4] ?? 0,
     unspentSkillPoints: decoded.stats[5] ?? 0,
-    questRewards: { normal: [], nightmare: [], hell: [] },
+    questStates: questStatesFromDecoded(decoded.quests),
     activeWeaponSet: 0,
     weaponSets: { 0: equipped, 1: alternate } as Record<0 | 1, NormalizedItem[]>,
     inventory,

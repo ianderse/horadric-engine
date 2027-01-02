@@ -10,4 +10,5 @@ export function inspectHeader(bytes: Uint8Array): { version: number; declaredSiz
 export const STAT_WIDTHS: Map<number, number>;
 export function scanSections(bytes: Uint8Array): { version: number; sections: { tag: string; offset: number; size?: number; count?: number }[] };
 import type { DecodedCharacter } from "./d2s-items.js";
-export function decodeD2s(bytes: Uint8Array): Promise<Omit<DecodedCharacter, "headerBytes" | "trailingBytes" | "skillBytes"> & { profile: string }>;
+import type { QuestTierStates } from "./quests.js";
+export function decodeD2s(bytes: Uint8Array): Promise<Omit<DecodedCharacter, "headerBytes" | "trailingBytes" | "skillBytes"> & { profile: string; quests: QuestTierStates[] }>;

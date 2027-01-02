@@ -66,6 +66,10 @@ function buildSave({
   body.set(u32(signature), 0);
   body.set(u32(version), 4);
   body.set(u32(declared ?? body.length), 8);
+  // The verified Woo! quest section lives inside the fixed header.
+  body.set([0x57, 0x6f, 0x6f, 0x21], 403);
+  body.set([6, 0, 0, 0, 0x2a, 0x01], 407);
+  body.set([0x57, 0x53], 701);
   body.set([statsTag.charCodeAt(0), statsTag.charCodeAt(1)], 833);
   body.set(statsBits.finish(), 835);
   const skillsAt = 835 + statsBits.finish().length;

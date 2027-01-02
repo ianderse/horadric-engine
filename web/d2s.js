@@ -148,7 +148,10 @@ export async function decodeD2s(bytes) {
   const profile = SUPPORTED_PROFILES[version];
   if (!profile) fail(`Save version ${version} has no verified Reimagined profile; decoding is disabled until one is verified.`);
   const { decodeCharacter } = await import("./d2s-items.js");
+  const { decodeQuestStates } = await import("./quests.js");
   const decoded = decodeCharacter(bytes);
   const { headerBytes, trailingBytes, skillBytes, ...preview } = decoded;
-  return { ...preview, profile };
+  // Quest states only: normalized, bounded, and free of raw word values.
+  const quests = decodeQuestStates(bytes);
+  return { ...preview, profile, quests };
 }

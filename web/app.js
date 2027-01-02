@@ -11,6 +11,7 @@ import {
   removeCopy, serializeStash, setBaseCount, setRuneCount, stashDiff, updateCopy, validateStash,
 } from "./stash.js";
 import { MAX_D2S_BYTES } from "./d2s.js";
+import { QUEST_DIFFICULTIES, REWARD_RULES, questAssumptionLabel, skillPointTotal } from "./quest-rewards.js";
 import { commitImport } from "./offline-import.js";
 import {
   MAX_DECODED_BYTES, MAX_LINK_BYTES, decodeShare, encodeShare,
@@ -139,7 +140,7 @@ const item = (slot, eq = d.equipment[slot]) =>
   eq && cat.gear[slot].find((x) => x.id === eq.id && x.base === eq.base);
 const showName = (id) => skill(id)?.name || id;
 const sum = (a) => Object.values(a).reduce((x, y) => x + y, 0);
-const total = () => d.level - 1 + (d.questsDone ? { normal: 4, nightmare: 8, hell: 12 }[d.difficulty] : 0);
+const total = () => skillPointTotal(d);
 const value = (r) => r?.throughput?.expectedDps ?? r?.averageDamagePerHit;
 const status = (message = "", bad = false) => {
   $("status").textContent = message;
@@ -758,7 +759,9 @@ async function refresh(reload = false, pointsOnly = false) {
   // to recalculate. Ranks are left alone, the stale results are withdrawn, and
   // only removing points or Undo brings calculations back.
   const pool = total(), spent = sum(d.ranks);
-  if (spent > pool) {
+  // Unresolved rewards refuse at the server with a specific message, so
+  // the deficit shortcut must not mask it with a pool calculation.
+  if (spent > pool && d.questRewards?.mode !== "unresolved") {
     deficit = `${title(d.difficulty)}${d.questsDone ? "" : " with quest points unclaimed"} provides ${pool} skill points, but ${spent} are spent: ${spent - pool} too many. `
       + "Your ranks are kept exactly as they were and no result is shown until you remove points or press Undo.";
     result = null;
@@ -1017,6 +1020,63 @@ async function itemDetail(slot, eq, { readOnly = false, equipped, context, editC
   function openDetailAgain() { void itemDetail(slot, { ...eq, rolls: {}, fillers: edits.fillers }, { editCopy }); }
   void preview();
 }
+function questStateTable(quests) {
+  if (!Array.isArray(quests)) return "";
+  const rows = quests.map((t) => {
+    const named = t.slots.filter((s) => s.quest).map((s) => `${esc(s.quest)}: ${esc(s.state)}`).join(", ");
+    const incomplete = t.slots.filter((s) => s.state === "incomplete").length;
+    return `<tr><td>${esc(title(t.tier))}</td><td>${incomplete} incomplete · ${t.unknown} unknown</td><td>${named || "—"}</td></tr>`;
+  }).join("");
+  return `<table><thead><tr><th>Difficulty</th><th>Quest states</th><th>Named quests</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+function applyQuestAssumption(draft, assumption) {
+  if (!draft) return;
+  delete draft.questRewards;
+  if (assumption === "legacy-all") draft.questsDone = true;
+  else if (assumption === "unresolved") {
+    draft.questsDone = false;
+    draft.questRewards = { mode: "unresolved" };
+  } else draft.questsDone = false;
+}
+// Quest credit: legacy tier switch, an explicit modeled profile, or
+// unresolved. Explicit rewards are modeled assumptions (labeled as such),
+// never save-proven facts; the save review reports what was decoded.
+function questSettingsHtml() {
+  const mode = d.questRewards?.mode ?? (d.questsDone ? "legacy-on" : "legacy-off");
+  const checked = (v) => mode === v ? "checked" : "";
+  const explicit = mode === "explicit";
+  const tiers = QUEST_DIFFICULTIES.map((tier) => {
+    const chosen = new Set(d.questRewards?.earned?.[tier] ?? []);
+    const boxes = REWARD_RULES
+      .map((r) => `<label><input type="checkbox" class="q-earned" data-tier="${tier}" data-id="${r.id}" ${chosen.has(r.id) ? "checked" : ""}> ${esc(r.label)} (+${r.amount} ${r.effect})</label>`)
+      .join("");
+    return `<fieldset><legend>${title(tier)} (modeled)</legend>${boxes}</fieldset>`;
+  }).join("");
+  return `<fieldset><legend>Quest rewards — ${esc(questAssumptionLabel(d))}</legend>
+    <label><input type="radio" name="qmode" value="legacy-on" ${checked("legacy-on")}> Legacy credit through current difficulty</label>
+    <label><input type="radio" name="qmode" value="legacy-off" ${checked("legacy-off")}> No quest credit</label>
+    <label><input type="radio" name="qmode" value="explicit" ${checked("explicit")}> Explicit earned rewards (modeled assumption)</label>
+    <label><input type="radio" name="qmode" value="unresolved" ${checked("unresolved")}> Leave unresolved — do not score</label>
+    <div class="q-explicit" ${explicit ? "" : "hidden"}>${tiers}<p class="hint">Amounts are the planner's per-tier model, not verified against Reimagined quest data. Nothing is credited without checking it.</p></div>
+  </fieldset>`;
+}
+function applyQuestSettings(next) {
+  const mode = document.querySelector('input[name="qmode"]:checked')?.value ?? "legacy-off";
+  delete next.questRewards;
+  if (mode === "legacy-on") next.questsDone = true;
+  else if (mode === "legacy-off") next.questsDone = false;
+  else if (mode === "unresolved") {
+    next.questsDone = false;
+    next.questRewards = { mode: "unresolved" };
+  } else {
+    next.questsDone = false;
+    const earned = {};
+    for (const el of document.querySelectorAll(".q-earned:checked")) {
+      (earned[el.dataset.tier] ??= []).push(el.dataset.id);
+    }
+    next.questRewards = Object.keys(earned).length ? { mode: "explicit", earned } : { mode: "explicit" };
+  }
+}
 function options() {
   const advanced = ["enemyResist", "constraints", "extraStats", "inventory", "timing"];
   open(
@@ -1027,7 +1087,7 @@ function options() {
     ${d.target || d.monsterId ? '<p>Use Target to change the selected monster.</p>' : ""}
     <label ${d.target || d.monsterId ? "hidden" : ""}>Monster<input id="monster" placeholder="Average enemy" value="${esc(d.monster)}"></label>
     <label>Enemy type<select id="versus">${choices(["", "demon", "undead"], d.target ? d.target.versus : d.versus)}</select></label>
-    <label><input type="checkbox" id="quests" ${d.questsDone ? "checked" : ""}> Quest rewards</label>
+    ${questSettingsHtml()}
     <label><input type="checkbox" id="sunder" ${(d.target ? d.target.sundered : d.sundered) ? "checked" : ""}> Sundered</label>
     </div><p>Minimum sheet values</p><div class="pair">${["life", "fcr", "ias", "fhr", "fireRes", "coldRes", "lightRes", "poisonRes"].map((k) => `<label>${labels[k] || title(k)}<input type="number" id="min-${k}" value="${esc(d.constraints[k])}"></label>`).join("")}</div>
     <details><summary>Advanced inputs · JSON</summary>${advanced
@@ -1041,6 +1101,8 @@ function options() {
       )}<p>Include equipped items in inventory. For IAS timing lock both hands, including empty slots.</p></details>
     <p class="bad" id="problem"></p><button class="gold">Save settings</button></form>`,
   );
+  for (const radio of document.querySelectorAll('input[name="qmode"]'))
+    radio.addEventListener("change", () => { document.querySelector(".q-explicit").hidden = radio.value !== "explicit"; });
   $("form").onsubmit = (e) => {
     e.preventDefault();
     const next = structuredClone(d);
@@ -1071,7 +1133,7 @@ function options() {
       next.target = { ...next.target, versus: next.versus, sundered: next.sundered, enemyResist: next.enemyResist };
       delete next.monster; delete next.versus; delete next.sundered; delete next.enemyResist;
     }
-    next.questsDone = $("quests").checked;
+    applyQuestSettings(next);
     next.roll = $("roll").value;
     next.spareStats = $("spare").value;
     try {
@@ -1345,7 +1407,8 @@ async function showLibrary() {
       (preview.header.level > 99
         ? `<label><input type="checkbox" id="d2s-projection"> Project level ${esc(preview.header.level)} onto the level-99 planner (overspending stays visible)</label>`
         : "") +
-      `<p class="hint">Quest rewards are not decoded from the save, so the quest-budget discrepancy is reported rather than guessed. Per-copy rolls are not translated; roll mode stays avg. Decoding happens in this browser; only the decoded record (including the character name) is sent to this local planner server, never uploaded anywhere. Profile ${esc(preview.profile)} is corroborated by upstream golden parses and byte-exact round-trip, not yet attested in-game. Nothing is written until you confirm.</p>` +
+      `<p class="hint">Quest states are decoded per difficulty (incomplete / unknown — no state is credited without in-game evidence). Per-copy rolls are not translated; roll mode stays avg. Decoding happens in this browser; only the decoded record (including the character name) is sent to this local planner server, never uploaded anywhere. Profile ${esc(preview.profile)} is corroborated by upstream golden parses and byte-exact round-trip, not yet attested in-game. Nothing is written until you confirm.</p>` +
+      questStateTable(preview.quests) +
       `<div class="actions"><button class="gold" id="d2s-plan">Review import</button></div>`;
     $("d2s-plan").onclick = async () => {
       // Read the player's choices before replacing the form's contents:
@@ -1367,6 +1430,12 @@ async function showLibrary() {
           `<p><strong>${esc(r.name)}</strong> · ${esc(r.class)} · level ${esc(r.level)}${r.level99Projection ? " (level-99 projection)" : ""}</p>` +
           (r.overspend ? `<p class="bad">Overspend: ${esc(r.overspend.spent)} points spent against a budget of ${esc(r.overspend.budget)}.</p>` : "") +
           (r.questDiscrepancy ? `<p class="hint">${esc(r.questDiscrepancy)}</p>` : "") +
+          (r.questReview ? `<p>Quest states by difficulty (recorded unspent skill points ${esc(r.questReview.recordedUnspentSkillPoints)} · unallocated attribute points ${esc(r.questReview.recordedUnallocatedAttributes)}): ${r.questReview.tiers.map((t) => `${esc(t.difficulty)}: ${t.incomplete} incomplete, ${t.claimed} claimed, ${t.unclaimed} unclaimed, ${t.unknown} unknown`).join(" · ")}</p>` : "") +
+          `<fieldset><legend>Quest credit assumption</legend>
+            <label><input type="radio" name="d2s-assumption" value="none" checked> No quest credit (default — the save proves nothing)</label>
+            <label><input type="radio" name="d2s-assumption" value="legacy-all"> Full legacy credit through ${esc(plan.draft.difficulty)} (disclosed assumption)</label>
+            <label><input type="radio" name="d2s-assumption" value="unresolved"> Leave unresolved — do not score</label>
+          </fieldset>` +
           `<p>Imported: ${esc(r.imported.join(" · ")) || "nothing"}</p>` +
           (r.omissions.length ? `<p class="bad">Omitted: ${esc(r.omissions.join(" · "))}</p>` : "") +
           (r.defaults.length ? `<p class="hint">Assumptions: ${esc(r.defaults.join(" · "))}</p>` : "") +
@@ -1383,15 +1452,18 @@ async function showLibrary() {
             status("Your current edits could not be saved, so the import was not applied.", true);
             return;
           }
-          // The transfer selection is part of the plan, so re-plan with
-          // it before committing; the operation id covers the selection.
+          // The transfer selection and the quest assumption are part of
+          // the plan, so re-plan with them before committing; the
+          // operation id covers both.
           const stashSelection = [...document.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
-          const finalResponse = stashSelection.length
+          const questAssumption = document.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none";
+          const finalResponse = (stashSelection.length || questAssumption !== "none")
             ? await post("offline-import", {
-                decoded: preview, ...choices, stashSelection,
+                decoded: preview, ...choices, stashSelection, questAssumption,
                 previousPool: loadTransferred(preview.header.name),
               })
             : { plan, transferred };
+          applyQuestAssumption(finalResponse.plan.draft, questAssumption);
           if (mySeq !== d2sReviewSeq) return; // superseded while planning
           const finalPlan = finalResponse.plan;
           const result = await commitImport(lib, finalPlan);

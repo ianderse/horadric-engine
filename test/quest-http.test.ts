@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { test } from "node:test";
+
+const base = {
+  class: "Sorceress", level: 12, difficulty: "normal", skill: "Fire Ball", roll: "avg",
+  spareStats: "vitality", objective: "hit", questsDone: false, constraints: {},
+  equipment: {}, locks: [], ranks: { "Fire Bolt": 11, "Fire Ball": 1 }, keep: {},
+};
+
+test("explicit quest profiles score through real HTTP routes", { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "src/planner.ts"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const [message] = await once(child.stdout, "data");
+  const root = String(message).trim().match(/http:\/\/127\.0\.0\.1:\d+/)![0];
+  const call = async (url: string, body: unknown) => {
+    const res = await fetch(root + url, {
+      method: "POST", headers: { "Content-Type": "application/json", origin: root },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  // No quest credit: 12 spent against 11 available.
+  const noCredit = await call("/inspect", base);
+  assert.match(noCredit.body.error, /12.*11/);
+  // One earned skill point: legal with zero remaining.
+  const explicit = await call("/inspect", { ...base, questRewards: { mode: "explicit", earned: { normal: ["skill-1"] } } });
+  assert.equal(explicit.body.result?.unspentSkillPoints, 0, explicit.body.error);
+  // The same point in two difficulties: budget 13, one left.
+  const twoTiers = await call("/inspect", {
+    ...base, difficulty: "nightmare",
+    questRewards: { mode: "explicit", earned: { normal: ["skill-1"], nightmare: ["skill-1"] } },
+  });
+  assert.equal(twoTiers.body.result?.unspentSkillPoints, 1, twoTiers.body.error);
+  // Duplicate in one difficulty is refused before scoring.
+  const dup = await call("/inspect", { ...base, questRewards: { mode: "explicit", earned: { normal: ["skill-1", "skill-1"] } } });
+  assert.match(dup.body.error, /twice/);
+  // Mixed modes are refused.
+  const mixed = await call("/inspect", { ...base, questsDone: true, questRewards: { mode: "explicit", earned: { normal: ["skill-1"] } } });
+  assert.equal(mixed.status, 400);
+  // Unresolved stays unscored.
+  const unresolved = await call("/inspect", { ...base, questRewards: { mode: "unresolved" } });
+  assert.match(unresolved.body.error, /unresolved/i);
+  assert.equal(unresolved.body.result, undefined);
+  // Unknown reward ids are refused.
+  const unknown = await call("/inspect", { ...base, questRewards: { mode: "explicit", earned: { normal: ["izual"] } } });
+  assert.match(unknown.body.error, /Unknown quest reward/);
+  // Forged totals cannot be expressed: the strict schema rejects the field.
+  const forged = await call("/inspect", { ...base, questRewards: { mode: "explicit", earned: { normal: ["skill-1"] }, total: 99 } });
+  assert.equal(forged.status, 400);
+  // /skill-preview uses the same explicit budget.
+  const preview = await call("/skill-preview", {
+    ...base, previewSkill: "Fire Bolt",
+    questRewards: { mode: "explicit", earned: { normal: ["skill-1"] } },
+  });
+  assert.equal(preview.body.freeBefore, 0, JSON.stringify(preview.body));
+});

@@ -20,7 +20,9 @@ const DRAFT_KEYS = new Set([
   "constraints", "skill", "equipment", "locks", "ranks", "keep",
   "monster", "enemyResist", "sundered", "versus", "extraStats", "timing", "inventory",
   "ownership", "stashRevision", "monsterId", "target", "recovery", "charms", "mercenary",
+  "questRewards",
 ]);
+const QUEST_REWARD_IDS = new Set(["skill-1", "skill-2", "skill-3", "skill-4", "attribute-points", "max-life", "all-resistances"]);
 const INVENTORY_KEYS = new Set(["items", "runes", "bases", "runewords", "copies"]);
 const TIMING_KEYS = new Set(["stat", "hitsPerCycle", "hitChance", "breakpoints", "context", "source"]);
 
@@ -191,6 +193,37 @@ export function validateDraft(input) {
   if (input.recovery !== undefined) out.recovery = validateRecovery(input.recovery);
   if (input.charms !== undefined) out.charms = validateCharms(input.charms);
   if (input.mercenary !== undefined) out.mercenary = validateMercenary(input.mercenary);
+  if (input.questRewards !== undefined) {
+    out.questRewards = validateQuestRewards(input.questRewards);
+    if (out.questRewards && out.questsDone) fail("Quest reward modes conflict: a quest reward profile cannot be combined with questsDone set to true.");
+  }
+  return out;
+}
+
+function validateQuestRewards(v) {
+  if (!isObj(v)) fail("questRewards must be an object.");
+  for (const k of Object.keys(v)) if (!["mode", "earned", "note"].includes(k)) fail(`Unknown questRewards field "${k}".`);
+  const out = { mode: enumOf(v.mode, ["explicit", "unresolved"], "questRewards.mode") };
+  if (v.earned !== undefined) {
+    if (!isObj(v.earned)) fail("questRewards.earned must be an object.");
+    const earned = {};
+    for (const [tier, ids] of Object.entries(v.earned)) {
+      if (!DIFFICULTIES.includes(tier)) fail(`Unknown quest difficulty "${tier}".`);
+      if (!Array.isArray(ids) || ids.length > 7) fail(`questRewards.earned.${tier} must list at most 7 reward ids.`);
+      const seen = new Set();
+      for (const id of ids) {
+        if (typeof id !== "string" || !QUEST_REWARD_IDS.has(id)) fail(`Unknown quest reward "${id}" in ${tier}.`);
+        if (seen.has(id)) fail(`Quest reward "${id}" is claimed twice in ${tier}.`);
+        seen.add(id);
+      }
+      if (ids.length) earned[tier] = [...ids];
+    }
+    if (Object.keys(earned).length) out.earned = earned;
+  }
+  if (v.note !== undefined) {
+    if (typeof v.note !== "string" || v.note.length > 300) fail("questRewards.note must be a string of at most 300 characters.");
+    out.note = v.note;
+  }
   return out;
 }
 

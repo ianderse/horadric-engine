@@ -33,7 +33,8 @@ const MERCENARY_KEYS = ["variant", "level", "difficulty", "gear", "effectsEnable
 // (inventory, ownership, stashRevision) and unknowns are refused by name.
 const DRAFT_KEYS = ["class", "level", "difficulty", "questsDone", "spareStats", "roll", "objective",
   "constraints", "equipment", "locks", "ranks", "keep", "skill", "monsterId", "monster", "target",
-  "enemyResist", "sundered", "versus", "extraStats", "timing", "recovery", "charms", "mercenary"];
+  "enemyResist", "sundered", "versus", "extraStats", "timing", "recovery", "charms", "mercenary",
+  "questRewards"];
 // Timing context and hit assumptions affect DPS. Breakpoint annotations and
 // machine-local identifiers are excluded from the public document.
 const TIMING_KEYS = ["stat", "source", "breakpoints", "hitsPerCycle", "hitChance", "context"];
@@ -206,6 +207,13 @@ export function projectForShare(draft, { label, dataRevision } = {}) {
       gear,
     };
   }
+  if (d.questRewards) {
+    // The disclosed modeled credit travels; the private note never does.
+    out.questRewards = {
+      mode: d.questRewards.mode,
+      ...(d.questRewards.earned ? { earned: structuredClone(d.questRewards.earned) } : {}),
+    };
+  }
   const payload = { format: SHARE_FORMAT, version: SHARE_VERSION, draft: out };
   if (label) payload.label = String(label).slice(0, 150);
   if (dataRevision) payload.dataRevision = String(dataRevision).slice(0, 40);
@@ -245,6 +253,7 @@ export function shareOmissions(draft) {
   const modCodes = placements.reduce(
     (n, p) => n + (Array.isArray(p.snapshot?.mods) ? p.snapshot.mods.filter((m) => isObj(m) && m.code !== undefined).length : 0), 0);
   if (modCodes) out.push(`${modCodes} mod property code${modCodes === 1 ? "" : "s"} dropped from charm snapshots`);
+  if (draft.questRewards?.note !== undefined) out.push("quest reward note is private text and is not shared");
   return out;
 }
 
@@ -343,6 +352,7 @@ function materialize(json) {
   // Refuse private fields at draft level by name, before anything is cloned
   // into a draft: inventory, ownership and stashRevision never travel.
   onlyKeys(raw, DRAFT_KEYS, "draft");
+  if (raw.questRewards !== undefined) onlyKeys(raw.questRewards, ["mode", "earned"], "questRewards");
   if (raw.timing !== undefined) checkShareTiming(raw.timing, "timing");
   if (raw.recovery !== undefined) checkShareRecovery(raw.recovery, "recovery");
   if (legacy) notes.push(`This link was written by an older planner (format version ${json.version}).`);

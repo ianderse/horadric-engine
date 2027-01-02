@@ -154,8 +154,12 @@ test("charm copies keep their table code, rolls and declared properties through 
   let s = charmStash();
   s = updateCopy(s, "small", { mods: [{ stat: "strength", min: 20, max: 20, param: "char" }], rolls: { "0:str": 20 } });
   assert.deepEqual(s.copies.map((c) => [c.id, c.kind, c.code]), [["anni", "charm", "cm1"], ["small", "charm", "cm3"]]);
-  const back = importStash(JSON.stringify(serializeStash(s)));
-  assert.deepEqual(back, s);
+  // Export stamps the backup time. Force a distinct source time even on a fast run.
+  s = { ...s, updatedAt: 1 };
+  const backup = serializeStash(s);
+  assert.ok(backup.updatedAt > s.updatedAt);
+  const back = importStash(JSON.stringify(backup));
+  assert.deepEqual(back, { ...s, updatedAt: backup.updatedAt });
   assert.throws(() => addCopy(s, { kind: "charm", name: "Small Charm" }), /code/);
   assert.throws(() => updateCopy(s, "small", { mods: Array.from({ length: 13 }, (_, i) => ({ stat: "s" + i, min: 0, max: 0 })) }), /12/);
   assert.throws(() => updateCopy(s, "small", { mods: [{ stat: "strength", min: 1 }] }), /numeric/);

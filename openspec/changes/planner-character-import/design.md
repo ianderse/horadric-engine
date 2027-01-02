@@ -2,7 +2,7 @@
 
 ## Context
 
-Horadric Engine imports JSON drafts and public character URLs. It has no verified binary save reader. Keep the public URL importer and its network path separate from local file selection. Revision f47a440 supplies local table identities, not proof of a save layout. Potential references include the [Reimagined browser editor](https://github.com/GildyBoye/D2R-Reimagined-Save-Editor) and [d2rr-toolkit](https://github.com/tormod23/d2rr-toolkit). Neither is a selected dependency.
+Horadric Engine imports JSON drafts and public character URLs. The offline v105 reader matches upstream fixtures for profile f47a440. Independent in-game verification is still pending. Keep the public URL importer and its network path separate from local file selection. Revision f47a440 supplies local table identities, not proof of a save layout. Potential references include the [Reimagined browser editor](https://github.com/GildyBoye/D2R-Reimagined-Save-Editor) and [d2rr-toolkit](https://github.com/tormod23/d2rr-toolkit). Neither is a selected dependency.
 
 ## Goals / Non-Goals
 

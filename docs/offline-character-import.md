@@ -51,8 +51,7 @@ marks it binary-verified or the editor corroborates it.
   (null-terminated UTF-8). Class ids 0-7 (7 = Warlock).
 - Sections: `gf` stats at byte 833 (LSB-first bitstream, 9-bit ids,
   widths from ItemStatCost.txt `CSvBits`, terminated by 9-bit `0x1FF`),
-  then `if` + 30 skill bytes, then `JM` + uint16 item count (root items
-  only; socket children follow their parent and are not counted).
+  then `if` + 30 skill bytes, then `JM` + a uint16 count. See JM count semantics below.
 - Items are Huffman-encoded (D2R+), 53 flag bits, code at bit 53;
   `location_id` 3 bits (0 stored, 1 equipped, 2 belt, 6 socketed).
   Reimagined extends mercenary paperdolls to all 10 hero slots.
@@ -72,12 +71,13 @@ are the `CSvBits` values of every `Saved=1` row in
 includes the Reimagined-only saved stat 438 (`lab_boss_kill`) that a
 classic-only width list would refuse. A `.d2i` is identified by its
 section version (2) and refused by name, never as a save with a bad
-version. It never decodes character data and never resynchronizes after
-an error. The picker (`web/app.js`, worker `web/d2s-worker.js`) checks
+version. The worker decodes supported characters via `web/d2s-items.js`.
+The item reader can probe padding and scan for a terminator when
+a property width is unknown. These checks do not prove every boundary. The picker (`web/app.js`, worker `web/d2s-worker.js`) checks
 `file.size` before reading, terminates superseded workers, drops stale
 verdicts and bounds inspection time.
 
-## What is implemented without a verified profile
+## Mapping and transfer behavior
 
 - Pure mapping from a normalized character record to a planner draft
   (`src/offline-import.ts`): class, level, hard ranks (never clamped or
@@ -94,10 +94,14 @@ verdicts and bounds inspection time.
   reported and the planner uses its no-quest budget.
 - The commit helper in `web/offline-import.js` writes the build, active
   pointer, selected stash copies and local receipt in one transaction.
-  Receipts stay in local metadata. Transfer keys include the source cell
-  and item details. Without a persistent item identifier, moving an item
-  between cells can still make it look new in a later save. The review
-  screen must flag ambiguous transfers before enabling real imports.
+  Receipts stay in local metadata. Stash IDs use the container, cell
+  and item contents, so reordering the records preserves each ID.
+  After a successful import, the browser appends transferred copies to
+  local history keyed by character name. An empty selection preserves
+  earlier transfers. The matcher compares this history with the new
+  pool to recognize moved items. Clearing browser storage, reusing a
+  name or moving indistinguishable items can make identity uncertain.
+  History is separate from the atomic receipt and can be lost.
 
 ## JM count semantics
 

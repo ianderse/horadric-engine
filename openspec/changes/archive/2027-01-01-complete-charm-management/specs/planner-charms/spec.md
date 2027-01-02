@@ -44,7 +44,7 @@ Players SHALL reserve and release cells, move or remove a whole charm from any o
 
 #### Scenario: No proven improvement
 - **WHEN** no active bonus is supported or every candidate fails a minimum
-- **THEN** the current layout remains intact and the planner explains why Apply is unavailable
+- **THEN** the current layout remains intact and the planner explains why no improvement is available. The player can still apply a valid manual arrangement
 
 #### Scenario: Interrupted proposal
 - **WHEN** the player cancels, edits the board or changes stock during a search

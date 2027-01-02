@@ -44,7 +44,7 @@ improvement. The score callback now treats an infeasible evaluation exactly like
 thrown one (`-Infinity`, counted under `unscorable`), so breaking a constraint can
 never outscore obeying it.
 Residual, stated plainly: that branch is unreachable from a test today, for the
-same reason 3.2 is open — with revision f47a440 the live search returns the board
+same reason live improvement remains unverified under 3.2 — with revision f47a440 the live search returns the board
 unchanged because the activation region is not verified. The rule is reviewed, not
 observed; the `constraints` → `feasible` path it reads is the one the constraint
 tests cover.

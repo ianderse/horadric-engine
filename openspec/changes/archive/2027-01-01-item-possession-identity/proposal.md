@@ -35,5 +35,6 @@ None.
 ## Impact
 
 `src/possession.ts` (new) and `possessionKey` in
-`src/offline-import.ts`. Existing import tests stay green
-unmodified; new tests live in `test/possession.test.ts`.
+`src/offline-import.ts`. The local planner passes transfer history to the matcher.
+Unit tests cover matching and stash IDs. Browser tests cover repeat
+imports and the addition of identical copies.

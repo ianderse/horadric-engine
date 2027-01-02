@@ -6,7 +6,7 @@
   namespace (panel, location, equipped slot, grid position, parent
   for socketed children), keeping the content binding. Evidence:
   `test/possession.test.ts` proves inventory (3,1) and stash (3,1)
-  differ; `test/offline-import.test.ts` stays green unmodified.
+  differ; `test/offline-import.test.ts` covers distinct cells and reordered copies.
 
 ## 2. Matcher
 
@@ -22,10 +22,8 @@
 - [x] 3.1 Run `npm run build`, `npm run typecheck`, `npm test`,
   `npm run test:browser` and strict OpenSpec validation. Record
   results and any unresolved coverage gaps.
-  Evidence: build clean, typecheck clean, `npm test` 261 passed,
-  `npm run test:browser` 43 passed, `openspec validate --all
-  --strict` 21 passed, `git diff --check` clean. The matcher is
-  wired into `planImport` (fingerprint-based stash ids, `previousPool`
-  exclusion); the review screen renders stash candidates. Remaining
-  gap: the matcher has no real-save pair oracle yet (TC78
-  pre/post-archive pair is the candidate).
+  See the 2027-01-01 integration results in `OVERNIGHT_PROGRESS.md`.
+  Stash IDs use the container, cell and content. The browser remembers
+  each transferred copy and passes the history to `planImport` for
+  matching across moves. An independently labeled real-save pair
+  remains a gap in the evidence.

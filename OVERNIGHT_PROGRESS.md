@@ -710,3 +710,22 @@ a timing race in the FCR test. It now waits for the imported sheet to settle.
 Tests used synthetic normalized records. Binary decoding and charm activation
 remain disabled pending evidence. Cell and content matching cannot reliably
 identify moved possessions across saves.
+
+## 2027-01-01 integration results
+
+This checkpoint supersedes earlier progress counts for the charm and offline import work.
+On table revision `f47a440`, build and typecheck passed, all 265 unit tests
+and 49 browser tests passed, and strict OpenSpec validation passed before
+archiving. The browser suite exercised desktop and phone widths, real
+fixture imports, superseded requests, no-selection imports and three
+identical copies. The backup regression now checks the export timestamp
+separately from the source timestamp.
+
+Charm management and possession matching are complete within their
+documented limits. Live charm activation is still unverified. Matching
+uses container and cell for transfer IDs and accumulated per-copy history
+for moves. A labeled pair of saves would improve evidence for ambiguous moves.
+
+Offline character import remains active. Version 105 matches upstream
+fixtures. Independent in-game confirmation, quest credit, exact roll
+translation and Warlock skill offsets remain open.

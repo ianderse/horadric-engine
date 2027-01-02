@@ -4,6 +4,7 @@ import { REWARD_RULES as engineRules, resolveRewards, skillPointBudget } from ".
 import { REWARD_RULES as webRules, skillPointTotal, questAssumptionLabel } from "../web/quest-rewards.js";
 import { validateDraft, serializeDocument, parseDocument } from "../web/builddoc.js";
 import { projectForShare, encodeShare, decodeShare, shareOmissions } from "../web/share.js";
+import { buildComparison } from "../web/compare.js";
 
 const base = {
   class: "Sorceress", level: 12, difficulty: "normal", questsDone: false,
@@ -73,4 +74,21 @@ test("equal credit is one comparison assumption whatever the written order", asy
     withCredit({ normal: ["skill-1"] }),
     withCredit({ normal: ["skill-1", "skill-2"] }),
   ), false, "different credit is still a different assumption");
+});
+
+test("a comparison never publishes a budget for an unresolved draft", () => {
+  const ranks = { "Fire Bolt": 11, "Fire Ball": 1 };
+  const unresolved = validateDraft({ ...base, ranks, questRewards: { mode: "unresolved" } });
+  const noCredit = validateDraft({ ...base, ranks });
+  const side = (draft: Record<string, unknown>) => ({ draft, error: "Quest rewards are unresolved: choose an assumption before scoring." });
+  const { rows } = buildComparison(
+    side(unresolved as unknown as Record<string, unknown>),
+    side(noCredit as unknown as Record<string, unknown>),
+  );
+  const find = (label: string) => rows.find((r) => r.section === "Points" && r.label === label)!;
+  assert.equal(find("Total available").a, null, "an unresolved side asserts no total");
+  assert.equal(find("Total available").b, null);
+  assert.equal(find("Total available").comparable, false);
+  assert.equal(find("Free").a, null);
+  assert.equal(find("Spent").a, 12, "hard ranks spent remain a fact");
 });

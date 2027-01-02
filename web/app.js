@@ -1907,11 +1907,12 @@ function versusHtml(theirs, mine, theirsAnswer, mineAnswer) {
     ${row("Fire / cold / lightning / poison", resistances(theirsAnswer), resistances(mineAnswer))}
     ${row("Requirements", legal(theirsAnswer), legal(mineAnswer))}
     ${row("Charms placed", String(theirs.charms?.placements.length ?? 0), String(mine.charms?.placements.length ?? 0))}
+    ${row("Quest rewards", esc(questAssumptionLabel(theirs)), esc(questAssumptionLabel(mine)))}
     ${row("Hireling", theirs.mercenary ? `${esc(theirs.mercenary.variant)} · level ${theirs.mercenary.level}` : "none",
       mine.mercenary ? `${esc(mine.mercenary.variant)} · level ${mine.mercenary.level}` : "none")}
   </table>
   ${delta === null
-    ? `<p class="hint">No damage delta: the two builds do not measure the same thing — primary skill, objective, difficulty, level, roll or the encounter (monster, overrides, sundering) differ — so their damage figures are not comparable.</p>`
+    ? `<p class="hint">No damage delta: the two builds do not measure the same thing — primary skill, objective, difficulty, level, roll, quest rewards or the encounter (monster, overrides, sundering) differ — so their damage figures are not comparable.</p>`
     : `<p>${delta >= 0 ? "+" : "−"}${Math.abs(Math.round(delta * 10) / 10)} damage per hit for the received build under these assumptions.</p>`}`;
 }
 

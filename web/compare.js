@@ -147,10 +147,18 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
   }
   // Points
   const spent = (d) => Object.values(d.ranks ?? {}).reduce((x, y) => x + y, 0);
-  const total = (d) => skillPointTotal(d);
+  const unresolved = (d) => d.questRewards?.mode === "unresolved";
+  const total = (d) => unresolved(d) ? null : skillPointTotal(d);
   rows.push(row("Points", "Spent", spent(a.draft), spent(b.draft)));
-  rows.push(row("Points", "Total available", total(a.draft), total(b.draft)));
-  rows.push(row("Points", "Free", total(a.draft) - spent(a.draft), total(b.draft) - spent(b.draft)));
+  if (unresolved(a.draft) || unresolved(b.draft)) {
+    // An unresolved draft asserts no budget: publishing level - 1 here would
+    // be the zero-credit default the rest of the planner refuses to make.
+    rows.push(suppressed("Points", "Total available", null, null, "Quest rewards unresolved"));
+    rows.push(suppressed("Points", "Free", null, null, "Quest rewards unresolved"));
+  } else {
+    rows.push(row("Points", "Total available", total(a.draft), total(b.draft)));
+    rows.push(row("Points", "Free", total(a.draft) - spent(a.draft), total(b.draft) - spent(b.draft)));
+  }
   // Sheet
   const sheetKeys = new Set([...Object.keys(a.result?.sheet ?? {}), ...Object.keys(b.result?.sheet ?? {})]);
   for (const k of [...sheetKeys].sort())
@@ -180,7 +188,7 @@ export function buildComparison(a, b, { gearLabels = {}, diffOnly = false } = {}
       ? "One side could not be evaluated"
       : !a.result.feasible || !b.result.feasible
         ? "One side does not meet its requirements"
-        : "Assumptions differ: class, primary, objective or target";
+        : "Assumptions differ: class, primary, objective, target or quest rewards";
     rows.push(suppressed("Damage", "Average damage per hit", dmgA, dmgB, reason));
     rows.push(suppressed("Damage", "Expected DPS", unroundedDps(a), unroundedDps(b), reason));
   }

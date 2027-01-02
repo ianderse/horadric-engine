@@ -295,7 +295,12 @@ export function mapNormalizedCharacter(
   }
   let creditSwitch = questsDone;
   let creditProfile: { mode: "explicit"; earned: QuestRewardEarning } | { mode: "unresolved" } | undefined = questRewards;
-  if (assumption.legacy === true) {
+  // "none" is a choice, not an absence: it credits nothing even when the
+  // record attests rewards it would otherwise carry into the draft.
+  if (assumption.none === true) {
+    creditSwitch = false;
+    creditProfile = undefined;
+  } else if (assumption.legacy === true) {
     creditSwitch = true;
     creditProfile = undefined;
   } else if (assumption.unresolved === true) {
@@ -317,6 +322,8 @@ export function mapNormalizedCharacter(
     report.questDiscrepancy = `Full legacy credit through ${record.difficulty} (${earnedPoints} quest skill points) is the disclosed assumption you chose, not a fact of the save.`;
   } else if (assumption.token.startsWith("explicit:")) {
     report.questDiscrepancy = `The reward profile you chose (${describeRewards(assumption.earned!)}) credits ${earnedPoints} quest skill point(s); amounts come from the planner's reward model, not from the save.`;
+  } else if (assumption.none === true && anyEarned) {
+    report.questDiscrepancy = `The save attests ${resolveRewards(earning as QuestRewardEarning).skillPoints} quest skill point(s), but you chose no quest credit; the draft credits none of them.`;
   } else if (!creditSwitch && !anyEarned) {
     report.questDiscrepancy = `No quest reward is attested in this save, so the planner uses the no-quest budget. The save records ${record.unspentSkillPoints} unspent skill points and ${record.unallocatedAttributes} unallocated attribute points; those recorded balances are facts, but the save does not prove which rewards were claimed.`;
   } else if (!creditSwitch) {
@@ -414,10 +421,13 @@ export function mapNormalizedCharacter(
  *  a silently zeroed profile would import a build the player did not ask
  *  for and label the receipt as if they had. */
 function readQuestAssumption(raw: string | undefined): {
-  token: string; legacy?: true; unresolved?: true; earned?: QuestRewardEarning; error?: string;
+  token: string; legacy?: true; unresolved?: true; none?: true; earned?: QuestRewardEarning; error?: string;
 } {
-  const text = (raw ?? "none").trim();
-  if (text === "" || text === "none") return { token: "" };
+  // An absent assumption keeps the mapper's own defaults; a literal "none"
+  // is the player's choice to credit nothing.
+  if (raw === undefined) return { token: "" };
+  const text = raw.trim();
+  if (text === "" || text === "none") return { token: "", none: true };
   if (text === "legacy-all") return { token: text, legacy: true };
   if (text === "unresolved") return { token: text, unresolved: true };
   let parsed: unknown;

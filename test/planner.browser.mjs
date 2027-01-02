@@ -1533,6 +1533,29 @@ test("a received build differing only in its enemy override gets no damage delta
   assert.match(await box.innerText(), /under these assumptions/);
 });
 
+test("a received build differing only in quest credit gets no damage delta and names the reason", async t => {
+  const { encodeShare, projectForShare } = await import("../web/share.js");
+  const p = await session(t);
+  await install(p, { level: 55, difficulty: "nightmare", ranks: { "Fire Ball": 10, "Fire Bolt": 1 } });
+  const shared = {
+    class: "Sorceress", level: 55, difficulty: "nightmare", questsDone: true, spareStats: "vitality",
+    roll: "avg", objective: "hit", constraints: {}, skill: "Fire Ball", ranks: { "Fire Ball": 10, "Fire Bolt": 1 }, keep: {}, locks: [],
+  };
+  const link = encodeShare(projectForShare({ ...shared, questsDone: false }, { label: "No quest credit", dataRevision: "f47a440" }));
+  await p.goto(url + "#share=" + link);
+  await p.locator("#rcv-out").filter({ hasText: "average damage per hit, computed here" }).waitFor({ timeout: 20000 })
+    .catch(async () => { throw Error("the received draft was never scored here: " + await p.textContent("#content")); });
+  await p.click("#rcv-compare");
+  const box = p.locator("#rcv-cmp");
+  await box.filter({ hasText: "No damage delta" }).waitFor({ timeout: 20000 });
+  const text = await box.innerText();
+  assert.doesNotMatch(text, /damage per hit for the received build/, text);
+  assert.match(text, /Quest rewards/, "the table names both quest-credit assumptions");
+  assert.match(text, /No quest rewards \(legacy\)/, text);
+  assert.match(text, /Quest rewards through nightmare \(legacy\)/, text);
+  assert.match(text, /quest rewards or the encounter/, "the no-delta reason names quest credit");
+});
+
 // The board a search displays and the board Apply commits have to be the same
 // thing. Live charm optimisation stays gated by the unverified activation region,
 // so the search answer is intercepted to prove the pairing: the improved layout
@@ -2241,6 +2264,13 @@ test("an explicit quest reward makes twelve hard points legal at level 12, unres
   // publishing the eleven-point total it computed a moment ago.
   await p.locator("#spent").filter({ hasText: "budget not chosen" }).waitFor();
   await p.locator("#spent.bad").waitFor({ state: "detached" });
+  // The kept draft stays unscored across a reload with the same explanation.
+  await p.locator("#savestate").filter({ hasText: "Saved" }).waitFor();
+  await p.reload();
+  await p.locator("#spent").filter({ hasText: "budget not chosen" }).waitFor({ timeout: LOAD_BUDGET });
+  await p.locator("#status").filter({ hasText: /unresolved/i }).waitFor({ timeout: LOAD_BUDGET });
+  await p.locator("#budget").filter({ hasText: "quest rewards unresolved" }).waitFor();
+  await p.locator("#damage").filter({ hasText: "— per hit" }).waitFor();
 });
 
 test("quest settings model explicit rewards per difficulty and preserve them on save and reload", async t => {

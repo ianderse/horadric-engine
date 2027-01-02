@@ -770,7 +770,13 @@ if (!isMainThread) {
           // characters, so the text is length-checked and refused rather
           // than truncated: a cut profile would silently mean less credit
           // than the player chose. Its contents are validated by the mapper.
-          const questAssumption = typeof data?.questAssumption === "string" && data.questAssumption ? data.questAssumption : undefined;
+          // A structured profile is refused too: treating it as absent would
+          // import a no-credit build under the assumption the client chose.
+          const rawAssumption = data?.questAssumption;
+          if (rawAssumption !== undefined && typeof rawAssumption !== "string") {
+            return send({ error: "questAssumption must be text: \"none\", \"legacy-all\", \"unresolved\" or a JSON reward profile." }, 400);
+          }
+          const questAssumption = typeof rawAssumption === "string" && rawAssumption ? rawAssumption : undefined;
           if (questAssumption !== undefined && questAssumption.length > 4000) {
             return send({ error: "The chosen quest reward profile is too long to be a reward profile." }, 400);
           }

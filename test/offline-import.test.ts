@@ -184,6 +184,20 @@ test("partial quest rewards map to an explicit profile with the discrepancy name
   assert.equal(full.report.questDiscrepancy, null);
 });
 
+test("the no-quest choice credits nothing even when the record attests rewards", () => {
+  const partial = character({ questStates: { normal: claimedTier(["skill-1", "skill-2"]), nightmare: [], hell: [] } });
+  // Without a choice, the mapper carries attested credit into the draft.
+  const untouched = mapNormalizedCharacter(items, partial);
+  assert.deepEqual((untouched.draft as Record<string, unknown>).questRewards, { mode: "explicit", earned: { normal: ["skill-1", "skill-2"] } });
+  assert.equal(untouched.report.budgets!.skill!.projectedTotal, 31, "level 30: 29 + 2 attested skill points");
+  // The player's explicit "none" choice overrides it: budget is level - 1 only.
+  const none = mapNormalizedCharacter(items, partial, { questAssumption: "none" });
+  assert.equal((none.draft as Record<string, unknown>).questRewards, undefined);
+  assert.equal((none.draft as Record<string, unknown>).questsDone, false);
+  assert.match(none.report.questDiscrepancy!, /chose no quest credit/);
+  assert.equal(none.report.budgets!.skill!.projectedTotal, 29);
+});
+
 test("unattested states never credit, even when they look like rewards", () => {
   const noisy = character({
     questStates: {

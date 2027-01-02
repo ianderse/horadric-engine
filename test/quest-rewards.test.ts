@@ -161,3 +161,34 @@ test("a search rejects a profile that conflicts with the legacy switch", () => {
     /conflict|cannot be combined/,
   );
 });
+
+test("modeled rewards change their own evaluated effects and nothing else", () => {
+  const base = { ...sor, questsDone: false } as const;
+  const none = svc.evaluate(base);
+  const life = svc.evaluate({ ...base, questRewards: { earned: { normal: ["max-life"] } } });
+  const resist = svc.evaluate({ ...base, questRewards: { earned: { normal: ["all-resistances"] } } });
+  const attributes = svc.evaluate({ ...base, questRewards: { earned: { normal: ["attribute-points"] } } });
+  // +20 life is the modeled normal-tier max-life amount; no other pool moves.
+  assert.equal(life.sheet.life - none.sheet.life, 20);
+  assert.equal(life.sheet.fireRes, none.sheet.fireRes);
+  assert.equal(life.unspentSkillPoints, none.unspentSkillPoints);
+  assert.equal(life.attributePoints.spare, none.attributePoints.spare);
+  // +10 resistance in each element, nothing else.
+  for (const k of ["fireRes", "coldRes", "lightRes"] as const) assert.equal(resist.sheet[k] - none.sheet[k], 10);
+  assert.equal(resist.sheet.life, none.sheet.life);
+  assert.equal(resist.unspentSkillPoints, none.unspentSkillPoints);
+  // +5 spare attribute points; no skill or resistance change. (Spare points
+  // are allocated to vitality, so the sheet's life does move with the pool.)
+  assert.equal(attributes.attributePoints.spare - none.attributePoints.spare, 5);
+  assert.equal(attributes.sheet.fireRes, none.sheet.fireRes);
+  assert.equal(attributes.unspentSkillPoints, none.unspentSkillPoints);
+  // Explicit full normal tiers equal the legacy normal evaluation, field for field.
+  const legacy = svc.evaluate({ ...sor, questsDone: true });
+  const full = svc.evaluate({ ...base, questRewards: { earned: { normal: [...FULL_TIER_IDS] } } });
+  assert.equal(full.sheet.life, legacy.sheet.life);
+  assert.equal(full.sheet.fireRes, legacy.sheet.fireRes);
+  assert.equal(full.sheet.coldRes, legacy.sheet.coldRes);
+  assert.equal(full.sheet.lightRes, legacy.sheet.lightRes);
+  assert.equal(full.unspentSkillPoints, legacy.unspentSkillPoints);
+  assert.equal(full.attributePoints.spare, legacy.attributePoints.spare);
+});

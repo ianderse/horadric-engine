@@ -85,6 +85,13 @@ test("search surfaces refuse an unresolved draft instead of choosing zero credit
   const inspect = await call("/inspect", unresolved);
   assert.match(String(inspect.body.error), /unresolved/i);
   assert.equal(inspect.body.reservation, undefined, "no budget number may accompany an unscored draft");
+  // The optimizer and the resistance trace refuse with the same explanation.
+  const optimize = await call("/optimize", unresolved);
+  assert.match(String(optimize.body.error), /unresolved/i, "the optimizer must refuse, not choose zero credit");
+  assert.equal(optimize.body.result, undefined);
+  const trace = await call("/resistance-trace", unresolved);
+  assert.equal(trace.status, 400, "the resistance trace must refuse");
+  assert.match(String(trace.body.error), /unresolved/i);
   // The same drafts without the unresolved marker do score, so the refusal
   // is about the assumption and not about the request shape.
   const scored = await call("/upgrades", { draft: plain });
@@ -134,6 +141,13 @@ test("a full three-difficulty reward profile reaches the import intact", { timeo
   const unknownTier = await post({ questAssumption: JSON.stringify({ eternal: ["skill-1"] }) });
   assert.equal(unknownTier.plan.draft, null);
   assert.match(unknownTier.plan.report.unresolved, /eternal/);
+  // A structured profile is refused, not read as an absent (no-credit) choice.
+  const structured = await fetch(root + "/offline-import", {
+    method: "POST", headers: { "content-type": "application/json", origin: root },
+    body: JSON.stringify({ decoded, questAssumption: { normal: ["skill-1"] } }),
+  });
+  assert.equal(structured.status, 400, "a non-text profile must not import a build");
+  assert.match((await structured.json()).error, /questAssumption must be text/);
 });
 
 test("a Warlock save reports its skill pool as unreconcilable", { timeout: 30000 }, async (t) => {

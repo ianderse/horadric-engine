@@ -1314,10 +1314,7 @@ async function showLibrary() {
     // A new selection supersedes any inspection still running, including
     // ones whose verdict has not landed yet: cancel first, so an early
     // refusal below can never be overwritten by a stale worker answer.
-    // Advance the review sequence too, so a pending plan request from a
-    // previous review cannot render its confirmation over this refusal.
     cancelD2s();
-    d2sReviewSeq++;
     const seq = d2sSeq;
     const report = $("d2s-report");
     report.classList.remove("bad");
@@ -1391,9 +1388,11 @@ async function showLibrary() {
       localStorage.setItem(transferredKey(name), JSON.stringify([...(loadTransferred(name) ?? []), ...transferred]));
     } catch { /* storage is best-effort */ }
   };
-  let d2sReviewSeq = 0;
   const showD2sReview = (preview) => {
-    const mySeq = ++d2sReviewSeq;
+    // The worker, review and confirmation share one lifetime. Dialog.close()
+    // clears open synchronously, before its queued close event runs cancelD2s.
+    const mySeq = d2sSeq;
+    const isCurrent = () => mySeq === d2sSeq && $("modal").open && report.isConnected;
     const report = $("d2s-report");
     report.classList.remove("bad");
     const s = preview.stats ?? {};
@@ -1431,7 +1430,6 @@ async function showLibrary() {
         });
         return { plan, transferred };
       };
-      let current = null;
       let planSeq = 0;
       const checkedStash = () => [...report.querySelectorAll(".d2s-stash:checked")].map((el) => ({ key: el.dataset.key }));
       // The explicit-profile value is built from the fixed vocabulary in a
@@ -1459,6 +1457,7 @@ async function showLibrary() {
         } else {
           // The previous numbers stay on screen with a note instead of
           // vanishing, so a slow answer never looks like a refusal.
+          $("d2s-confirm").disabled = true;
           pending.checked = true;
           const box = report.querySelector(".d2s-explicit");
           if (box) box.hidden = radioValue !== "explicit";
@@ -1466,9 +1465,8 @@ async function showLibrary() {
           if (state) state.textContent = "Replanning with this assumption…";
         }
         try {
-          const { plan, transferred } = await planChoices(questAssumption, stashSelection);
-          if (seq !== planSeq || mySeq !== d2sReviewSeq) return; // a newer answer won
-          current = { plan, transferred, questAssumption };
+          const { plan } = await planChoices(questAssumption, stashSelection);
+          if (seq !== planSeq || !isCurrent()) return; // a newer answer won
           const r = plan.report;
           // radioValue, not the raw assumption text: an explicit profile's
           // submitted value is the profile itself, and the row it belongs to
@@ -1526,12 +1524,7 @@ async function showLibrary() {
                 `<div class="actions"><button id="d2s-cancel">Cancel</button><button class="gold" id="d2s-confirm">Create build</button></div>`);
           if (r.unresolved) return;
           $("d2s-cancel").onclick = () => {
-            // Cancel retires this review: both request tokens move, so an
-            // answer still in flight — a re-plan, or a Create build whose
-            // response arrives after this click — can neither render nor
-            // reach the commit that would write the build and its transfer.
-            planSeq += 1;
-            d2sReviewSeq += 1;
+            cancelD2s();
             report.textContent = "Import cancelled.";
           };
           const replan = () => void renderPlan(assumptionValue(
@@ -1545,46 +1538,52 @@ async function showLibrary() {
               replan();
             };
           $("d2s-confirm").onclick = async () => {
-            if (!(await flushSave())) {
-              status("Your current edits could not be saved, so the import was not applied.", true);
-              return;
-            }
-            // The transfer selection and the quest assumption are part of the
-            // plan, so the displayed plan is re-planned with the final choice
-            // before committing; the operation id covers both.
+            // Freeze the confirmed choices, leaving cancellation available until
+            // the atomic write begins. Even an empty selection needs a fresh
+            // plan because an earlier preview may have included transfers.
             const stashSelection = checkedStash();
-            const questAssumption = assumptionValue(report.querySelector('input[name="d2s-assumption"]:checked')?.value ?? "none");
-            const finalResponse = (stashSelection.length || questAssumption !== current.questAssumption)
-              ? await planChoices(questAssumption, stashSelection)
-              : current;
-            if (mySeq !== d2sReviewSeq) return; // superseded while planning
-            const finalPlan = finalResponse.plan;
-            const result = await commitImport(lib, finalPlan);
-            if (result.status === "created" && finalResponse.transferred) {
-              saveTransferred(preview.header.name, finalResponse.transferred);
+            const controls = report.querySelectorAll("input, #d2s-confirm");
+            for (const control of controls) control.disabled = true;
+            const cancel = $("d2s-cancel");
+            try {
+              if (!(await flushSave())) {
+                status("Your current edits could not be saved, so the import was not applied.", true);
+                return;
+              }
+              if (!isCurrent()) return;
+              const finalResponse = await planChoices(questAssumption, stashSelection);
+              if (!isCurrent()) return;
+              cancel.disabled = true;
+              const result = await commitImport(lib, finalResponse.plan);
+              if (result.status === "created" && finalResponse.transferred) {
+                saveTransferred(preview.header.name, finalResponse.transferred);
+              }
+              if (!isCurrent()) {
+                // The write had already started when the review was cancelled
+                // or superseded: the transaction is atomic, so say the build
+                // exists instead of closing as if nothing happened.
+                const saved = result.status === "created"
+                  ? displayName(result.record)
+                  : displayName(records.find((x) => x.id === result.recordId) ?? { name: "an existing build" });
+                status(`The commit had already been written as “${esc(saved)}” when this review was cancelled — remove it from the list to discard it.`, true);
+                return;
+              }
+              if (result.status === "duplicate") {
+                status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
+                return;
+              }
+              await switchTo(result.record);
+              $("modal").close();
+              status(`Imported “${displayName(result.record)}”.`);
+            } catch (err) {
+              if (isCurrent()) status(err.message, true);
+            } finally {
+              cancel.disabled = false;
+              for (const control of controls) control.disabled = false;
             }
-            if (mySeq !== d2sReviewSeq) {
-              // The write had already started when the review was cancelled
-              // or superseded: the transaction is atomic, so say the build
-              // exists instead of closing as if nothing happened.
-              const saved = result.status === "created"
-                ? displayName(result.record)
-                : displayName(records.find((x) => x.id === result.recordId) ?? { name: "an existing build" });
-              status(`The commit had already been written as “${esc(saved)}” when this review was cancelled — remove it from the list to discard it.`, true);
-              return;
-            }
-            if (result.status === "duplicate") {
-              status(`That save was already imported as “${esc(displayName(records.find((r) => r.id === result.recordId) ?? { name: "an existing build" }))}”.`);
-              return;
-            }
-            await switchTo(result.record);
-            $("modal").close();
-            status(`Imported “${displayName(result.record)}”.`);
           };
-          // An answer that lost the race — including an error — may not
-          // overwrite a newer character selection or its own preview.
-          } catch (err) {
-          if (seq !== planSeq || mySeq !== d2sReviewSeq) return;
+        } catch (err) {
+          if (seq !== planSeq || !isCurrent()) return;
           report.textContent = err.message;
           report.classList.add("bad");
         }

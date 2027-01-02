@@ -2519,3 +2519,73 @@ test("a transfer ticked while the review is replanning stays ticked", async t =>
   assert.equal(stored.stash.length, 1, "the ticked transfer is committed with the build");
   assert.deepEqual(plans.at(-1), { assumption: "legacy-all", stash: 1 }, "the committed plan carried both");
 });
+
+async function openTransferReview(t) {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const name = "TC56-VikingBarbie.d2s";
+  const fixture = new URL("../test/fixtures/d2s/real/" + name, import.meta.url);
+  if (!existsSync(fixture)) { t.skip("run npm run fetch-fixtures"); return; }
+  const p = await session(t);
+  await p.click("#builds");
+  await p.setInputFiles("#d2s-file", { name, mimeType: "application/octet-stream", buffer: readFileSync(fixture) });
+  await p.check("#d2s-projection");
+  await p.click("#d2s-plan");
+  const copy = p.locator(".d2s-stash").nth(2);
+  await copy.check();
+  return { p, copy };
+}
+
+async function importState(p) {
+  return p.evaluate(async () => {
+    const { Library, indexedDBBackend } = await import("/library.js");
+    const lib = new Library(indexedDBBackend());
+    return {
+      builds: (await lib.list()).map(r => r.id).sort(),
+      active: (await lib.loadActive())?.id,
+      copies: (await lib.loadStash())?.copies.map(c => c.id) ?? [],
+      history: JSON.parse(localStorage.getItem("d2s-transferred:VikingBarbie") ?? "[]"),
+    };
+  });
+}
+
+test("clearing the last transfer after quest replanning creates only the build", async t => {
+  const review = await openTransferReview(t);
+  if (!review) return;
+  const { p, copy } = review;
+  const before = await importState(p);
+  await p.check('input[name="d2s-assumption"][value="legacy-all"]');
+  await p.locator("#d2s-report").filter({ hasText: "disclosed assumption you chose" }).waitFor();
+  assert.ok(await copy.isChecked());
+  await copy.uncheck();
+  await p.click("#d2s-confirm");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  const after = await importState(p);
+  assert.equal(after.builds.length, before.builds.length + 1);
+  assert.deepEqual(after.copies, before.copies);
+  assert.deepEqual(after.history, before.history);
+});
+
+for (const dismissal of ["Escape", "close button"]) test(dismissal + " discards a pending offline transfer", async t => {
+  const review = await openTransferReview(t);
+  if (!review) return;
+  const { p } = review;
+  const before = await importState(p);
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await p.route("**/offline-import", async route => {
+    const response = await route.fetch();
+    held.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  await p.click("#d2s-confirm");
+  await held.promise;
+  if (dismissal === "Escape") await p.keyboard.press("Escape");
+  else await p.click("#close");
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  const finished = p.waitForEvent("requestfinished", r => r.url().endsWith("/offline-import"));
+  release.resolve();
+  await finished;
+  await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await importState(p), before);
+});

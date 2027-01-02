@@ -2079,6 +2079,45 @@ test("transfer history survives a no-selection re-import", async t => {
   assert.equal(replan.plan.stashAdditions.length, 0, "no duplicate transfer");
 });
 
+test("identical transferred copies are remembered as a multiset", async t => {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fixture = new URL("../test/fixtures/d2s/real/TC55-FrozenOrbHydra.d2s", import.meta.url);
+  if (!existsSync(fixture)) {
+    console.log("skipped: run `npm run fetch-fixtures` to install real saves");
+    return;
+  }
+  const p = await session(t);
+  const importSave = async (pickIndices) => {
+    await p.click("#builds");
+    await p.locator("#d2s-file").waitFor();
+    await p.setInputFiles("#d2s-file", { name: "TC55-FrozenOrbHydra.d2s", mimeType: "application/octet-stream", buffer: await readFile(fixture) });
+    await p.locator("#d2s-report").filter({ hasText: "FrozenOrbHydra" }).waitFor({ timeout: 10000 });
+    await p.locator("#d2s-projection").check();
+    await p.locator("#d2s-plan").click();
+    await p.locator("#d2s-confirm").waitFor({ timeout: 10000 });
+    for (const i of pickIndices) await p.locator(".d2s-stash").nth(i).check();
+    await p.locator("#d2s-confirm").click();
+    await p.locator("#status").filter({ hasText: /Imported|already imported/ }).waitFor({ timeout: 10000 });
+  };
+  // Transfer two identical Guillaume's Face copies (candidate indices 1 and 2).
+  await importSave([1, 2]);
+  // Re-import without selections: history must be preserved.
+  await importSave([]);
+  // Reselect the same two: both must be reported as already imported.
+  let replan;
+  p.on("response", async (res) => {
+    if (res.url().endsWith("/offline-import") && res.request().postDataJSON()?.stashSelection?.length) {
+      replan = await res.json();
+    }
+  });
+  await importSave([1, 2]);
+  assert.ok(replan, "expected a re-plan with the transfer selection");
+  const already = replan.plan.report.omissions.filter((o) => o.includes("already imported"));
+  assert.equal(already.length, 2, "both identical copies must be remembered");
+  assert.equal(replan.plan.stashAdditions.length, 0, "no duplicate transfer");
+});
+
 test("a delayed HTTP error cannot overwrite a newer selection", async t => {
   const { existsSync } = await import("node:fs");
   const { readFile } = await import("node:fs/promises");

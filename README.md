@@ -33,6 +33,12 @@ Use **Edit copy** to record rolls and installed socket contents, then **Save sta
 
 **Edit timing profiles** records the current class and skill. For measured IAS, confirm both hands when importing an older profile or changing weapons, then lock both slots for optimization, including any empty hand. Recovery thresholds affect the displayed recovery frames only.
 
+## Importing an offline character
+
+In **Builds**, choose **Import offline save** and select a Reimagined v105 `.d2s`. Review the skill and attribute budgets and select any stash transfers. The save stays on your computer. The browser sends the decoded record to the local planner. See [offline import compatibility](docs/offline-character-import.md).
+
+Claimed quest rewards still need in-game verification. You can model individual rewards by difficulty, choose full or zero credit, or keep an unresolved draft without scoring. Only the checked stash copies are requested when you choose **Create build**.
+
 ## Importing a character from d2r-reimagined.com
 
 In **Builds**, paste a character URL (or bare id) and choose **Import character**. The planner reads the public parsed save, shows an import report, and creates a new build on confirm. Class, level (capped at 99), hard skill ranks, equipped unique/set/runeword gear, and socket fillers are mapped by table identity; stored named items and runes become an inventory list. Rare/magic items, charms, mercenary gear, attribute points, difficulty, weapon-switch sets, and exact rolls are reported as not imported — never guessed. The website is only read, never written.

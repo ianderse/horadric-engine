@@ -1,10 +1,10 @@
-# Spec Delta
+# offline-quest-rewards Specification
 
 ## Purpose
 
 Let players inspect the quest rewards their offline Reimagined character has claimed and use the resulting point budgets in the planner.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Evidence for reward states
 
@@ -53,3 +53,15 @@ Confirmed credit SHALL survive save, reload, optimization and undo. A change of 
 #### Scenario: Comparison and exchange
 - **WHEN** two builds differ only in modeled quest rewards
 - **THEN** the comparison identifies the difference, suppresses a like-for-like damage delta and a supported share round trip preserves the modeled budgets without private evidence
+
+### Requirement: Confirmed transfer selection
+
+The planner SHALL apply only the transfers selected at confirmation and MUST discard pending requests when the review is cancelled, dismissed or superseded before the write begins.
+
+#### Scenario: Last transfer removed
+- **WHEN** a player clears the last selected copy after changing a quest assumption and confirms
+- **THEN** only the new build is created and the stash and transfer history remain unchanged
+
+#### Scenario: Review dismissed
+- **WHEN** the player cancels, presses Escape or closes the dialog while a confirmation plan is in flight
+- **THEN** the delayed response cannot create a build, change the active build or transfer any copies

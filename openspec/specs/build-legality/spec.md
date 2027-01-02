@@ -24,7 +24,7 @@ Evaluation and optimization SHALL require an integer character level from 1 thro
 
 ### Requirement: Point accounting
 
-Both build operations SHALL apply the same budget to automatic and explicit plans, equal to character level minus one plus four per credited difficulty. CLI and MCP SHALL credit all difficulties through the selected one by default and zero when `questsDone` is false. They MUST reject overspending, preserve valid explicit allocations and report the remaining budget as `unspentSkillPoints`.
+Both build operations SHALL apply the same budget to automatic and explicit plans, equal to character level minus one plus the sum of validated bonus skill points. Legacy builds receive four points per credited difficulty. Without an explicit reward profile, CLI and MCP SHALL credit all difficulties through the selected one by default and zero when `questsDone` is false. They MUST reject overspending, preserve valid explicit allocations and report the remaining budget as `unspentSkillPoints`.
 
 #### Scenario: Quest switch
 - **WHEN** a level 12 Normal Sorceress spends one point each on Fire Bolt and Fire Ball
@@ -38,6 +38,10 @@ Both build operations SHALL apply the same budget to automatic and explicit plan
 - **WHEN** the player omits skill points
 - **THEN** the returned hard points meet all eligibility rules and sum with the unspent balance to the budget, or the tool explains why it cannot produce a legal plan
 
+#### Scenario: Partial credit in both operations
+- **WHEN** a level 12 build has one credited bonus skill point and spends 12 otherwise legal hard points
+- **THEN** evaluation and optimization use a budget of 12, report zero remaining for that allocation and reject a thirteenth point
+
 ### Requirement: Equipment feasibility
 
 Both operations SHALL enforce modeled class, level, slot, weapon compatibility and hand restrictions even for locked items. A result SHALL report `feasible: true` only if the final build also meets the modeled strength and dexterity budget and all requested minimum stats.
@@ -49,3 +53,19 @@ Both operations SHALL enforce modeled class, level, slot, weapon compatibility a
 #### Scenario: Insufficient attributes
 - **WHEN** a structurally valid returned loadout needs five more attribute points than available
 - **THEN** the result reports `feasible: false` and identifies the five-point deficit in `unmet`
+
+### Requirement: Independent quest effects
+
+An explicit reward profile SHALL replace legacy tier credit. The engine MUST validate each difficulty and reward identity and derive amounts from the supported rules. It MUST reject duplicate entries, conflicting modes and arbitrary amounts. The attribute budget SHALL equal `(level - 1) * StatPerLevel + bonusAttributePoints`. Life and resistance bonuses MUST depend only on their own modeled rewards. All evaluation and search paths SHALL apply each effect once.
+
+#### Scenario: Attribute reward without other credit
+- **WHEN** a validated reward grants five attribute points and no other rewards are credited
+- **THEN** the available attribute pool increases by five in both evaluation and gear search while skill budget, direct quest life and quest resistance bonuses remain unchanged
+
+#### Scenario: Same reward in different difficulties
+- **WHEN** the same one-point reward is claimed in Normal and Nightmare
+- **THEN** the bonus is two and a repeated Normal entry is rejected before scoring
+
+#### Scenario: Invalid input
+- **WHEN** a request supplies an unknown reward, a forged amount or both an explicit profile and a legacy quest switch
+- **THEN** validation returns a specific error without a score or a saved mutation

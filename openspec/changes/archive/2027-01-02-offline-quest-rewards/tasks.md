@@ -1,5 +1,7 @@
 # Tasks
 
+Archived on 2027-01-02 with two open evidence checks. Tasks 1.2 and 4.2 continue in `planner-character-import` as 5.1 and 5.2. This release supports modeled credit. Automatic credit for claimed rewards remains unverified.
+
 ## 1. Evidence and fixtures
 
 - [x] 1.1 Inventory the v105 quest section and profile-specific rules. Document bounds, masks, byte order, difficulty, reward identity, effect, amount and source for each proposed mapping in `docs/offline-character-import.md`.

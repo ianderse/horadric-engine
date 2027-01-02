@@ -932,3 +932,17 @@ Gates after the last edit: build and typecheck clean, 299 unit tests, 59
 browser tests twice, `openspec validate --all --strict` 21/21, `git diff
 --check` clean. `dist/` untouched — the changed sources are planner-side and
 absent from both bundles.
+
+## 2027-01-02 offline quest rewards archive
+
+The three new Chrome regressions reproduced the prior behavior before the
+fix. Clearing the last selection after replanning now creates the build
+without transferring a copy. Escape and the dialog close button both
+discard delayed confirmation responses. Tests check the active build,
+library, stored copies and transfer history.
+
+Build and typecheck passed. All 302 unit tests and 63 browser tests passed
+on the local f47a440 tables. The main specs include partial quest credit
+and the confirmed transfer behavior. Verification of claimed rewards
+against independent in-game observations remains open in
+`planner-character-import` tasks 5.1 and 5.2.

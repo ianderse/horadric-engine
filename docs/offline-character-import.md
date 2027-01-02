@@ -89,20 +89,15 @@ verdicts and bounds inspection time.
   Each copy keeps its rolls, base and installed fillers. Only loose runes
   can be spent on another item. Private builds with these copies require a
   planner that understands `inventory.copies`.
-- Quest credit covers each difficulty through the selected one. Each tier
-  must have four skill points from distinct rewards. Partial credit is
-  reported and the planner uses its no-quest budget.
-- Cancel retires the review: the panel's request token and the review's both
-  advance, so a plan still in flight — a re-plan, or a Create build whose
-  answer arrives after the click — can neither render nor reach the commit.
-  The build, its transferred copies and the receipt land in one transaction,
-  so cancelling before it starts writes nothing; a commit whose transaction
-  had already started is named in the status line rather than closed over in
-  silence.
-- The transfer checkboxes follow the player. A box ticked while a re-plan is
-  in flight stays ticked when that answer rebuilds the panel — the rebuild
-  follows the live selection, not the snapshot the request carried — and the
-  final plan is re-planned with that selection before the commit.
+- Choose no credit, legacy credit through the current difficulty, individual
+  modeled rewards by difficulty, or an unresolved draft. Unresolved drafts
+  remain unscored. The review distinguishes recorded and projected balances.
+- Cancel, Escape and the dialog close button invalidate pending review and
+  confirmation requests. The atomic write cannot be undone by closing the
+  dialog once it has started.
+- Transfer checkboxes stay editable while quest assumptions are recalculated.
+  Create build waits for the review to finish. It freezes the selected inputs
+  and requests a fresh plan even when the last transfer was unchecked.
 - The commit helper in `web/offline-import.js` writes the build, active
   pointer, selected stash copies and local receipt in one transaction.
   Receipts stay in local metadata. Stash IDs use the container, cell
@@ -175,8 +170,8 @@ not what was spent, so a difference computed from it would be an invention.
 The attribute pool still reconciles from the tables.
 
 A claimed state will be credited only when a mapping is attested with an
-independently recorded before/after game value; see task 1.2 in
-`openspec/changes/offline-quest-rewards/tasks.md`.
+independently recorded before/after game value. See tasks 5.1 and 5.2 in
+`openspec/changes/planner-character-import/tasks.md`.
 
 Recorded balances **are** attested facts: the `gf` stats section stores
 `statpts` (unspent attribute points) and `newskills` (unspent skill
